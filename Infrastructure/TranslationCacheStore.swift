@@ -84,9 +84,23 @@ public struct CachedTranslationRecord: Codable, Hashable, Sendable {
     }
 }
 
+private final class SQLiteHandleBox: @unchecked Sendable {
+    var pointer: OpaquePointer?
+
+    init(_ pointer: OpaquePointer?) {
+        self.pointer = pointer
+    }
+
+    deinit {
+        if let pointer {
+            sqlite3_close(pointer)
+        }
+    }
+}
+
 /// 持久化 SQLite 翻译缓存（独立于用户保存的个人词典资产，清理缓存绝不删除用户主动保存译文）。
 public actor TranslationCacheStore {
-    private var db: OpaquePointer?
+    private let handleBox: SQLiteHandleBox
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -101,7 +115,6 @@ public actor TranslationCacheStore {
         }
         var handle: OpaquePointer?
         if sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK {
-            db = handle
             let createSQL = """
             CREATE TABLE IF NOT EXISTS translation_cache (
                 cache_key TEXT PRIMARY KEY NOT NULL,
@@ -111,17 +124,17 @@ public actor TranslationCacheStore {
             CREATE INDEX IF NOT EXISTS idx_translation_cache_updated ON translation_cache(updated_at);
             """
             sqlite3_exec(handle, createSQL, nil, nil, nil)
-        }
-    }
-
-    deinit {
-        if let db {
-            sqlite3_close(db)
+            self.handleBox = SQLiteHandleBox(handle)
+        } else {
+            if let handle {
+                sqlite3_close(handle)
+            }
+            self.handleBox = SQLiteHandleBox(nil)
         }
     }
 
     public func read(keyInput: TranslationCacheKeyInput) -> CachedTranslationRecord? {
-        guard let db else { return nil }
+        guard let db = handleBox.pointer else { return nil }
         let key = keyInput.cacheKeyHash()
         let sql = "SELECT payload_json FROM translation_cache WHERE cache_key = ? LIMIT 1;"
         var stmt: OpaquePointer?
@@ -139,7 +152,7 @@ public actor TranslationCacheStore {
     }
 
     public func write(_ record: CachedTranslationRecord, for keyInput: TranslationCacheKeyInput) {
-        guard let db, let data = try? encoder.encode(record) else { return }
+        guard let db = handleBox.pointer, let data = try? encoder.encode(record) else { return }
         let key = keyInput.cacheKeyHash()
         let sql = """
         INSERT INTO translation_cache (cache_key, payload_json, updated_at)
@@ -161,7 +174,7 @@ public actor TranslationCacheStore {
     }
 
     public func purgeAllCache() {
-        guard let db else { return }
+        guard let db = handleBox.pointer else { return }
         sqlite3_exec(db, "DELETE FROM translation_cache;", nil, nil, nil)
     }
 }
