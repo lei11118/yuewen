@@ -78,6 +78,7 @@ public final class PrototypeWorkspaceModel {
     public var brushHexColor: String = "#1E293B"
     public var baseStrokeWidth: CGFloat = 2.4
     public var canvasRevisionToken: Int = 0
+    private var cachedPDFDocument: PDFDocument?
 
     public var effectiveToolMode: WritingToolMode {
         workspaceTool.writingToolMode ?? .neutralPen
@@ -124,17 +125,22 @@ public final class PrototypeWorkspaceModel {
         do {
             let record = try LocalPDFImporter.importPDF(from: externalURL)
             importedPDFs = LocalPDFImporter.listImportedPDFs()
-            openLocalPDF(at: record.localURL, title: "\(record.displayName) (\(record.pageCount) 页)")
+            openLocalPDF(
+                at: record.localURL,
+                title: "\(record.displayName) (\(record.pageCount) 页)",
+                precomputedFingerprint: record.fingerprint
+            )
             importErrorMessage = nil
         } catch {
             importErrorMessage = error.localizedDescription
         }
     }
 
-    public func openLocalPDF(at url: URL, title: String) {
+    public func openLocalPDF(at url: URL, title: String, precomputedFingerprint: String? = nil) {
         currentPDFURL = url
         currentDocumentTitle = title
-        currentDocumentFingerprint = DocumentTextExtractor.fingerprint(for: url)
+        currentDocumentFingerprint = precomputedFingerprint ?? DocumentTextExtractor.fingerprint(for: url)
+        cachedPDFDocument = PDFDocument(url: url)
         activePageIndex = 0
         currentPageLayer = nil
         activeSelection = nil
@@ -148,7 +154,8 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func loadPageLayer(pageIndex: Int) async {
-        guard let url = currentPDFURL, let doc = PDFDocument(url: url) else { return }
+        guard let doc = cachedPDFDocument ?? currentPDFURL.flatMap({ PDFDocument(url: $0) }) else { return }
+        cachedPDFDocument = doc
         activePageIndex = pageIndex
         currentPageLayer = await textExtractor.pageTextLayer(
             for: doc,
@@ -270,6 +277,24 @@ public final class PrototypeWorkspaceModel {
         translationEngine.saveUserTranslation(from: sel, result: res)
     }
 
+    public func undoStroke() {
+        strokeEditor.undo()
+        diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
+        canvasRevisionToken += 1
+    }
+
+    public func redoStroke() {
+        strokeEditor.redo()
+        diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
+        canvasRevisionToken += 1
+    }
+
+    public func clearAllStrokes() {
+        strokeEditor.clearAll()
+        diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
+        canvasRevisionToken += 1
+    }
+
     public func replayPencilFixture() {
         let url = Bundle.main.url(forResource: "sample_pencil_recording", withExtension: "json", subdirectory: "Fixtures")
             ?? Bundle.main.url(forResource: "sample_pencil_recording", withExtension: "json")
@@ -293,14 +318,20 @@ public final class PrototypeWorkspaceModel {
 }
 
 public struct PrototypeRootView: View {
-    @State private var model = PrototypeWorkspaceModel()
+    @State private var model: PrototypeWorkspaceModel
     @State private var showingImporter = false
     @State private var showingSettings = false
     @State private var showingDictionary = false
     @State private var showingLabSheet = false
     @State private var labTab: LabPanelTab = .b3Canvas
 
-    public init() {}
+    public init() {
+        self._model = State(initialValue: PrototypeWorkspaceModel())
+    }
+
+    public init(model: PrototypeWorkspaceModel) {
+        self._model = State(initialValue: model)
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -317,34 +348,33 @@ public struct PrototypeRootView: View {
 
             Divider()
 
-            ZStack(alignment: .bottomTrailing) {
-                IntegratedPDFWorkspaceView(
-                    documentURL: model.currentPDFURL,
-                    documentFingerprint: model.currentDocumentFingerprint,
-                    editor: model.strokeEditor,
-                    diagnostics: model.diagnostics,
-                    toolMode: model.effectiveToolMode,
-                    inputPolicy: model.effectiveInputPolicy,
-                    brushHexColor: model.brushHexColor,
-                    baseWidth: model.baseStrokeWidth,
-                    granularity: model.selectionGranularity,
-                    activeSelection: model.activeSelection,
-                    savedHighlights: model.savedHighlights,
-                    revisionToken: model.canvasRevisionToken,
-                    onSelectTextAtPoint: { pageIndex, pagePoint in
-                        model.handleTapSelection(pageIndex: pageIndex, pagePoint: pagePoint)
-                    },
-                    onSelectTextRange: { pageIndex, startPt, endPt in
-                        model.handleRangeSelection(pageIndex: pageIndex, from: startPt, to: endPt)
-                    },
-                    onCanvasMutated: {
-                        model.diagnostics.updateStrokeStats(
-                            strokes: model.strokeEditor.strokes.count,
-                            samples: model.strokeEditor.totalSampleCount
-                        )
-                    }
-                )
-
+            IntegratedPDFWorkspaceView(
+                documentURL: model.currentPDFURL,
+                documentFingerprint: model.currentDocumentFingerprint,
+                editor: model.strokeEditor,
+                diagnostics: model.diagnostics,
+                toolMode: model.effectiveToolMode,
+                inputPolicy: model.effectiveInputPolicy,
+                brushHexColor: model.brushHexColor,
+                baseWidth: model.baseStrokeWidth,
+                granularity: model.selectionGranularity,
+                activeSelection: model.activeSelection,
+                savedHighlights: model.savedHighlights,
+                revisionToken: model.canvasRevisionToken,
+                onSelectTextAtPoint: { pageIndex, pagePoint in
+                    model.handleTapSelection(pageIndex: pageIndex, pagePoint: pagePoint)
+                },
+                onSelectTextRange: { pageIndex, startPt, endPt in
+                    model.handleRangeSelection(pageIndex: pageIndex, from: startPt, to: endPt)
+                },
+                onCanvasMutated: {
+                    model.diagnostics.updateStrokeStats(
+                        strokes: model.strokeEditor.strokes.count,
+                        samples: model.strokeEditor.totalSampleCount
+                    )
+                }
+            )
+            .overlay(alignment: .bottomLeading) {
                 // 左下角操作提示条，明确告知当前模式下的手指与 Pencil 行为
                 if model.activeSelection == nil {
                     HStack(spacing: 8) {
@@ -357,11 +387,11 @@ public struct PrototypeRootView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(14)
                     .allowsHitTesting(false)
                 }
-
+            }
+            .overlay(alignment: .bottomTrailing) {
                 if model.activeSelection != nil {
                     FloatingTranslationCardView(
                         model: model,
@@ -441,132 +471,142 @@ private struct WorkspaceTopBar: View {
     let onOpenLab: (LabPanelTab) -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                Button {
-                    onOpenImporter()
-                } label: {
-                    Label("导入 PDF", systemImage: "doc.badge.plus")
-                }
-                .buttonStyle(.borderedProminent)
+        ViewThatFits(in: .horizontal) {
+            toolbarButtonsRow
+            ScrollView(.horizontal, showsIndicators: false) {
+                toolbarButtonsRow
+            }
+        }
+        .background(.bar)
+    }
 
-                Menu {
-                    if !model.importedPDFs.isEmpty {
-                        Section("已导入文件") {
-                            ForEach(model.importedPDFs) { rec in
-                                Button("\(rec.displayName) (\(rec.pageCount)页)") {
-                                    model.openLocalPDF(at: rec.localURL, title: "\(rec.displayName) (\(rec.pageCount) 页)")
-                                }
+    private var toolbarButtonsRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                onOpenImporter()
+            } label: {
+                Label("导入 PDF", systemImage: "doc.badge.plus")
+            }
+            .buttonStyle(.borderedProminent)
+
+            Menu {
+                if !model.importedPDFs.isEmpty {
+                    Section("已导入文件") {
+                        ForEach(model.importedPDFs) { rec in
+                            Button("\(rec.displayName) (\(rec.pageCount)页)") {
+                                model.openLocalPDF(
+                                    at: rec.localURL,
+                                    title: "\(rec.displayName) (\(rec.pageCount) 页)",
+                                    precomputedFingerprint: rec.fingerprint
+                                )
                             }
                         }
                     }
-                    Section("内置测试样本") {
-                        Button("单栏英文（含连字符）") {
-                            model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
-                        }
-                        Button("双栏学术论文") {
-                            model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏论文")
-                        }
-                        Button("纯扫描位图（OCR）") {
-                            model.loadFixturePDF(named: "scanned_image_only", title: "内置样本：扫描 OCR")
-                        }
-                        Button("乱码回退样本") {
-                            model.loadFixturePDF(named: "garbled_cmap", title: "内置样本：乱码回退")
-                        }
-                    }
-                } label: {
-                    Label(model.currentDocumentTitle, systemImage: "doc.text")
-                        .lineLimit(1)
-                        .frame(maxWidth: 190, alignment: .leading)
                 }
-                .buttonStyle(.bordered)
-
-                Divider().frame(height: 22)
-
-                HStack(spacing: 4) {
-                    ForEach(WorkspaceTool.allCases) { tool in
-                        Button {
-                            model.workspaceTool = tool
-                        } label: {
-                            Label(tool.title, systemImage: tool.iconName)
-                                .labelStyle(.titleAndIcon)
-                                .font(.callout)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
-                                .background(
-                                    model.workspaceTool == tool ? Color.accentColor.opacity(0.16) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 8)
-                                )
-                                .foregroundStyle(model.workspaceTool == tool ? Color.accentColor : Color.primary)
-                        }
-                        .buttonStyle(.plain)
+                Section("内置测试样本") {
+                    Button("单栏英文（含连字符）") {
+                        model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
+                    }
+                    Button("双栏学术论文") {
+                        model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏论文")
+                    }
+                    Button("纯扫描位图（OCR）") {
+                        model.loadFixturePDF(named: "scanned_image_only", title: "内置样本：扫描 OCR")
+                    }
+                    Button("乱码回退样本") {
+                        model.loadFixturePDF(named: "garbled_cmap", title: "内置样本：乱码回退")
                     }
                 }
-
-                if model.workspaceTool != .readSelect {
-                    Toggle(isOn: $model.allowFingerWriting) {
-                        Label("手指可写", systemImage: "hand.draw")
-                            .font(.callout)
-                    }
-                    .toggleStyle(.button)
-                    .tint(.orange)
-                }
-
-                Button {
-                    model.strokeEditor.undo()
-                    model.canvasRevisionToken += 1
-                } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                }
-                .buttonStyle(.bordered)
-                .disabled(!model.strokeEditor.canUndo)
-
-                Button {
-                    model.strokeEditor.redo()
-                    model.canvasRevisionToken += 1
-                } label: {
-                    Image(systemName: "arrow.uturn.forward")
-                }
-                .buttonStyle(.bordered)
-                .disabled(!model.strokeEditor.canRedo)
-
-                Divider().frame(height: 22)
-
-                Button {
-                    onOpenSettings()
-                } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(model.engineKind == .openAICompatible ? Color.blue : Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text(model.engineKind == .openAICompatible ? "语境翻译" : "系统直译")
-                            .font(.callout.weight(.medium))
-                    }
-                }
-                .buttonStyle(.bordered)
-
-                Button {
-                    onOpenDictionary()
-                } label: {
-                    Label("词典 (\(model.translationEngine.savedEntries.count))", systemImage: "book.closed")
-                }
-                .buttonStyle(.bordered)
-
-                Menu {
-                    Button("B3 自研手写独立画板") { onOpenLab(.b3Canvas) }
-                    Button("B2 语境翻译对照实验台") { onOpenLab(.b2ContextLab) }
-                    Button("B1 PDF/OCR 文本解析透视") { onOpenLab(.b1Reading) }
-                    Divider()
-                    Button("在当前页回放 Pencil 样本") { model.replayPencilFixture() }
-                } label: {
-                    Label("实验室", systemImage: "flask")
-                }
-                .buttonStyle(.bordered)
+            } label: {
+                Label(model.currentDocumentTitle, systemImage: "doc.text")
+                    .lineLimit(1)
+                    .frame(maxWidth: 165, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .buttonStyle(.bordered)
+
+            Divider().frame(height: 22)
+
+            HStack(spacing: 3) {
+                ForEach(WorkspaceTool.allCases) { tool in
+                    Button {
+                        model.workspaceTool = tool
+                    } label: {
+                        Label(tool.title, systemImage: tool.iconName)
+                            .labelStyle(.titleAndIcon)
+                            .font(.callout)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                model.workspaceTool == tool ? Color.accentColor.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
+                            .foregroundStyle(model.workspaceTool == tool ? Color.accentColor : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Toggle(isOn: $model.allowFingerWriting) {
+                Label("手指可写", systemImage: "hand.draw")
+                    .font(.callout)
+            }
+            .toggleStyle(.button)
+            .tint(.orange)
+            .disabled(model.workspaceTool == .readSelect)
+            .opacity(model.workspaceTool == .readSelect ? 0.45 : 1.0)
+
+            Button {
+                model.undoStroke()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .buttonStyle(.bordered)
+            .disabled(!model.strokeEditor.canUndo)
+
+            Button {
+                model.redoStroke()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }
+            .buttonStyle(.bordered)
+            .disabled(!model.strokeEditor.canRedo)
+
+            Divider().frame(height: 22)
+
+            Button {
+                onOpenSettings()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(model.engineKind == .openAICompatible ? Color.blue : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(model.engineKind == .openAICompatible ? "语境翻译" : "系统直译")
+                        .font(.callout.weight(.medium))
+                }
+            }
+            .buttonStyle(.bordered)
+
+            Button {
+                onOpenDictionary()
+            } label: {
+                Label("词典 (\(model.translationEngine.savedEntries.count))", systemImage: "book.closed")
+            }
+            .buttonStyle(.bordered)
+
+            Menu {
+                Button("B3 自研手写独立画板") { onOpenLab(.b3Canvas) }
+                Button("B2 语境翻译对照实验台") { onOpenLab(.b2ContextLab) }
+                Button("B1 PDF/OCR 文本解析透视") { onOpenLab(.b1Reading) }
+                Divider()
+                Button("在当前页回放 Pencil 样本") { model.replayPencilFixture() }
+            } label: {
+                Label("实验室", systemImage: "flask")
+            }
+            .buttonStyle(.bordered)
         }
-        .background(.bar)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }
 
@@ -712,7 +752,7 @@ private struct FloatingTranslationCardView: View {
     }
 }
 
-private struct PrototypeLabSheet: View {
+struct PrototypeLabSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     @Binding var selectedTab: LabPanelTab
     let onOpenImporter: () -> Void
@@ -948,13 +988,13 @@ private struct B3VerificationView: View {
                     .frame(maxWidth: 200)
 
                     Button("撤销") {
-                        model.strokeEditor.undo()
+                        model.undoStroke()
                         localRevision += 1
                     }
                     .disabled(!model.strokeEditor.canUndo)
 
                     Button("重做") {
-                        model.strokeEditor.redo()
+                        model.redoStroke()
                         localRevision += 1
                     }
                     .disabled(!model.strokeEditor.canRedo)
@@ -965,7 +1005,7 @@ private struct B3VerificationView: View {
                     }
 
                     Button("清空") {
-                        model.strokeEditor.clearAll()
+                        model.clearAllStrokes()
                         localRevision += 1
                     }
                 }
@@ -979,7 +1019,13 @@ private struct B3VerificationView: View {
                 inputPolicy: standalonePolicy,
                 brushHexColor: model.brushHexColor,
                 baseStrokeWidth: model.baseStrokeWidth,
-                revisionToken: localRevision + model.canvasRevisionToken
+                revisionToken: localRevision + model.canvasRevisionToken,
+                onCanvasMutated: {
+                    model.diagnostics.updateStrokeStats(
+                        strokes: model.strokeEditor.strokes.count,
+                        samples: model.strokeEditor.totalSampleCount
+                    )
+                }
             )
             .background(Color.white)
             .border(Color.secondary.opacity(0.25))
@@ -996,22 +1042,61 @@ private struct StandalonePencilCanvasWrapper: UIViewRepresentable {
     let brushHexColor: String
     let baseStrokeWidth: CGFloat
     let revisionToken: Int
+    let onCanvasMutated: @MainActor () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> PencilCanvasView {
         let view = PencilCanvasView(pageIndex: 0, pageMediaBounds: CGRect(x: 0, y: 0, width: 612, height: 792), editor: editor)
         view.diagnostics = diagnostics
         view.toolMode = toolMode
         view.inputPolicy = inputPolicy
+        view.brushHexColor = brushHexColor
+        view.baseStrokeWidth = baseStrokeWidth
+        view.onCanvasMutated = onCanvasMutated
+        context.coordinator.record(tool: toolMode, policy: inputPolicy, color: brushHexColor, width: baseStrokeWidth, revision: revisionToken)
+        view.syncFromEditor(forceInvalidate: false)
         return view
     }
 
     func updateUIView(_ uiView: PencilCanvasView, context: Context) {
-        uiView.toolMode = toolMode
-        uiView.inputPolicy = inputPolicy
-        uiView.brushHexColor = brushHexColor
-        uiView.baseStrokeWidth = baseStrokeWidth
-        _ = revisionToken
-        uiView.syncFromEditor(invalidateCache: true)
+        let coord = context.coordinator
+        uiView.onCanvasMutated = onCanvasMutated
+        if coord.lastTool != toolMode {
+            uiView.toolMode = toolMode
+        }
+        if coord.lastPolicy != inputPolicy {
+            uiView.inputPolicy = inputPolicy
+        }
+        if coord.lastColor != brushHexColor {
+            uiView.brushHexColor = brushHexColor
+        }
+        if coord.lastWidth != baseStrokeWidth {
+            uiView.baseStrokeWidth = baseStrokeWidth
+        }
+        if coord.lastRevision != revisionToken {
+            uiView.syncFromEditor(forceInvalidate: true)
+        }
+        coord.record(tool: toolMode, policy: inputPolicy, color: brushHexColor, width: baseStrokeWidth, revision: revisionToken)
+    }
+
+    @MainActor
+    final class Coordinator {
+        var lastTool: WritingToolMode?
+        var lastPolicy: TouchInputPolicy?
+        var lastColor: String?
+        var lastWidth: CGFloat?
+        var lastRevision: Int = -1
+
+        func record(tool: WritingToolMode, policy: TouchInputPolicy, color: String, width: CGFloat, revision: Int) {
+            lastTool = tool
+            lastPolicy = policy
+            lastColor = color
+            lastWidth = width
+            lastRevision = revision
+        }
     }
 }
 

@@ -21,6 +21,16 @@ public final class DiagnosticsTracker {
         append(ms, into: &recentFrameTimesMs)
     }
 
+    public func recordFrameTimeBatch(_ values: [Double]) {
+        guard !values.isEmpty else { return }
+        for v in values {
+            recentFrameTimesMs.append(v)
+        }
+        if recentFrameTimesMs.count > maxSamples {
+            recentFrameTimesMs.removeFirst(recentFrameTimesMs.count - maxSamples)
+        }
+    }
+
     public func recordCacheReadMs(_ ms: Double) {
         append(ms, into: &recentCacheReadsMs)
     }
@@ -30,15 +40,21 @@ public final class DiagnosticsTracker {
     }
 
     public func recordExtraction(source: TextExtractionSource, didInvokeOCR: Bool) {
-        lastExtractionSource = source.rawValue
+        if lastExtractionSource != source.rawValue {
+            lastExtractionSource = source.rawValue
+        }
         if didInvokeOCR {
             ocrInvocationCount += 1
         }
     }
 
     public func updateStrokeStats(strokes: Int, samples: Int) {
-        committedStrokeCount = strokes
-        committedSampleCount = samples
+        if committedStrokeCount != strokes {
+            committedStrokeCount = strokes
+        }
+        if committedSampleCount != samples {
+            committedSampleCount = samples
+        }
     }
 
     public var frameTimeP95Ms: Double {

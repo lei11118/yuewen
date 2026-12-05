@@ -17,18 +17,34 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
     private var committedTexture: MTLTexture?
     private var committedTexturePixelSize: CGSize = .zero
     private var committedCacheDirty: Bool = true
+    private var pendingFrameTimesMs: [Double] = []
+    private let maxPendingFrameSamples = 120
 
     public var committedStrokes: [StrokeRecord] = [] {
         didSet {
-            committedCacheDirty = true
+            if oldValue != committedStrokes {
+                committedCacheDirty = true
+            }
         }
     }
 
     public var activeStroke: StrokeRecord?
     public var predictedTail: [TransientPredictedSample] = []
-    public var selectedStrokeIDs: Set<UUID> = []
+    public var selectedStrokeIDs: Set<UUID> = [] {
+        didSet {
+            if oldValue != selectedStrokeIDs {
+                committedCacheDirty = true
+            }
+        }
+    }
     public var lassoOverlayPoints: [CGPoint] = []
-    public var pageMediaBounds: CGRect = CGRect(x: 0, y: 0, width: 612, height: 792)
+    public var pageMediaBounds: CGRect = CGRect(x: 0, y: 0, width: 612, height: 792) {
+        didSet {
+            if oldValue != pageMediaBounds {
+                committedCacheDirty = true
+            }
+        }
+    }
     public weak var diagnostics: DiagnosticsTracker?
 
     public var isMetalAvailable: Bool {
@@ -55,26 +71,35 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
         committedCacheDirty = true
     }
 
+    public func releaseOffscreenResources() {
+        committedTexture = nil
+        committedTexturePixelSize = .zero
+        committedCacheDirty = true
+    }
+
+    public func flushDiagnostics() {
+        guard !pendingFrameTimesMs.isEmpty else { return }
+        let batch = pendingFrameTimesMs
+        pendingFrameTimesMs.removeAll(keepingCapacity: true)
+        diagnostics?.recordFrameTimeBatch(batch)
+    }
+
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        if size != committedTexturePixelSize {
+        let normalized = Self.clampedOffscreenSize(for: size)
+        if normalized != committedTexturePixelSize {
             committedTexture = nil
+            committedTexturePixelSize = .zero
             committedCacheDirty = true
         }
     }
 
     public func draw(in view: MTKView) {
         let frameStart = CFAbsoluteTimeGetCurrent()
-        defer {
-            let elapsedMs = (CFAbsoluteTimeGetCurrent() - frameStart) * 1000.0
-            diagnostics?.recordFrameTimeMs(elapsedMs)
-        }
 
         guard let device,
               let commandQueue,
               let strokePipeline,
               let blitPipeline,
-              let drawable = view.currentDrawable,
-              let renderPass = view.currentRenderPassDescriptor,
               view.bounds.width > 1,
               view.bounds.height > 1 else {
             return
@@ -86,16 +111,46 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
         let coordTransform = PageCoordinateTransform(pageMediaBounds: pageMediaBounds, overlayBounds: view.bounds)
         let viewBoundsSize = SIMD2<Float>(Float(view.bounds.width), Float(view.bounds.height))
 
-        if committedTexture == nil || committedTexturePixelSize != drawableSize {
-            committedTexture = Self.makeOffscreenTexture(device: device, size: drawableSize, pixelFormat: view.colorPixelFormat)
-            committedTexturePixelSize = drawableSize
-            committedCacheDirty = true
+        let hasCommitted = !committedStrokes.isEmpty
+        let hasActiveDrawing = activeStroke != nil || !predictedTail.isEmpty || !lassoOverlayPoints.isEmpty
+
+        if hasCommitted {
+            let offscreenSize = Self.clampedOffscreenSize(for: drawableSize)
+            if committedTexture == nil || committedTexturePixelSize != offscreenSize {
+                committedTexture = Self.makeOffscreenTexture(device: device, size: offscreenSize, pixelFormat: view.colorPixelFormat)
+                committedTexturePixelSize = offscreenSize
+                committedCacheDirty = true
+            }
+        } else {
+            committedTexture = nil
+            committedTexturePixelSize = .zero
+            committedCacheDirty = false
         }
 
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+        // 先在 CPU 侧构建前景顶点，再尽可能晚地申请 currentDrawable，缩短信号量持有窗口
+        var activeVertices: [StrokeMetalVertex] = []
+        if let active = activeStroke {
+            let color = StrokeGeometryBuilder.simdColor(hex: active.hexColor, alpha: active.alpha)
+            activeVertices = StrokeGeometryBuilder.buildTriangleVertices(
+                samples: active.samples,
+                predictedTail: predictedTail,
+                translationOffset: active.translationOffset,
+                brush: active.brush,
+                baseWidth: active.baseWidth,
+                colorSIMD: color,
+                pointConverter: { coordTransform.toOverlayPoint($0).cgPoint }
+            )
+        }
+        let lassoVerts = lassoOverlayPoints.count >= 2 ? buildLassoLineVertices(points: lassoOverlayPoints) : []
+
+        guard let renderPass = view.currentRenderPassDescriptor,
+              let drawable = view.currentDrawable,
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
+            return
+        }
 
         // 1. 仅在已提交笔迹发生变化或尺寸变化时重建离线纹理
-        if committedCacheDirty, let committedTexture {
+        if hasCommitted, committedCacheDirty, let committedTexture {
             rebuildCommittedTexture(
                 texture: committedTexture,
                 viewportSize: viewBoundsSize,
@@ -118,22 +173,11 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
 
-            if let active = activeStroke {
-                let color = StrokeGeometryBuilder.simdColor(hex: active.hexColor, alpha: active.alpha)
-                let verts = StrokeGeometryBuilder.buildTriangleVertices(
-                    samples: active.samples,
-                    predictedTail: predictedTail,
-                    translationOffset: active.translationOffset,
-                    brush: active.brush,
-                    baseWidth: active.baseWidth,
-                    colorSIMD: color,
-                    pointConverter: { coordTransform.toOverlayPoint($0).cgPoint }
-                )
-                drawVertices(verts, viewportSize: viewBoundsSize, pipeline: strokePipeline, encoder: encoder)
+            if !activeVertices.isEmpty {
+                drawVertices(activeVertices, viewportSize: viewBoundsSize, pipeline: strokePipeline, encoder: encoder)
             }
 
-            if lassoOverlayPoints.count >= 2 {
-                let lassoVerts = buildLassoLineVertices(points: lassoOverlayPoints)
+            if !lassoVerts.isEmpty {
                 drawVertices(lassoVerts, viewportSize: viewBoundsSize, pipeline: strokePipeline, encoder: encoder)
             }
 
@@ -142,6 +186,15 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
+
+        // 仅记录主动手写期间帧耗时并暂存，避免在 draw(in:) / updateUIView 中触发 @Observable 重绘死循环
+        if hasActiveDrawing {
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - frameStart) * 1000.0
+            pendingFrameTimesMs.append(elapsedMs)
+            if pendingFrameTimesMs.count > maxPendingFrameSamples {
+                pendingFrameTimesMs.removeFirst(pendingFrameTimesMs.count - maxPendingFrameSamples)
+            }
+        }
     }
 
     // MARK: - Private Metal Helpers
@@ -232,6 +285,18 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
             result.append(contentsOf: [v0, v1, v2, v1, v3, v2])
         }
         return result
+    }
+
+    private static func clampedOffscreenSize(for size: CGSize) -> CGSize {
+        let maxDim: CGFloat = 4096
+        guard size.width > maxDim || size.height > maxDim else {
+            return CGSize(width: max(1, floor(size.width)), height: max(1, floor(size.height)))
+        }
+        let ratio = min(maxDim / size.width, maxDim / size.height)
+        return CGSize(
+            width: max(1, floor(size.width * ratio)),
+            height: max(1, floor(size.height * ratio))
+        )
     }
 
     private static func makeOffscreenTexture(device: MTLDevice, size: CGSize, pixelFormat: MTLPixelFormat) -> MTLTexture? {

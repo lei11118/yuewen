@@ -126,15 +126,19 @@ public final class PencilCanvasView: UIView {
     public let pageIndex: Int
     public var pageMediaBounds: CGRect {
         didSet {
+            guard oldValue != pageMediaBounds else { return }
             renderer.pageMediaBounds = pageMediaBounds
             fallbackView?.pageMediaBounds = pageMediaBounds
-            requestImmediateRender()
+            scheduleRender()
         }
     }
 
     public var toolMode: WritingToolMode = .neutralPen
     public var inputPolicy: TouchInputPolicy = .pencilOnly {
-        didSet { applyInputPolicyToGesture() }
+        didSet {
+            guard oldValue != inputPolicy else { return }
+            applyInputPolicyToGesture()
+        }
     }
     public var brushHexColor: String = "#1E293B"
     public var baseStrokeWidth: CGFloat = 2.4
@@ -147,6 +151,13 @@ public final class PencilCanvasView: UIView {
     public var isMetalReady: Bool {
         renderer.isMetalAvailable
     }
+
+    public var isMetalLayerHidden: Bool {
+        mtkView.isHidden
+    }
+
+    public private(set) var syncInvocationCount: Int = 0
+    public private(set) var renderScheduleCount: Int = 0
 
     public var activeAllowedTouchTypes: [NSNumber] {
         strokeGesture.allowedTouchTypes
@@ -165,6 +176,7 @@ public final class PencilCanvasView: UIView {
     private var lassoDragTotalDelta: PDFPagePoint = PDFPagePoint(x: 0, y: 0)
     private var isDraggingSelectedStrokes = false
     private var recordedSamples: [RawTouchSample] = []
+    private var lastLayoutSize: CGSize = .zero
 
     public init(
         pageIndex: Int = 0,
@@ -182,8 +194,10 @@ public final class PencilCanvasView: UIView {
         mtk.clearColor = MTLClearColorMake(0, 0, 0, 0)
         mtk.colorPixelFormat = .bgra8Unorm
         mtk.preferredFramesPerSecond = 120
+        // 事件驱动异步刷新：绝不在 layoutSubviews/updateUIView 内同步调用 mtkView.draw()，防止 CAMetalLayer.nextDrawable 阻塞主线程
         mtk.isPaused = true
-        mtk.enableSetNeedsDisplay = false
+        mtk.enableSetNeedsDisplay = true
+        mtk.isHidden = true
         mtk.isUserInteractionEnabled = false
         if let metalLayer = mtk.layer as? CAMetalLayer {
             metalLayer.isOpaque = false
@@ -194,7 +208,9 @@ public final class PencilCanvasView: UIView {
         let strokeRenderer = MetalStrokeRenderer(mtkView: mtk)
         strokeRenderer.pageMediaBounds = pageMediaBounds
         self.renderer = strokeRenderer
-        self.fallbackView = strokeRenderer.isMetalAvailable ? nil : FallbackStrokeLayerView(frame: .zero)
+        let fb = strokeRenderer.isMetalAvailable ? nil : FallbackStrokeLayerView(frame: .zero)
+        fb?.isHidden = true
+        self.fallbackView = fb
 
         super.init(frame: .zero)
 
@@ -236,7 +252,12 @@ public final class PencilCanvasView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        syncFromEditor(invalidateCache: true)
+        guard bounds.size.width > 1, bounds.size.height > 1 else { return }
+        if bounds.size != lastLayoutSize {
+            lastLayoutSize = bounds.size
+            renderer.invalidateCommittedCache()
+            scheduleRender()
+        }
     }
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -244,16 +265,27 @@ public final class PencilCanvasView: UIView {
         return super.hitTest(point, with: event)
     }
 
-    public func syncFromEditor(invalidateCache: Bool = true) {
+    public func syncFromEditor(forceInvalidate: Bool = false) {
         let pageStrokes = editor.strokes.filter { $0.pageIndex == pageIndex }
-        renderer.committedStrokes = pageStrokes
-        renderer.selectedStrokeIDs = editor.selectedStrokeIDs
-        if invalidateCache {
-            renderer.invalidateCommittedCache()
+        let selectedIDs = editor.selectedStrokeIDs
+        let contentChanged = (renderer.committedStrokes != pageStrokes) || (renderer.selectedStrokeIDs != selectedIDs)
+        guard contentChanged || forceInvalidate else { return }
+
+        syncInvocationCount += 1
+        if contentChanged {
+            renderer.committedStrokes = pageStrokes
+            renderer.selectedStrokeIDs = selectedIDs
+            fallbackView?.strokes = pageStrokes
         }
-        fallbackView?.strokes = pageStrokes
-        diagnostics?.updateStrokeStats(strokes: editor.strokes.count, samples: editor.totalSampleCount)
-        requestImmediateRender()
+        renderer.invalidateCommittedCache()
+        scheduleRender()
+    }
+
+    public func releaseOffscreenCache() {
+        renderer.releaseOffscreenResources()
+        if renderer.committedStrokes.isEmpty && activeStroke == nil && renderer.lassoOverlayPoints.isEmpty {
+            mtkView.isHidden = true
+        }
     }
 
     public func replayFixture(_ fixture: StrokeRecordingFixture) {
@@ -267,7 +299,7 @@ public final class PencilCanvasView: UIView {
             samples: confirmed
         )
         editor.addStroke(stroke)
-        syncFromEditor(invalidateCache: true)
+        syncFromEditor(forceInvalidate: true)
         onCanvasMutated?()
     }
 
@@ -290,7 +322,6 @@ public final class PencilCanvasView: UIView {
 
     fileprivate func handleGestureBegan(touch: UITouch, event: UIEvent) {
         let pagePoint = convertTouchToPagePoint(touch)
-        mtkView.isPaused = false
 
         switch toolMode {
         case .neutralPen, .highlighter:
@@ -312,11 +343,11 @@ public final class PencilCanvasView: UIView {
             renderer.activeStroke = activeStroke
             renderer.predictedTail = extractPredictedSamples(touch: touch, event: event)
             fallbackView?.activeStroke = activeStroke
-            requestImmediateRender()
+            scheduleRender()
 
         case .eraser:
             if editor.eraseStrokes(near: pagePoint, radius: 14.0) {
-                syncFromEditor(invalidateCache: true)
+                syncFromEditor(forceInvalidate: true)
                 onCanvasMutated?()
             }
 
@@ -346,10 +377,11 @@ public final class PencilCanvasView: UIView {
             renderer.activeStroke = stroke
             renderer.predictedTail = extractPredictedSamples(touch: touch, event: event)
             fallbackView?.activeStroke = stroke
+            scheduleRender()
 
         case .eraser:
             if editor.eraseStrokes(near: pagePoint, radius: 14.0) {
-                syncFromEditor(invalidateCache: true)
+                syncFromEditor(forceInvalidate: true)
                 onCanvasMutated?()
             }
 
@@ -360,7 +392,7 @@ public final class PencilCanvasView: UIView {
                 lassoDragTotalDelta.x += delta.x
                 lassoDragTotalDelta.y += delta.y
                 editor.translateSelectedStrokes(by: delta, recordUndo: false)
-                syncFromEditor(invalidateCache: true)
+                syncFromEditor(forceInvalidate: true)
             } else {
                 editor.appendLassoPoint(pagePoint)
                 updateLassoOverlay()
@@ -370,12 +402,12 @@ public final class PencilCanvasView: UIView {
 
     fileprivate func handleGestureEnded(touch: UITouch, event: UIEvent) {
         defer {
-            mtkView.isPaused = true
             renderer.predictedTail = []
             renderer.activeStroke = nil
             fallbackView?.activeStroke = nil
             activeStroke = nil
-            requestImmediateRender()
+            scheduleRender()
+            renderer.flushDiagnostics()
         }
 
         switch toolMode {
@@ -385,7 +417,7 @@ public final class PencilCanvasView: UIView {
             stroke.samples.append(contentsOf: finalSamples)
             recordedSamples.append(contentsOf: finalSamples)
             editor.addStroke(stroke)
-            syncFromEditor(invalidateCache: true)
+            syncFromEditor(forceInvalidate: true)
             onCanvasMutated?()
 
         case .eraser:
@@ -400,20 +432,20 @@ public final class PencilCanvasView: UIView {
             } else {
                 editor.finishLassoSelection()
                 renderer.lassoOverlayPoints = []
-                syncFromEditor(invalidateCache: true)
+                syncFromEditor(forceInvalidate: true)
             }
         }
     }
 
     fileprivate func handleGestureCancelled() {
-        mtkView.isPaused = true
         activeStroke = nil
         renderer.activeStroke = nil
         renderer.predictedTail = []
         renderer.lassoOverlayPoints = []
         fallbackView?.activeStroke = nil
         isDraggingSelectedStrokes = false
-        requestImmediateRender()
+        scheduleRender()
+        renderer.flushDiagnostics()
     }
 
     fileprivate func handleEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
@@ -498,7 +530,7 @@ public final class PencilCanvasView: UIView {
     private func updateLassoOverlay() {
         let transform = currentTransform()
         renderer.lassoOverlayPoints = editor.lassoPolygon.map { transform.toOverlayPoint($0).cgPoint }
-        requestImmediateRender()
+        scheduleRender()
     }
 
     private func isPointInsideSelectedBounds(_ pagePoint: PDFPagePoint) -> Bool {
@@ -507,11 +539,29 @@ public final class PencilCanvasView: UIView {
         }
     }
 
-    private func requestImmediateRender() {
+    private func scheduleRender() {
+        let hasContent = !renderer.committedStrokes.isEmpty
+            || activeStroke != nil
+            || !renderer.predictedTail.isEmpty
+            || !renderer.lassoOverlayPoints.isEmpty
+
+        if !hasContent {
+            mtkView.isHidden = true
+            renderer.releaseOffscreenResources()
+            fallbackView?.isHidden = true
+            return
+        }
+
         if renderer.isMetalAvailable {
-            guard window != nil, mtkView.bounds.width > 1, mtkView.bounds.height > 1 else { return }
-            mtkView.draw()
+            mtkView.isHidden = false
+            fallbackView?.isHidden = true
+            guard bounds.width > 1, bounds.height > 1 else { return }
+            renderScheduleCount += 1
+            mtkView.setNeedsDisplay()
         } else {
+            mtkView.isHidden = true
+            fallbackView?.isHidden = false
+            renderScheduleCount += 1
             fallbackView?.setNeedsDisplay()
         }
     }
