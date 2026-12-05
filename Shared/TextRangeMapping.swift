@@ -50,29 +50,30 @@ public struct UTF16Range: Hashable, Codable, Sendable {
             return nil
         }
 
-        let utf16 = text.utf16
-        let startUTF16 = utf16.index(utf16.startIndex, offsetBy: nsRange.location)
-        let endUTF16 = utf16.index(startUTF16, offsetBy: nsRange.length)
+        if nsRange.location == totalUTF16 {
+            return text.endIndex..<text.endIndex
+        }
 
-        let alignedStart = text.rangeOfComposedCharacterSequence(
-            for: startUTF16.samePosition(in: text) ?? text.startIndex
-        ).lowerBound
+        let utf16 = text.utf16
+        var startUTF16 = utf16.index(utf16.startIndex, offsetBy: nsRange.location)
+        while startUTF16 > utf16.startIndex && startUTF16.samePosition(in: text) == nil {
+            startUTF16 = utf16.index(before: startUTF16)
+        }
+        let startScalar = startUTF16.samePosition(in: text) ?? text.startIndex
+        let alignedStart = startScalar < text.endIndex
+            ? text.rangeOfComposedCharacterSequence(at: startScalar).lowerBound
+            : text.endIndex
 
         if nsRange.length == 0 {
             return alignedStart..<alignedStart
         }
 
-        let rawEndIndex: String.Index
-        if let exactEnd = endUTF16.samePosition(in: text) {
-            rawEndIndex = exactEnd
-        } else {
-            let prevUTF16 = utf16.index(before: endUTF16)
-            let prevScalar = prevUTF16.samePosition(in: text) ?? alignedStart
-            rawEndIndex = text.rangeOfComposedCharacterSequence(for: prevScalar).upperBound
+        var endUTF16 = utf16.index(utf16.startIndex, offsetBy: nsRange.location + nsRange.length)
+        while endUTF16 < utf16.endIndex && endUTF16.samePosition(in: text) == nil {
+            endUTF16 = utf16.index(after: endUTF16)
         }
-
-        let alignedEnd = max(alignedStart, rawEndIndex)
-        return alignedStart..<alignedEnd
+        let endScalar = endUTF16.samePosition(in: text) ?? text.endIndex
+        return text.rangeOfComposedCharacterSequences(for: alignedStart..<max(alignedStart, endScalar))
     }
 
     public static func fromSwiftRange(_ range: Range<String.Index>, in text: String) -> UTF16Range {
