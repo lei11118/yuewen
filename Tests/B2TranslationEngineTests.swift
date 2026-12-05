@@ -199,9 +199,8 @@ final class B2TranslationEngineTests: XCTestCase {
             // Expected
         }
 
-        let res = try await XCTUnwrap(
-            await engine.translate(request: req, engineKind: .openAICompatible, openAIConfig: OpenAIAPIConfiguration(), apiKeyOverride: "sk-valid")
-        )
+        let translated = try await engine.translate(request: req, engineKind: .openAICompatible, openAIConfig: OpenAIAPIConfiguration(), apiKeyOverride: "sk-valid")
+        let res = try XCTUnwrap(translated)
         let sel = PrototypeTextSelection(
             selectionRevision: 10,
             documentFingerprint: "doc",

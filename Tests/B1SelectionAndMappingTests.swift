@@ -57,9 +57,8 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let extractor = DocumentTextExtractor()
         let diag = DiagnosticsTracker()
 
-        let layer = try await XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "two-col", pageIndex: 0, diagnostics: diag)
-        )
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "two-col", pageIndex: 0, diagnostics: diag)
+        let layer = try XCTUnwrap(rawLayer)
 
         XCTAssertEqual(layer.sourceKind, .nativePDF)
         XCTAssertEqual(diag.ocrInvocationCount, 0)
@@ -76,9 +75,8 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let diag = DiagnosticsTracker()
         let selector = RangeSelectionEngine()
 
-        let layer = try await XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "clean", pageIndex: 0, diagnostics: diag)
-        )
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "clean", pageIndex: 0, diagnostics: diag)
+        let layer = try XCTUnwrap(rawLayer)
 
         XCTAssertEqual(layer.sourceKind, .nativePDF)
         XCTAssertEqual(diag.ocrInvocationCount, 0)
@@ -101,9 +99,8 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let extractor = DocumentTextExtractor()
         let selector = RangeSelectionEngine()
 
-        let layer = try await XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "clean-acc", pageIndex: 0)
-        )
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "clean-acc", pageIndex: 0)
+        let layer = try XCTUnwrap(rawLayer)
 
         let letterRuns = layer.originalRuns.filter { run in
             let trimmed = run.text.trimmingCharacters(in: .punctuationCharacters)
@@ -132,9 +129,8 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let extractor = DocumentTextExtractor(ocrService: spyOCR)
         let diag = DiagnosticsTracker()
 
-        let layer1 = try await XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "scanned", pageIndex: 0, diagnostics: diag)
-        )
+        let rawLayer1 = await extractor.pageTextLayer(for: doc, documentFingerprint: "scanned", pageIndex: 0, diagnostics: diag)
+        let layer1 = try XCTUnwrap(rawLayer1)
         XCTAssertEqual(layer1.sourceKind, .visionOCR)
         XCTAssertEqual(diag.ocrInvocationCount, 1)
         let callsAfterFirst = await spyOCR.callCount
@@ -180,9 +176,8 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let spyOCR = SpyOCRService(stubText: "RECOVERED GARBLED TEXT")
         let extractor = DocumentTextExtractor(ocrService: spyOCR)
         let diag = DiagnosticsTracker()
-        let layer = try await XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "garbled", pageIndex: 0, diagnostics: diag)
-        )
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "garbled", pageIndex: 0, diagnostics: diag)
+        let layer = try XCTUnwrap(rawLayer)
         XCTAssertEqual(layer.sourceKind, .visionOCR)
         XCTAssertEqual(diag.ocrInvocationCount, 1)
     }
