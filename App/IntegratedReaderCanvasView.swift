@@ -102,7 +102,7 @@ final class PageCompositeOverlayView: UIView {
 
 /// 利用 PDFKit 原生 PDFPageOverlayViewProvider 实现页面跟随滚动/缩放零视差叠加（ADR-004）。
 @MainActor
-final class CompositeOverlayProvider: NSObject, PDFPageOverlayViewProvider {
+final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewProvider {
     private var pageViews: [Int: PageCompositeOverlayView] = [:]
 
     let editor: StrokeEditor

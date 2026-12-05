@@ -1,4 +1,5 @@
 import Metal
+import StrokeShaderTypes
 import XCTest
 @testable import YuewenPrototype
 
