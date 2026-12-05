@@ -1,0 +1,1210 @@
+{
+  "version": 1,
+  "deviceHint": "iPad Pro Replay Fixture",
+  "pageIndex": 0,
+  "brush": "neutralPen",
+  "baseWidth": 2.4,
+  "hexColor": "#1E293B",
+  "samples": [
+    {
+      "x": 80.0,
+      "y": 180.0,
+      "timestamp": 1000.0,
+      "force": 0.15,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 83.5,
+      "y": 184.465,
+      "timestamp": 1000.004167,
+      "force": 0.2,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 87.0,
+      "y": 188.843,
+      "timestamp": 1000.008333,
+      "force": 0.25,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 90.5,
+      "y": 193.048,
+      "timestamp": 1000.0125,
+      "force": 0.3,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 94.0,
+      "y": 196.998,
+      "timestamp": 1000.016667,
+      "force": 0.35,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 97.5,
+      "y": 200.615,
+      "timestamp": 1000.020833,
+      "force": 0.4,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 101.0,
+      "y": 203.829,
+      "timestamp": 1000.025,
+      "force": 0.45,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 104.5,
+      "y": 206.576,
+      "timestamp": 1000.029167,
+      "force": 0.5,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 108.0,
+      "y": 208.803,
+      "timestamp": 1000.033333,
+      "force": 0.55,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 111.5,
+      "y": 210.467,
+      "timestamp": 1000.0375,
+      "force": 0.6,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 115.0,
+      "y": 211.534,
+      "timestamp": 1000.041667,
+      "force": 0.8319,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 118.5,
+      "y": 211.985,
+      "timestamp": 1000.045833,
+      "force": 0.8117,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 122.0,
+      "y": 211.809,
+      "timestamp": 1000.05,
+      "force": 0.7851,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 125.5,
+      "y": 211.011,
+      "timestamp": 1000.054167,
+      "force": 0.7531,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 129.0,
+      "y": 209.607,
+      "timestamp": 1000.058333,
+      "force": 0.717,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 132.5,
+      "y": 207.623,
+      "timestamp": 1000.0625,
+      "force": 0.6782,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 136.0,
+      "y": 205.098,
+      "timestamp": 1000.066667,
+      "force": 0.6383,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 139.5,
+      "y": 202.082,
+      "timestamp": 1000.070833,
+      "force": 0.5989,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 143.0,
+      "y": 198.635,
+      "timestamp": 1000.075,
+      "force": 0.5615,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 146.5,
+      "y": 194.822,
+      "timestamp": 1000.079167,
+      "force": 0.5276,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 150.0,
+      "y": 190.72,
+      "timestamp": 1000.083333,
+      "force": 0.4986,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 153.5,
+      "y": 186.407,
+      "timestamp": 1000.0875,
+      "force": 0.4757,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 157.0,
+      "y": 181.97,
+      "timestamp": 1000.091667,
+      "force": 0.4597,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 160.5,
+      "y": 177.494,
+      "timestamp": 1000.095833,
+      "force": 0.4513,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 164.0,
+      "y": 173.066,
+      "timestamp": 1000.1,
+      "force": 0.4508,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 167.5,
+      "y": 168.775,
+      "timestamp": 1000.104167,
+      "force": 0.4582,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 171.0,
+      "y": 164.703,
+      "timestamp": 1000.108333,
+      "force": 0.4733,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 174.5,
+      "y": 160.931,
+      "timestamp": 1000.1125,
+      "force": 0.4954,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 178.0,
+      "y": 157.531,
+      "timestamp": 1000.116667,
+      "force": 0.5237,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 181.5,
+      "y": 154.572,
+      "timestamp": 1000.120833,
+      "force": 0.5571,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 185.0,
+      "y": 152.11,
+      "timestamp": 1000.125,
+      "force": 0.5941,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 188.5,
+      "y": 150.193,
+      "timestamp": 1000.129167,
+      "force": 0.6334,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 192.0,
+      "y": 148.86,
+      "timestamp": 1000.133333,
+      "force": 0.6733,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 195.5,
+      "y": 148.136,
+      "timestamp": 1000.1375,
+      "force": 0.7123,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 199.0,
+      "y": 148.036,
+      "timestamp": 1000.141667,
+      "force": 0.7488,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 202.5,
+      "y": 148.562,
+      "timestamp": 1000.145833,
+      "force": 0.7814,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 206.0,
+      "y": 149.702,
+      "timestamp": 1000.15,
+      "force": 0.8087,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 209.5,
+      "y": 151.435,
+      "timestamp": 1000.154167,
+      "force": 0.8297,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 213.0,
+      "y": 153.728,
+      "timestamp": 1000.158333,
+      "force": 0.8436,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 216.5,
+      "y": 156.534,
+      "timestamp": 1000.1625,
+      "force": 0.8497,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 220.0,
+      "y": 159.799,
+      "timestamp": 1000.166667,
+      "force": 0.8479,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 223.5,
+      "y": 163.46,
+      "timestamp": 1000.170833,
+      "force": 0.8381,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 227.0,
+      "y": 167.445,
+      "timestamp": 1000.175,
+      "force": 0.8209,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 230.5,
+      "y": 171.675,
+      "timestamp": 1000.179167,
+      "force": 0.7969,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 234.0,
+      "y": 176.068,
+      "timestamp": 1000.183333,
+      "force": 0.767,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 237.5,
+      "y": 180.538,
+      "timestamp": 1000.1875,
+      "force": 0.7324,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 241.0,
+      "y": 184.998,
+      "timestamp": 1000.191667,
+      "force": 0.6946,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 244.5,
+      "y": 189.359,
+      "timestamp": 1000.195833,
+      "force": 0.655,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 248.0,
+      "y": 193.538,
+      "timestamp": 1000.2,
+      "force": 0.6151,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 251.5,
+      "y": 197.451,
+      "timestamp": 1000.204167,
+      "force": 0.5767,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 255.0,
+      "y": 201.024,
+      "timestamp": 1000.208333,
+      "force": 0.5412,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 258.5,
+      "y": 204.184,
+      "timestamp": 1000.2125,
+      "force": 0.51,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 262.0,
+      "y": 206.872,
+      "timestamp": 1000.216667,
+      "force": 0.4844,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 265.5,
+      "y": 209.034,
+      "timestamp": 1000.220833,
+      "force": 0.4654,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 269.0,
+      "y": 210.627,
+      "timestamp": 1000.225,
+      "force": 0.4538,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 272.5,
+      "y": 211.621,
+      "timestamp": 1000.229167,
+      "force": 0.45,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 276.0,
+      "y": 211.997,
+      "timestamp": 1000.233333,
+      "force": 0.4542,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 279.5,
+      "y": 211.746,
+      "timestamp": 1000.2375,
+      "force": 0.4661,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 283.0,
+      "y": 210.874,
+      "timestamp": 1000.241667,
+      "force": 0.4854,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 286.5,
+      "y": 209.398,
+      "timestamp": 1000.245833,
+      "force": 0.5113,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 290.0,
+      "y": 207.347,
+      "timestamp": 1000.25,
+      "force": 0.5427,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 289.6,
+      "y": 211.147,
+      "timestamp": 1000.254167,
+      "force": 0.5784,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 289.2,
+      "y": 214.947,
+      "timestamp": 1000.258333,
+      "force": 0.6169,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 288.8,
+      "y": 218.747,
+      "timestamp": 1000.2625,
+      "force": 0.6567,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 288.4,
+      "y": 222.547,
+      "timestamp": 1000.266667,
+      "force": 0.6963,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 288.0,
+      "y": 226.347,
+      "timestamp": 1000.270833,
+      "force": 0.734,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 287.6,
+      "y": 230.147,
+      "timestamp": 1000.275,
+      "force": 0.7684,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 287.2,
+      "y": 233.947,
+      "timestamp": 1000.279167,
+      "force": 0.7981,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 286.8,
+      "y": 237.747,
+      "timestamp": 1000.283333,
+      "force": 0.8218,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 286.4,
+      "y": 241.547,
+      "timestamp": 1000.2875,
+      "force": 0.8387,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 286.0,
+      "y": 245.347,
+      "timestamp": 1000.291667,
+      "force": 0.8481,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 285.6,
+      "y": 249.147,
+      "timestamp": 1000.295833,
+      "force": 0.8496,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 285.2,
+      "y": 252.947,
+      "timestamp": 1000.3,
+      "force": 0.8431,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 284.8,
+      "y": 256.747,
+      "timestamp": 1000.304167,
+      "force": 0.829,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 284.4,
+      "y": 260.547,
+      "timestamp": 1000.308333,
+      "force": 0.8077,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 284.0,
+      "y": 264.347,
+      "timestamp": 1000.3125,
+      "force": 0.7801,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 283.6,
+      "y": 268.147,
+      "timestamp": 1000.316667,
+      "force": 0.7473,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 283.2,
+      "y": 271.947,
+      "timestamp": 1000.320833,
+      "force": 0.7106,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 282.8,
+      "y": 275.747,
+      "timestamp": 1000.325,
+      "force": 0.6716,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 282.4,
+      "y": 279.547,
+      "timestamp": 1000.329167,
+      "force": 0.6316,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 282.0,
+      "y": 283.347,
+      "timestamp": 1000.333333,
+      "force": 0.5924,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 281.6,
+      "y": 287.147,
+      "timestamp": 1000.3375,
+      "force": 0.5555,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 281.2,
+      "y": 290.947,
+      "timestamp": 1000.341667,
+      "force": 0.5224,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 280.8,
+      "y": 294.747,
+      "timestamp": 1000.345833,
+      "force": 0.4943,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 280.4,
+      "y": 298.547,
+      "timestamp": 1000.35,
+      "force": 0.4725,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 280.0,
+      "y": 302.347,
+      "timestamp": 1000.354167,
+      "force": 0.4577,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 279.6,
+      "y": 306.147,
+      "timestamp": 1000.358333,
+      "force": 0.4506,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 279.2,
+      "y": 309.947,
+      "timestamp": 1000.3625,
+      "force": 0.4515,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 278.8,
+      "y": 313.747,
+      "timestamp": 1000.366667,
+      "force": 0.4602,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 278.4,
+      "y": 317.547,
+      "timestamp": 1000.370833,
+      "force": 0.4766,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 278.0,
+      "y": 321.347,
+      "timestamp": 1000.375,
+      "force": 0.4998,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 277.6,
+      "y": 325.147,
+      "timestamp": 1000.379167,
+      "force": 0.529,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 277.2,
+      "y": 328.947,
+      "timestamp": 1000.383333,
+      "force": 0.5631,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 276.8,
+      "y": 332.747,
+      "timestamp": 1000.3875,
+      "force": 0.6006,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 276.4,
+      "y": 336.547,
+      "timestamp": 1000.391667,
+      "force": 0.6401,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 276.0,
+      "y": 340.347,
+      "timestamp": 1000.395833,
+      "force": 0.68,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 275.6,
+      "y": 344.147,
+      "timestamp": 1000.4,
+      "force": 0.7187,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 275.2,
+      "y": 347.947,
+      "timestamp": 1000.404167,
+      "force": 0.7546,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 274.8,
+      "y": 351.747,
+      "timestamp": 1000.408333,
+      "force": 0.7864,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 274.4,
+      "y": 355.547,
+      "timestamp": 1000.4125,
+      "force": 0.8127,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 274.0,
+      "y": 359.347,
+      "timestamp": 1000.416667,
+      "force": 0.8326,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 273.6,
+      "y": 363.147,
+      "timestamp": 1000.420833,
+      "force": 0.8452,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 273.2,
+      "y": 366.947,
+      "timestamp": 1000.425,
+      "force": 0.85,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 272.8,
+      "y": 370.747,
+      "timestamp": 1000.429167,
+      "force": 0.8468,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 272.4,
+      "y": 374.547,
+      "timestamp": 1000.433333,
+      "force": 0.8358,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 272.0,
+      "y": 378.347,
+      "timestamp": 1000.4375,
+      "force": 0.8173,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 271.6,
+      "y": 382.147,
+      "timestamp": 1000.441667,
+      "force": 0.7922,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 271.2,
+      "y": 385.947,
+      "timestamp": 1000.445833,
+      "force": 0.7615,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 270.8,
+      "y": 389.747,
+      "timestamp": 1000.45,
+      "force": 0.7263,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 270.4,
+      "y": 393.547,
+      "timestamp": 1000.454167,
+      "force": 0.688,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 270.0,
+      "y": 397.347,
+      "timestamp": 1000.458333,
+      "force": 0.6482,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 269.6,
+      "y": 401.147,
+      "timestamp": 1000.4625,
+      "force": 0.45,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 269.2,
+      "y": 404.947,
+      "timestamp": 1000.466667,
+      "force": 0.4,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 268.8,
+      "y": 408.747,
+      "timestamp": 1000.470833,
+      "force": 0.35,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 268.4,
+      "y": 412.547,
+      "timestamp": 1000.475,
+      "force": 0.3,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 268.0,
+      "y": 416.347,
+      "timestamp": 1000.479167,
+      "force": 0.25,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 267.6,
+      "y": 420.147,
+      "timestamp": 1000.483333,
+      "force": 0.2,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 267.2,
+      "y": 423.947,
+      "timestamp": 1000.4875,
+      "force": 0.15,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 266.8,
+      "y": 427.747,
+      "timestamp": 1000.491667,
+      "force": 0.1,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    },
+    {
+      "x": 266.4,
+      "y": 431.547,
+      "timestamp": 1000.495833,
+      "force": 0.05,
+      "altitudeAngle": 0.92,
+      "azimuthAngle": 0.65,
+      "rollAngle": 0.0,
+      "isPredicted": false
+    }
+  ]
+}

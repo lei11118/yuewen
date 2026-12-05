@@ -1,0 +1,121 @@
+name: iPadOS Prototype CI & IPA Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - "phase1/**"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-and-package:
+    name: Build, Test & Package IPA
+    runs-on: macos-26-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check architecture boundaries
+        run: bash scripts/check_architecture.sh
+
+      - name: Inspect Xcode & SDK environment
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Select available iPad Simulator
+        id: sim
+        run: |
+          SIM_ID=$(python3 - <<'PY'
+          import json, subprocess, sys
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+          data = json.loads(raw)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if not dev.get("isAvailable"):
+                      continue
+                  name = dev.get("name", "")
+                  if "iPad" in name:
+                      score = 0
+                      if "iPad Pro 13-inch" in name:
+                          score = 3
+                      elif "iPad Pro" in name:
+                          score = 2
+                      elif "iPad Air" in name:
+                          score = 1
+                      candidates.append((score, runtime, name, dev["udid"]))
+          candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+          if not candidates:
+              raise SystemExit("No available iPad simulator found.")
+          best = candidates[0]
+          print(f"Selected simulator: {best[2]} ({best[1]}) [{best[3]}]", file=sys.stderr, flush=True)
+          print(best[3])
+          PY
+          )
+          SIM_UDID=$(echo "$SIM_ID" | tail -n 1)
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$SIM_UDID" || true
+
+      - name: Run XCTest suite on iPad Simulator
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild test \
+            -project YuewenPrototype.xcodeproj \
+            -scheme YuewenPrototype \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Archive iPadOS App (Unsigned)
+        run: |
+          xcodebuild archive \
+            -project YuewenPrototype.xcodeproj \
+            -scheme YuewenPrototype \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/YuewenPrototype.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/ipa_stage/Payload
+          cp -R build/YuewenPrototype.xcarchive/Products/Applications/YuewenPrototype.app build/ipa_stage/Payload/
+          (cd build/ipa_stage && zip -r ../YuewenPrototype-unsigned.ipa Payload)
+          ls -lh build/YuewenPrototype-unsigned.ipa
+
+      - name: Upload Test Results (.xcresult)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yuewen-test-results
+          path: build/TestResults.xcresult
+          if-no-files-found: warn
+
+      - name: Upload Unsigned IPA
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: yuewen-prototype-unsigned-ipa
+          path: build/YuewenPrototype-unsigned.ipa
+          if-no-files-found: error

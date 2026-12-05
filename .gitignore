@@ -1,0 +1,17 @@
+# Generated Xcode project & build artifacts
+*.xcodeproj/
+*.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+*.xcarchive
+*.xcresult
+.swiftpm/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/

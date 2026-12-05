@@ -1,0 +1,399 @@
+import Foundation
+import NaturalLanguage
+import Observation
+
+public enum TranslationMode: String, Codable, Sendable {
+    case basicDirect = "basic_direct"
+    case contextAware = "context_aware"
+
+    public var badgeTitle: String {
+        switch self {
+        case .basicDirect:
+            return "基础直译（未注入上下文）"
+        case .contextAware:
+            return "语境释义（已结合上下文）"
+        }
+    }
+}
+
+public enum TranslationEngineKind: String, CaseIterable, Codable, Identifiable, Sendable {
+    case systemAppleTranslation = "apple_system_translation"
+    case openAICompatible = "openai_compatible"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .systemAppleTranslation:
+            return "系统本地翻译（基础直译）"
+        case .openAICompatible:
+            return "兼容 API（语境翻译）"
+        }
+    }
+
+    public var supportsContextAware: Bool {
+        switch self {
+        case .systemAppleTranslation: return false
+        case .openAICompatible: return true
+        }
+    }
+}
+
+public struct ContextTranslationRequest: Sendable {
+    public let requestID: UUID
+    public let selectionRevision: Int
+    public let targetText: String
+    public let contextText: String
+    public let sourceLanguage: String
+    public let targetLanguage: String
+    public let granularity: SelectionGranularity
+    public let glossaryHints: [String]
+
+    public init(
+        requestID: UUID = UUID(),
+        selectionRevision: Int,
+        targetText: String,
+        contextText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        granularity: SelectionGranularity,
+        glossaryHints: [String] = []
+    ) {
+        self.requestID = requestID
+        self.selectionRevision = selectionRevision
+        self.targetText = targetText
+        self.contextText = contextText
+        self.sourceLanguage = sourceLanguage
+        self.targetLanguage = targetLanguage
+        self.granularity = granularity
+        self.glossaryHints = glossaryHints
+    }
+}
+
+public struct ContextTranslationResult: Hashable, Sendable {
+    public let selectionRevision: Int
+    public let targetText: String
+    public let contextText: String
+    public let sourceLanguage: String
+    public let targetLanguage: String
+    public let primaryTranslation: String
+    public let partOfSpeech: String?
+    public let phonetic: String?
+    public let senseNote: String?
+    public let otherMeanings: [String]
+    public let relatedPhrases: [String]
+    public let mode: TranslationMode
+    public let engineName: String
+    public let fromCache: Bool
+    public let elapsedMs: Double
+
+    public init(
+        selectionRevision: Int,
+        targetText: String,
+        contextText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        primaryTranslation: String,
+        partOfSpeech: String? = nil,
+        phonetic: String? = nil,
+        senseNote: String? = nil,
+        otherMeanings: [String] = [],
+        relatedPhrases: [String] = [],
+        mode: TranslationMode,
+        engineName: String,
+        fromCache: Bool,
+        elapsedMs: Double
+    ) {
+        self.selectionRevision = selectionRevision
+        self.targetText = targetText
+        self.contextText = contextText
+        self.sourceLanguage = sourceLanguage
+        self.targetLanguage = targetLanguage
+        self.primaryTranslation = primaryTranslation
+        self.partOfSpeech = partOfSpeech
+        self.phonetic = phonetic
+        self.senseNote = senseNote
+        self.otherMeanings = otherMeanings
+        self.relatedPhrases = relatedPhrases
+        self.mode = mode
+        self.engineName = engineName
+        self.fromCache = fromCache
+        self.elapsedMs = elapsedMs
+    }
+}
+
+public struct SavedDictionaryEntry: Identifiable, Hashable, Codable, Sendable {
+    public let id: UUID
+    public let wordOrPhrase: String
+    public let translation: String
+    public let contextSentence: String
+    public let sourceLanguage: String
+    public let targetLanguage: String
+    public let documentFingerprint: String
+    public let pageIndex: Int
+    public let savedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        wordOrPhrase: String,
+        translation: String,
+        contextSentence: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        documentFingerprint: String,
+        pageIndex: Int,
+        savedAt: Date = Date()
+    ) {
+        self.id = id
+        self.wordOrPhrase = wordOrPhrase
+        self.translation = translation
+        self.contextSentence = contextSentence
+        self.sourceLanguage = sourceLanguage
+        self.targetLanguage = targetLanguage
+        self.documentFingerprint = documentFingerprint
+        self.pageIndex = pageIndex
+        self.savedAt = savedAt
+    }
+}
+
+@MainActor
+public protocol DirectTranslationProvider: Sendable {
+    func translateDirectly(text: String, sourceLanguage: String, targetLanguage: String) async throws -> String
+}
+
+public enum DirectTranslationFallbackError: LocalizedError, Sendable {
+    case requiresPhysicalDeviceTranslationSession
+
+    public var errorDescription: String? {
+        switch self {
+        case .requiresPhysicalDeviceTranslationSession:
+            return "系统本地翻译会话仅在真机 iPadOS 上受支持（模拟器不可用）；可直接在真机测试，或在设置中配置兼容 API 测试语境翻译。"
+        }
+    }
+}
+
+public struct UnavailableDirectTranslationProvider: DirectTranslationProvider {
+    public init() {}
+
+    public func translateDirectly(text: String, sourceLanguage: String, targetLanguage: String) async throws -> String {
+        throw DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
+    }
+}
+
+/// 语境翻译调度中心：管理确定性上下文截取、缓存键隔离、请求取消、防串台版本校验与个人词典保存。
+@MainActor
+@Observable
+public final class ContextTranslationEngine {
+    public static let apiKeyAccount = "default_openai_compatible_key"
+
+    public private(set) var activeSelectionRevision: Int = 0
+    public private(set) var savedEntries: [SavedDictionaryEntry] = []
+
+    private let cacheStore: TranslationCacheStore
+    private let openAIClient: OpenAICompatibleClient
+    private let directProvider: DirectTranslationProvider
+    private var inFlightTask: Task<Result<ContextTranslationResult, Error>, Never>?
+
+    public init(
+        cacheStore: TranslationCacheStore = TranslationCacheStore(),
+        openAIClient: OpenAICompatibleClient = OpenAICompatibleClient(),
+        directProvider: DirectTranslationProvider = UnavailableDirectTranslationProvider()
+    ) {
+        self.cacheStore = cacheStore
+        self.openAIClient = openAIClient
+        self.directProvider = directProvider
+    }
+
+    public static func detectLanguageCode(for text: String) -> String {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        if let dominant = recognizer.dominantLanguage, dominant != .undetermined {
+            return dominant.rawValue
+        }
+        return "en"
+    }
+
+    public static func extractDeterministicContext(from selection: PrototypeTextSelection) -> String {
+        switch selection.granularity {
+        case .character, .word, .phrase, .customRange:
+            return selection.contextSentence
+        case .sentence, .paragraph:
+            let full = selection.surroundingParagraph
+            if full.count <= 800 {
+                return full
+            }
+            return String(full.prefix(800))
+        }
+    }
+
+    public func cancelPendingTranslation() {
+        inFlightTask?.cancel()
+        inFlightTask = nil
+    }
+
+    /// 执行翻译，内置请求去重取消与选区版本号验证（过期请求结果一律丢弃，绝不污染当前界面）。
+    public func translate(
+        request: ContextTranslationRequest,
+        engineKind: TranslationEngineKind,
+        openAIConfig: OpenAIAPIConfiguration,
+        apiKeyOverride: String? = nil,
+        diagnostics: DiagnosticsTracker? = nil
+    ) async throws -> ContextTranslationResult? {
+        activeSelectionRevision = request.selectionRevision
+        inFlightTask?.cancel()
+
+        let effectiveContext: String = engineKind.supportsContextAware ? request.contextText : ""
+        let modelIdentifier = engineKind == .openAICompatible ? openAIConfig.modelName : "apple_system"
+        let mode: TranslationMode = engineKind.supportsContextAware ? .contextAware : .basicDirect
+        let glossarySig = request.glossaryHints.sorted().joined(separator: "|")
+
+        let cacheKeyInput = TranslationCacheKeyInput(
+            selectedText: request.targetText,
+            contextText: effectiveContext,
+            sourceLanguage: request.sourceLanguage,
+            targetLanguage: request.targetLanguage,
+            engineID: engineKind.rawValue,
+            modelID: modelIdentifier,
+            translationType: request.granularity.rawValue,
+            glossarySignature: glossarySig
+        )
+
+        let cacheStart = CFAbsoluteTimeGetCurrent()
+        if let cached = await cacheStore.read(keyInput: cacheKeyInput) {
+            let cacheMs = (CFAbsoluteTimeGetCurrent() - cacheStart) * 1000.0
+            diagnostics?.recordCacheReadMs(cacheMs)
+            diagnostics?.recordTranslationLatencyMs(cacheMs)
+            guard request.selectionRevision == activeSelectionRevision else { return nil }
+            return ContextTranslationResult(
+                selectionRevision: request.selectionRevision,
+                targetText: request.targetText,
+                contextText: effectiveContext,
+                sourceLanguage: request.sourceLanguage,
+                targetLanguage: request.targetLanguage,
+                primaryTranslation: cached.primaryTranslation,
+                partOfSpeech: cached.partOfSpeech,
+                phonetic: cached.phonetic,
+                senseNote: cached.senseNote,
+                otherMeanings: cached.otherMeanings,
+                relatedPhrases: cached.relatedPhrases,
+                mode: TranslationMode(rawValue: cached.modeRaw) ?? mode,
+                engineName: cached.engineDisplayName,
+                fromCache: true,
+                elapsedMs: cacheMs
+            )
+        }
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let task = Task<Result<ContextTranslationResult, Error>, Never> {
+            do {
+                try Task.checkCancellation()
+                let result: ContextTranslationResult
+                switch engineKind {
+                case .systemAppleTranslation:
+                    // 绝不自动降级/偷换为外部网络引擎
+                    let translated = try await directProvider.translateDirectly(
+                        text: request.targetText,
+                        sourceLanguage: request.sourceLanguage,
+                        targetLanguage: request.targetLanguage
+                    )
+                    let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                    result = ContextTranslationResult(
+                        selectionRevision: request.selectionRevision,
+                        targetText: request.targetText,
+                        contextText: "",
+                        sourceLanguage: request.sourceLanguage,
+                        targetLanguage: request.targetLanguage,
+                        primaryTranslation: translated,
+                        senseNote: "基础直译模式未注入上下文；配置兼容 API 可开启语境消歧。",
+                        mode: .basicDirect,
+                        engineName: engineKind.displayName,
+                        fromCache: false,
+                        elapsedMs: elapsed
+                    )
+                case .openAICompatible:
+                    let key = apiKeyOverride ?? KeychainStore.readSecret(account: Self.apiKeyAccount) ?? ""
+                    let payload = try await openAIClient.translateContextually(
+                        targetText: request.targetText,
+                        contextText: effectiveContext,
+                        sourceLanguage: request.sourceLanguage,
+                        targetLanguage: request.targetLanguage,
+                        granularity: request.granularity,
+                        glossaryHints: request.glossaryHints,
+                        config: openAIConfig,
+                        apiKey: key
+                    )
+                    let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                    result = ContextTranslationResult(
+                        selectionRevision: request.selectionRevision,
+                        targetText: request.targetText,
+                        contextText: effectiveContext,
+                        sourceLanguage: request.sourceLanguage,
+                        targetLanguage: request.targetLanguage,
+                        primaryTranslation: payload.translation,
+                        partOfSpeech: payload.partOfSpeech,
+                        phonetic: payload.phonetic,
+                        senseNote: payload.senseNote,
+                        otherMeanings: payload.otherMeanings ?? [],
+                        relatedPhrases: payload.relatedPhrases ?? [],
+                        mode: .contextAware,
+                        engineName: "\(openAIConfig.providerPresetName) (\(openAIConfig.modelName))",
+                        fromCache: false,
+                        elapsedMs: elapsed
+                    )
+                }
+                return .success(result)
+            } catch {
+                return .failure(error)
+            }
+        }
+
+        inFlightTask = task
+
+        let outcome = await task.value
+        if Task.isCancelled || request.selectionRevision != activeSelectionRevision {
+            return nil
+        }
+
+        let result = try outcome.get()
+        diagnostics?.recordTranslationLatencyMs(result.elapsedMs)
+
+        let cacheRecord = CachedTranslationRecord(
+            primaryTranslation: result.primaryTranslation,
+            partOfSpeech: result.partOfSpeech,
+            phonetic: result.phonetic,
+            senseNote: result.senseNote,
+            otherMeanings: result.otherMeanings,
+            relatedPhrases: result.relatedPhrases,
+            modeRaw: result.mode.rawValue,
+            engineDisplayName: result.engineName
+        )
+        await cacheStore.write(cacheRecord, for: cacheKeyInput)
+
+        // 二次检查，防止写缓存期间选区再次更新
+        guard request.selectionRevision == activeSelectionRevision else {
+            return nil
+        }
+        return result
+    }
+
+    public func saveUserTranslation(from selection: PrototypeTextSelection, result: ContextTranslationResult) {
+        let entry = SavedDictionaryEntry(
+            wordOrPhrase: selection.selectedNormalizedText,
+            translation: result.primaryTranslation,
+            contextSentence: selection.contextSentence,
+            sourceLanguage: result.sourceLanguage,
+            targetLanguage: result.targetLanguage,
+            documentFingerprint: selection.documentFingerprint,
+            pageIndex: selection.pageIndex
+        )
+        if !savedEntries.contains(where: {
+            $0.wordOrPhrase == entry.wordOrPhrase && $0.contextSentence == entry.contextSentence
+        }) {
+            savedEntries.insert(entry, at: 0)
+        }
+    }
+
+    public func purgeTemporaryCacheOnly() async {
+        await cacheStore.purgeAllCache()
+    }
+}

@@ -1,0 +1,91 @@
+name: YuewenPrototype
+options:
+  bundleIdPrefix: com.yuewen
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Features/Writing/ShaderTypes"
+    TARGETED_DEVICE_FAMILY: "2"
+    MARKETING_VERSION: "0.0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+
+targets:
+  YuewenPrototype:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+      - path: Shared
+      - path: Features
+      - path: Infrastructure
+      - path: Fixtures
+        type: folder
+        buildPhase: resources
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: 阅文原型
+        CFBundleName: YuewenPrototype
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UIDeviceFamily:
+          - 2
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuewen.prototype
+        PRODUCT_NAME: YuewenPrototype
+        INFOPLIST_FILE: App/Info.plist
+        ENABLE_PREVIEWS: YES
+
+  YuewenPrototypeTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: YuewenPrototype
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuewen.prototype.tests
+
+schemes:
+  YuewenPrototype:
+    build:
+      targets:
+        YuewenPrototype: all
+        YuewenPrototypeTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - YuewenPrototypeTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

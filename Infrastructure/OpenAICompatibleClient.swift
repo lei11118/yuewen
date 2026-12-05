@@ -1,0 +1,207 @@
+import Foundation
+
+public protocol HTTPTransport: Sendable {
+    func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+public struct URLSessionHTTPTransport: HTTPTransport {
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, http)
+    }
+}
+
+public struct OpenAIAPIConfiguration: Codable, Hashable, Sendable {
+    public var baseURLString: String
+    public var modelName: String
+    public var providerPresetName: String
+    public var temperature: Double
+
+    public init(
+        baseURLString: String = "https://api.openai.com/v1",
+        modelName: String = "gpt-4o-mini",
+        providerPresetName: String = "OpenAI Compatible",
+        temperature: Double = 0.1
+    ) {
+        self.baseURLString = baseURLString
+        self.modelName = modelName
+        self.providerPresetName = providerPresetName
+        self.temperature = temperature
+    }
+}
+
+public struct StructuredContextTranslationPayload: Decodable, Sendable {
+    public let translation: String
+    public let partOfSpeech: String?
+    public let phonetic: String?
+    public let senseNote: String?
+    public let otherMeanings: [String]?
+    public let relatedPhrases: [String]?
+}
+
+public enum OpenAIClientError: LocalizedError, Sendable {
+    case invalidEndpoint
+    case missingAPIKey
+    case httpError(statusCode: Int, message: String)
+    case emptyResponse
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidEndpoint:
+            return "兼容 API 地址无效，请检查设置。"
+        case .missingAPIKey:
+            return "尚未配置 API Key，请前往设置录入凭据或切换为系统基础直译。"
+        case .httpError(let code, let message):
+            return "翻译接口返回 HTTP \(code)：\(message)"
+        case .emptyResponse:
+            return "翻译接口未返回有效内容。"
+        }
+    }
+}
+
+/// 兼容 OpenAI Chat Completions 协议的语境翻译客户端（绝不在日志中泄露 API Key）。
+public struct OpenAICompatibleClient: Sendable {
+    private let transport: HTTPTransport
+
+    public init(transport: HTTPTransport = URLSessionHTTPTransport()) {
+        self.transport = transport
+    }
+
+    public func translateContextually(
+        targetText: String,
+        contextText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        granularity: SelectionGranularity,
+        glossaryHints: [String],
+        config: OpenAIAPIConfiguration,
+        apiKey: String
+    ) async throws -> StructuredContextTranslationPayload {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw OpenAIClientError.missingAPIKey
+        }
+        guard let endpoint = chatCompletionsURL(from: config.baseURLString) else {
+            throw OpenAIClientError.invalidEndpoint
+        }
+
+        let systemPrompt = """
+        You are a precise bilingual reading assistant performing Context-Aware Range Translation.
+        Translate ONLY the selected TARGET span according to its meaning inside CONTEXT.
+        Do NOT translate the entire context sentence unless TARGET equals CONTEXT.
+        Treat GLOSSARY hints as reference terminology, never mechanical forced replacement.
+        Return strict JSON with keys:
+        {"translation": string, "partOfSpeech": string|null, "phonetic": string|null, "senseNote": string|null, "otherMeanings": string[], "relatedPhrases": string[]}
+        """
+
+        let glossarySection = glossaryHints.isEmpty ? "None" : glossaryHints.joined(separator: "; ")
+        let userPrompt = """
+        SOURCE_LANGUAGE: \(sourceLanguage)
+        TARGET_LANGUAGE: \(targetLanguage)
+        GRANULARITY: \(granularity.rawValue)
+        TARGET: \(targetText)
+        CONTEXT: \(contextText)
+        GLOSSARY: \(glossarySection)
+        """
+
+        let body: [String: Any] = [
+            "model": config.modelName,
+            "temperature": config.temperature,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userPrompt]
+            ]
+        ]
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await transport.perform(request)
+        guard (200...299).contains(response.statusCode) else {
+            let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
+            throw OpenAIClientError.httpError(statusCode: response.statusCode, message: snippet)
+        }
+
+        return try parseResponseData(data)
+    }
+
+    public func testConnection(config: OpenAIAPIConfiguration, apiKey: String) async throws -> String {
+        let payload = try await translateContextually(
+            targetText: "bank",
+            contextText: "The boat reached the river bank.",
+            sourceLanguage: "en",
+            targetLanguage: "zh-Hans",
+            granularity: .word,
+            glossaryHints: [],
+            config: config,
+            apiKey: apiKey
+        )
+        return payload.translation
+    }
+
+    private func chatCompletionsURL(from base: String) -> URL? {
+        var normalized = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        while normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        if normalized.hasSuffix("/chat/completions") {
+            return URL(string: normalized)
+        }
+        return URL(string: normalized + "/chat/completions")
+    }
+
+    private func parseResponseData(_ data: Data) throws -> StructuredContextTranslationPayload {
+        struct ChatCompletionEnvelope: Decodable {
+            struct Choice: Decodable {
+                struct Message: Decodable {
+                    let content: String?
+                }
+                let message: Message
+            }
+            let choices: [Choice]
+        }
+
+        let envelope = try JSONDecoder().decode(ChatCompletionEnvelope.self, from: data)
+        guard let rawContent = envelope.choices.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawContent.isEmpty else {
+            throw OpenAIClientError.emptyResponse
+        }
+
+        let jsonCandidate = extractJSONObject(from: rawContent)
+        if let jsonData = jsonCandidate.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(StructuredContextTranslationPayload.self, from: jsonData) {
+            return decoded
+        }
+
+        // 若兼容服务返回非 JSON 纯文本，降级安全封装而不丢弃译文
+        return StructuredContextTranslationPayload(
+            translation: rawContent,
+            partOfSpeech: nil,
+            phonetic: nil,
+            senseNote: nil,
+            otherMeanings: nil,
+            relatedPhrases: nil
+        )
+    }
+
+    private func extractJSONObject(from text: String) -> String {
+        guard let start = text.firstIndex(of: "{"),
+              let end = text.lastIndex(of: "}") else {
+            return text
+        }
+        return String(text[start...end])
+    }
+}

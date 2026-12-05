@@ -1,0 +1,189 @@
+import PDFKit
+import XCTest
+@testable import YuewenPrototype
+
+private actor SpyOCRService: OCRRecognizing {
+    private(set) var callCount: Int = 0
+    private let stubText: String
+
+    init(stubText: String = "SCANNED PDF PAGE VISION OCR TEST") {
+        self.stubText = stubText
+    }
+
+    func recognizeImage(
+        _ cgImage: CGImage,
+        pageBounds: CGRect,
+        pageIndex: Int,
+        languages: [String]
+    ) async throws -> [RawTextFragment] {
+        callCount += 1
+        return [
+            RawTextFragment(
+                pageIndex: pageIndex,
+                text: stubText,
+                bounds: PDFPageRect(x: 48, y: 650, width: 320, height: 24)
+            )
+        ]
+    }
+}
+
+@MainActor
+final class B1SelectionAndMappingTests: XCTestCase {
+
+    private func fixtureURL(named name: String, ext: String = "pdf") throws -> URL {
+        let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "Fixtures")
+            ?? Bundle.main.url(forResource: name, withExtension: ext)
+        return try XCTUnwrap(url, "Missing fixture \(name).\(ext)")
+    }
+
+    func testUTF16ToSwiftIndexWithCombiningAndEmoji() {
+        let sample = "Cafe\u{0301} 🚀 bank"
+        // "🚀" 在 UTF-16 中占 2 个代码单元（偏移 6..8）
+        let rocketRange = UTF16Range(location: 6, length: 2)
+        XCTAssertEqual(rocketRange.substring(in: sample), "🚀")
+
+        // 即便传入落在组合字符中间的 UTF-16 偏移（如落到 'e' 与 '\u{0301}' 之间），也必须安全对齐而不崩溃
+        let midCombining = UTF16Range(location: 4, length: 1)
+        let aligned = midCombining.toSwiftRange(in: sample)
+        XCTAssertNotNil(aligned)
+        if let aligned {
+            XCTAssertTrue(String(sample[aligned]).contains("e"))
+        }
+    }
+
+    func testTwoColumnReadingOrderRestoration() async throws {
+        let url = try fixtureURL(named: "two_column_academic")
+        let doc = try XCTUnwrap(PDFDocument(url: url))
+        let extractor = DocumentTextExtractor()
+        let diag = DiagnosticsTracker()
+
+        let layer = try await XCTUnwrap(
+            await extractor.pageTextLayer(for: doc, documentFingerprint: "two-col", pageIndex: 0, diagnostics: diag)
+        )
+
+        XCTAssertEqual(layer.sourceKind, .nativePDF)
+        XCTAssertEqual(diag.ocrInvocationCount, 0)
+
+        let leftIdx = try XCTUnwrap(layer.normalizedText.range(of: "multi-column academic papers")?.lowerBound)
+        let rightHeaderIdx = try XCTUnwrap(layer.normalizedText.range(of: "2. Experimental Setup")?.lowerBound)
+        XCTAssertLessThan(leftIdx, rightHeaderIdx, "左栏内容必须整体排在右栏标题之前")
+    }
+
+    func testCleanPDFHyphenJoinAndMultiLineBoundsSelection() async throws {
+        let url = try fixtureURL(named: "clean_single_column")
+        let doc = try XCTUnwrap(PDFDocument(url: url))
+        let extractor = DocumentTextExtractor()
+        let diag = DiagnosticsTracker()
+        let selector = RangeSelectionEngine()
+
+        let layer = try await XCTUnwrap(
+            await extractor.pageTextLayer(for: doc, documentFingerprint: "clean", pageIndex: 0, diagnostics: diag)
+        )
+
+        XCTAssertEqual(layer.sourceKind, .nativePDF)
+        XCTAssertEqual(diag.ocrInvocationCount, 0)
+        XCTAssertTrue(layer.normalizedText.contains("representation"), "跨行连字符 repre- + sentation 应规范化为 representation")
+
+        let nsNorm = layer.normalizedText as NSString
+        let wordRange = nsNorm.range(of: "representation")
+        XCTAssertNotEqual(wordRange.location, NSNotFound)
+
+        let selection = try XCTUnwrap(
+            selector.selectNormalizedRange(UTF16Range(wordRange), granularity: .word, in: layer, documentFingerprint: "clean")
+        )
+        XCTAssertEqual(selection.selectedNormalizedText, "representation")
+        XCTAssertGreaterThanOrEqual(selection.pageBounds.count, 2, "跨行合并词必须反向映射并高亮上下两行对应的 PDF 矩形")
+    }
+
+    func testCleanPDFWordTapSelectionAccuracyExceeds98Percent() async throws {
+        let url = try fixtureURL(named: "clean_single_column")
+        let doc = try XCTUnwrap(PDFDocument(url: url))
+        let extractor = DocumentTextExtractor()
+        let selector = RangeSelectionEngine()
+
+        let layer = try await XCTUnwrap(
+            await extractor.pageTextLayer(for: doc, documentFingerprint: "clean-acc", pageIndex: 0)
+        )
+
+        let letterRuns = layer.originalRuns.filter { run in
+            let trimmed = run.text.trimmingCharacters(in: .punctuationCharacters)
+            return trimmed.count >= 3 && trimmed.allSatisfy(\.isLetter) && !run.text.hasSuffix("-")
+        }
+        XCTAssertGreaterThan(letterRuns.count, 20)
+
+        var hits = 0
+        for run in letterRuns {
+            let center = PDFPagePoint(x: run.bounds.cgRect.midX, y: run.bounds.cgRect.midY)
+            if let sel = selector.select(at: center, granularity: .word, in: layer, documentFingerprint: "clean-acc") {
+                let expected = run.text.trimmingCharacters(in: .punctuationCharacters)
+                if sel.selectedNormalizedText.localizedCaseInsensitiveContains(expected) {
+                    hits += 1
+                }
+            }
+        }
+        let accuracy = Double(hits) / Double(letterRuns.count)
+        XCTAssertGreaterThanOrEqual(accuracy, 0.98, "干净 PDF 单词点选准确率未达到 98%（实测 \(accuracy)）")
+    }
+
+    func testScannedPDFTriggersOCRAndCachesWithoutRepeat() async throws {
+        let url = try fixtureURL(named: "scanned_image_only")
+        let doc = try XCTUnwrap(PDFDocument(url: url))
+        let spyOCR = SpyOCRService()
+        let extractor = DocumentTextExtractor(ocrService: spyOCR)
+        let diag = DiagnosticsTracker()
+
+        let layer1 = try await XCTUnwrap(
+            await extractor.pageTextLayer(for: doc, documentFingerprint: "scanned", pageIndex: 0, diagnostics: diag)
+        )
+        XCTAssertEqual(layer1.sourceKind, .visionOCR)
+        XCTAssertEqual(diag.ocrInvocationCount, 1)
+        let callsAfterFirst = await spyOCR.callCount
+        XCTAssertEqual(callsAfterFirst, 1)
+        XCTAssertTrue(layer1.normalizedText.contains("SCANNED"))
+
+        // 第二次读取同一页必须直接命中提取缓存，不重复执行 OCR
+        _ = await extractor.pageTextLayer(for: doc, documentFingerprint: "scanned", pageIndex: 0, diagnostics: diag)
+        XCTAssertEqual(diag.ocrInvocationCount, 1)
+        let callsAfterSecond = await spyOCR.callCount
+        XCTAssertEqual(callsAfterSecond, 1)
+    }
+
+    func testRealVisionOCRServiceExecutesOnBitmapPage() async throws {
+        let url = try fixtureURL(named: "scanned_image_only")
+        let doc = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let pageBounds = page.bounds(for: .mediaBox)
+        let cgImage = try XCTUnwrap(DocumentTextExtractor.renderPageImage(page: page, pageBounds: pageBounds))
+
+        let realService = VisionOCRService()
+        let fragments = try await realService.recognizeImage(cgImage, pageBounds: pageBounds, pageIndex: 0)
+        XCTAssertFalse(fragments.isEmpty, "真实 VisionOCRService 在苹果芯片环境下应识别出位图文字")
+    }
+
+    func testReliabilityEvaluatorThresholdsAndGarbledFallback() async throws {
+        let cleanReport = PageTextReliabilityEvaluator.evaluate(
+            text: "Normal English academic text with sufficient length.",
+            characterBounds: Array(repeating: CGRect(x: 10, y: 10, width: 8, height: 12), count: 52),
+            hasRasterContentHint: false
+        )
+        XCTAssertFalse(cleanReport.shouldFallbackToOCR)
+
+        let corruptedReport = PageTextReliabilityEvaluator.evaluate(
+            text: "Valid \u{FFFD}\u{FFFD}\u{FFFD}\u{E001}\u{FFFD} text",
+            characterBounds: Array(repeating: CGRect(x: 10, y: 10, width: 8, height: 12), count: 16),
+            hasRasterContentHint: false
+        )
+        XCTAssertTrue(corruptedReport.shouldFallbackToOCR)
+
+        let url = try fixtureURL(named: "garbled_cmap")
+        let doc = try XCTUnwrap(PDFDocument(url: url))
+        let spyOCR = SpyOCRService(stubText: "RECOVERED GARBLED TEXT")
+        let extractor = DocumentTextExtractor(ocrService: spyOCR)
+        let diag = DiagnosticsTracker()
+        let layer = try await XCTUnwrap(
+            await extractor.pageTextLayer(for: doc, documentFingerprint: "garbled", pageIndex: 0, diagnostics: diag)
+        )
+        XCTAssertEqual(layer.sourceKind, .visionOCR)
+        XCTAssertEqual(diag.ocrInvocationCount, 1)
+    }
+}

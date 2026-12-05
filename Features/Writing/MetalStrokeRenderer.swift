@@ -1,0 +1,286 @@
+import CoreGraphics
+import Foundation
+import Metal
+import MetalKit
+import QuartzCore
+import StrokeShaderTypes
+
+/// 双层增量 Metal 书写渲染器：已落笔轨迹缓存于离屏 MTLTexture，当前手写与预测点仅重绘前景层，
+/// 避免画布累积上千笔迹后每帧重画全部顶点导致掉帧（ADR-004）。
+@MainActor
+public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
+    private let device: MTLDevice?
+    private let commandQueue: MTLCommandQueue?
+    private let strokePipeline: MTLRenderPipelineState?
+    private let blitPipeline: MTLRenderPipelineState?
+
+    private var committedTexture: MTLTexture?
+    private var committedTexturePixelSize: CGSize = .zero
+    private var committedCacheDirty: Bool = true
+
+    public var committedStrokes: [StrokeRecord] = [] {
+        didSet {
+            committedCacheDirty = true
+        }
+    }
+
+    public var activeStroke: StrokeRecord?
+    public var predictedTail: [TransientPredictedSample] = []
+    public var selectedStrokeIDs: Set<UUID> = []
+    public var lassoOverlayPoints: [CGPoint] = []
+    public var pageMediaBounds: CGRect = CGRect(x: 0, y: 0, width: 612, height: 792)
+    public weak var diagnostics: DiagnosticsTracker?
+
+    public var isMetalAvailable: Bool {
+        device != nil && strokePipeline != nil && blitPipeline != nil
+    }
+
+    public init(mtkView: MTKView? = nil) {
+        let dev = mtkView?.device ?? MTLCreateSystemDefaultDevice()
+        self.device = dev
+        self.commandQueue = dev?.makeCommandQueue()
+
+        if let dev, let library = dev.makeDefaultLibrary() {
+            self.strokePipeline = Self.makeStrokePipeline(device: dev, library: library, pixelFormat: mtkView?.colorPixelFormat ?? .bgra8Unorm)
+            self.blitPipeline = Self.makeBlitPipeline(device: dev, library: library, pixelFormat: mtkView?.colorPixelFormat ?? .bgra8Unorm)
+        } else {
+            self.strokePipeline = nil
+            self.blitPipeline = nil
+        }
+
+        super.init()
+    }
+
+    public func invalidateCommittedCache() {
+        committedCacheDirty = true
+    }
+
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        if size != committedTexturePixelSize {
+            committedTexture = nil
+            committedCacheDirty = true
+        }
+    }
+
+    public func draw(in view: MTKView) {
+        let frameStart = CFAbsoluteTimeGetCurrent()
+        defer {
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - frameStart) * 1000.0
+            diagnostics?.recordFrameTimeMs(elapsedMs)
+        }
+
+        guard let device,
+              let commandQueue,
+              let strokePipeline,
+              let blitPipeline,
+              let drawable = view.currentDrawable,
+              let renderPass = view.currentRenderPassDescriptor,
+              view.bounds.width > 1,
+              view.bounds.height > 1 else {
+            return
+        }
+
+        let drawableSize = view.drawableSize
+        guard drawableSize.width >= 1, drawableSize.height >= 1 else { return }
+
+        let coordTransform = PageCoordinateTransform(pageMediaBounds: pageMediaBounds, overlayBounds: view.bounds)
+        let viewBoundsSize = SIMD2<Float>(Float(view.bounds.width), Float(view.bounds.height))
+
+        if committedTexture == nil || committedTexturePixelSize != drawableSize {
+            committedTexture = Self.makeOffscreenTexture(device: device, size: drawableSize, pixelFormat: view.colorPixelFormat)
+            committedTexturePixelSize = drawableSize
+            committedCacheDirty = true
+        }
+
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+
+        // 1. 仅在已提交笔迹发生变化或尺寸变化时重建离线纹理
+        if committedCacheDirty, let committedTexture {
+            rebuildCommittedTexture(
+                texture: committedTexture,
+                viewportSize: viewBoundsSize,
+                coordTransform: coordTransform,
+                strokePipeline: strokePipeline,
+                commandBuffer: commandBuffer
+            )
+            committedCacheDirty = false
+        }
+
+        // 2. 主屏幕通道：Blit 离线缓存 + 仅渲染活动一笔与预测点
+        renderPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        renderPass.colorAttachments[0].loadAction = .clear
+        renderPass.colorAttachments[0].storeAction = .store
+
+        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
+            if let committedTexture {
+                encoder.setRenderPipelineState(blitPipeline)
+                encoder.setFragmentTexture(committedTexture, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
+
+            if let active = activeStroke {
+                let color = StrokeGeometryBuilder.simdColor(hex: active.hexColor, alpha: active.alpha)
+                let verts = StrokeGeometryBuilder.buildTriangleVertices(
+                    samples: active.samples,
+                    predictedTail: predictedTail,
+                    translationOffset: active.translationOffset,
+                    brush: active.brush,
+                    baseWidth: active.baseWidth,
+                    colorSIMD: color,
+                    pointConverter: { coordTransform.toOverlayPoint($0).cgPoint }
+                )
+                drawVertices(verts, viewportSize: viewBoundsSize, pipeline: strokePipeline, encoder: encoder)
+            }
+
+            if lassoOverlayPoints.count >= 2 {
+                let lassoVerts = buildLassoLineVertices(points: lassoOverlayPoints)
+                drawVertices(lassoVerts, viewportSize: viewBoundsSize, pipeline: strokePipeline, encoder: encoder)
+            }
+
+            encoder.endEncoding()
+        }
+
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+    }
+
+    // MARK: - Private Metal Helpers
+
+    private func rebuildCommittedTexture(
+        texture: MTLTexture,
+        viewportSize: SIMD2<Float>,
+        coordTransform: PageCoordinateTransform,
+        strokePipeline: MTLRenderPipelineState,
+        commandBuffer: MTLCommandBuffer
+    ) {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+
+        var allVertices: [StrokeMetalVertex] = []
+        for stroke in committedStrokes {
+            let isSelected = selectedStrokeIDs.contains(stroke.id)
+            let baseColor = StrokeGeometryBuilder.simdColor(hex: stroke.hexColor, alpha: stroke.alpha)
+            let finalColor = isSelected ? SIMD4<Float>(0.15, 0.45, 0.98, max(0.75, baseColor.w)) : baseColor
+            let verts = StrokeGeometryBuilder.buildTriangleVertices(
+                samples: stroke.samples,
+                predictedTail: [],
+                translationOffset: stroke.translationOffset,
+                brush: stroke.brush,
+                baseWidth: isSelected ? stroke.baseWidth * 1.2 : stroke.baseWidth,
+                colorSIMD: finalColor,
+                pointConverter: { coordTransform.toOverlayPoint($0).cgPoint }
+            )
+            allVertices.append(contentsOf: verts)
+        }
+
+        drawVertices(allVertices, viewportSize: viewportSize, pipeline: strokePipeline, encoder: encoder)
+        encoder.endEncoding()
+    }
+
+    private func drawVertices(
+        _ vertices: [StrokeMetalVertex],
+        viewportSize: SIMD2<Float>,
+        pipeline: MTLRenderPipelineState,
+        encoder: MTLRenderCommandEncoder
+    ) {
+        guard !vertices.isEmpty else { return }
+        encoder.setRenderPipelineState(pipeline)
+        var uniforms = viewportSize
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+
+        // 分块发送防止大笔迹超出 4KB setVertexBytes 上限
+        let maxBytesPerChunk = 3072
+        let stride = MemoryLayout<StrokeMetalVertex>.stride
+        let vertsPerChunk = max(3, (maxBytesPerChunk / stride / 3) * 3)
+
+        var start = 0
+        while start < vertices.count {
+            let end = min(vertices.count, start + vertsPerChunk)
+            let count = end - start
+            vertices.withUnsafeBufferPointer { ptr in
+                guard let base = ptr.baseAddress else { return }
+                encoder.setVertexBytes(base.advanced(by: start), length: count * stride, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: count)
+            }
+            start = end
+        }
+    }
+
+    private func buildLassoLineVertices(points: [CGPoint]) -> [StrokeMetalVertex] {
+        let color = SIMD4<Float>(0.12, 0.52, 0.96, 0.85)
+        var result: [StrokeMetalVertex] = []
+        for i in 0..<(points.count - 1) {
+            let a = points[i]
+            let b = points[i + 1]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let len = hypot(dx, dy)
+            guard len > 0.5 else { continue }
+            let nx = Float(-dy / len) * 1.2
+            let ny = Float(dx / len) * 1.2
+            let pa = SIMD2<Float>(Float(a.x), Float(a.y))
+            let pb = SIMD2<Float>(Float(b.x), Float(b.y))
+            let v0 = StrokeMetalVertex(position: pa + SIMD2(nx, ny), color: color, edgeSignedDistance: -0.9)
+            let v1 = StrokeMetalVertex(position: pa - SIMD2(nx, ny), color: color, edgeSignedDistance: 0.9)
+            let v2 = StrokeMetalVertex(position: pb + SIMD2(nx, ny), color: color, edgeSignedDistance: -0.9)
+            let v3 = StrokeMetalVertex(position: pb - SIMD2(nx, ny), color: color, edgeSignedDistance: 0.9)
+            result.append(contentsOf: [v0, v1, v2, v1, v3, v2])
+        }
+        return result
+    }
+
+    private static func makeOffscreenTexture(device: MTLDevice, size: CGSize, pixelFormat: MTLPixelFormat) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: pixelFormat,
+            width: max(1, Int(size.width)),
+            height: max(1, Int(size.height)),
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        return device.makeTexture(descriptor: desc)
+    }
+
+    private static func makeStrokePipeline(device: MTLDevice, library: MTLLibrary, pixelFormat: MTLPixelFormat) -> MTLRenderPipelineState? {
+        guard let vfn = library.makeFunction(name: "strokeVertexShader"),
+              let ffn = library.makeFunction(name: "strokeFragmentShader") else {
+            return nil
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vfn
+        desc.fragmentFunction = ffn
+        desc.colorAttachments[0].pixelFormat = pixelFormat
+        desc.colorAttachments[0].isBlendingEnabled = true
+        desc.colorAttachments[0].rgbBlendOperation = .add
+        desc.colorAttachments[0].alphaBlendOperation = .add
+        desc.colorAttachments[0].sourceRGBBlendFactor = .one
+        desc.colorAttachments[0].sourceAlphaBlendFactor = .one
+        desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        return try? device.makeRenderPipelineState(descriptor: desc)
+    }
+
+    private static func makeBlitPipeline(device: MTLDevice, library: MTLLibrary, pixelFormat: MTLPixelFormat) -> MTLRenderPipelineState? {
+        guard let vfn = library.makeFunction(name: "blitQuadVertexShader"),
+              let ffn = library.makeFunction(name: "blitQuadFragmentShader") else {
+            return nil
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vfn
+        desc.fragmentFunction = ffn
+        desc.colorAttachments[0].pixelFormat = pixelFormat
+        desc.colorAttachments[0].isBlendingEnabled = true
+        desc.colorAttachments[0].rgbBlendOperation = .add
+        desc.colorAttachments[0].alphaBlendOperation = .add
+        desc.colorAttachments[0].sourceRGBBlendFactor = .one
+        desc.colorAttachments[0].sourceAlphaBlendFactor = .one
+        desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        return try? device.makeRenderPipelineState(descriptor: desc)
+    }
+}

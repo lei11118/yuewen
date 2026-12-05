@@ -1,0 +1,4 @@
+module StrokeShaderTypes {
+    header "StrokeShaderTypes.h"
+    export *
+}

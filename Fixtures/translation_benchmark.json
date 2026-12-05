@@ -1,0 +1,72 @@
+[
+  {
+    "id": 1,
+    "target": "bank",
+    "context": "The engineer walked along the river bank before dusk.",
+    "expectedSense": "河岸/堤岸",
+    "category": "polysemy"
+  },
+  {
+    "id": 2,
+    "target": "bank",
+    "context": "The central bank adjusted interest rates to stabilize inflation.",
+    "expectedSense": "银行",
+    "category": "polysemy"
+  },
+  {
+    "id": 3,
+    "target": "spring",
+    "context": "A helical spring stores potential energy when compressed.",
+    "expectedSense": "弹簧",
+    "category": "polysemy"
+  },
+  {
+    "id": 4,
+    "target": "spring",
+    "context": "Flowers bloom rapidly during early spring in mild climates.",
+    "expectedSense": "春季",
+    "category": "polysemy"
+  },
+  {
+    "id": 5,
+    "target": "charge",
+    "context": "Electrical charge is conserved in an isolated physical system.",
+    "expectedSense": "电荷",
+    "category": "polysemy"
+  },
+  {
+    "id": 6,
+    "target": "charge",
+    "context": "The committee placed her in charge of data validation.",
+    "expectedSense": "负责/主管",
+    "category": "polysemy"
+  },
+  {
+    "id": 7,
+    "target": "representation",
+    "context": "An accurate mental representation reduces cognitive load.",
+    "expectedSense": "表征/心理表征",
+    "category": "cross_line_hyphen"
+  },
+  {
+    "id": 8,
+    "target": "retrieval",
+    "context": "Active retrieval practice improves long-term memory retention.",
+    "expectedSense": "提取/主动回忆",
+    "category": "terminology"
+  },
+  {
+    "id": 9,
+    "target": "stability",
+    "context": "Memory stability grows faster after successful delayed recall.",
+    "expectedSense": "记忆稳定性",
+    "category": "terminology"
+  },
+  {
+    "id": 10,
+    "target": "transfer",
+    "context": "Far transfer occurs when knowledge applies to novel problem domains.",
+    "expectedSense": "迁移",
+    "category": "terminology"
+  }
+]
