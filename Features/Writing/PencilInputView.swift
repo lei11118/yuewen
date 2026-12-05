@@ -1,5 +1,6 @@
 import MetalKit
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 public enum TouchInputPolicy: String, CaseIterable, Identifiable, Sendable {
     case pencilOnly = "pencilOnly"
@@ -10,26 +11,131 @@ public enum TouchInputPolicy: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .pencilOnly: return "笔写 / 手滑选词"
-        case .pencilOrFinger: return "允许手指书写"
+        case .pencilOnly: return "Pencil 书写 / 手指翻页选词"
+        case .pencilOrFinger: return "允许单指书写 (双指翻页)"
         case .passThroughToReader: return "仅阅读选词"
         }
     }
 }
 
-/// UIKit 原始 Pencil 输入采集视图：采集 coalesced / predicted 触点、处理估算属性更新，并驱动 Metal 双层绘制。
+/// 利用 UIGestureRecognizer.allowedTouchTypes 在 UIKit 手势分发阶段稳定分离 Apple Pencil 与手指触控，
+/// 彻底规避 hitTest(_:with:) 中 event?.allTouches 为 nil 导致无法书写的问题。
+private final class StrokeCaptureGestureRecognizer: UIGestureRecognizer {
+    weak var canvas: PencilCanvasView?
+    private var trackedTouch: UITouch?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = true
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        requiresExclusiveTouchType = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if trackedTouch != nil {
+            for t in touches where t !== trackedTouch {
+                ignore(t, for: event)
+            }
+            return
+        }
+        guard let candidate = canvas?.pickPreferredTouch(from: touches) else {
+            state = .failed
+            return
+        }
+        for t in touches where t !== candidate {
+            ignore(t, for: event)
+        }
+        trackedTouch = candidate
+        state = .began
+        canvas?.handleGestureBegan(touch: candidate, event: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let trackedTouch, touches.contains(trackedTouch) else { return }
+        state = .changed
+        canvas?.handleGestureMoved(touch: trackedTouch, event: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let trackedTouch, touches.contains(trackedTouch) else { return }
+        canvas?.handleGestureEnded(touch: trackedTouch, event: event)
+        self.trackedTouch = nil
+        state = .ended
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let trackedTouch, touches.contains(trackedTouch) else { return }
+        canvas?.handleGestureCancelled()
+        self.trackedTouch = nil
+        state = .cancelled
+    }
+
+    override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
+        canvas?.handleEstimatedPropertiesUpdated(touches)
+    }
+
+    override func reset() {
+        trackedTouch = nil
+        super.reset()
+    }
+}
+
+/// 非 Metal 环境下的轻量级保底绘制层（仅在设备不支持 Metal 时激活）。
+private final class FallbackStrokeLayerView: UIView {
+    var strokes: [StrokeRecord] = [] { didSet { setNeedsDisplay() } }
+    var activeStroke: StrokeRecord? { didSet { setNeedsDisplay() } }
+    var pageMediaBounds: CGRect = CGRect(x: 0, y: 0, width: 612, height: 792) { didSet { setNeedsDisplay() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 1, bounds.height > 1 else { return }
+        let transform = PageCoordinateTransform(pageMediaBounds: pageMediaBounds, overlayBounds: bounds)
+        let all = strokes + (activeStroke.map { [$0] } ?? [])
+        for stroke in all where !stroke.samples.isEmpty {
+            let color = StrokeGeometryBuilder.simdColor(hex: stroke.hexColor, alpha: stroke.alpha)
+            ctx.setStrokeColor(UIColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: CGFloat(color.w)).cgColor)
+            ctx.setLineWidth(stroke.brush == .highlighter ? max(8, stroke.baseWidth * 4.0) : stroke.baseWidth)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            let pts = stroke.samples.map { transform.toOverlayPoint(stroke.translatedPoint(for: $0)).cgPoint }
+            ctx.beginPath()
+            ctx.move(to: pts[0])
+            for pt in pts.dropFirst() {
+                ctx.addLine(to: pt)
+            }
+            ctx.strokePath()
+        }
+    }
+}
+
+/// UIKit 原始 Pencil 输入采集视图：使用专用手势识别器采集 coalesced / predicted 触点并驱动 120Hz Metal 双层渲染。
 public final class PencilCanvasView: UIView {
     public let editor: StrokeEditor
     public let pageIndex: Int
     public var pageMediaBounds: CGRect {
         didSet {
             renderer.pageMediaBounds = pageMediaBounds
-            requestRedraw()
+            fallbackView?.pageMediaBounds = pageMediaBounds
+            requestImmediateRender()
         }
     }
 
     public var toolMode: WritingToolMode = .neutralPen
-    public var inputPolicy: TouchInputPolicy = .pencilOnly
+    public var inputPolicy: TouchInputPolicy = .pencilOnly {
+        didSet { applyInputPolicyToGesture() }
+    }
     public var brushHexColor: String = "#1E293B"
     public var baseStrokeWidth: CGFloat = 2.4
     public var onCanvasMutated: (() -> Void)?
@@ -38,10 +144,23 @@ public final class PencilCanvasView: UIView {
         didSet { renderer.diagnostics = diagnostics }
     }
 
+    public var isMetalReady: Bool {
+        renderer.isMetalAvailable
+    }
+
+    public var activeAllowedTouchTypes: [NSNumber] {
+        strokeGesture.allowedTouchTypes
+    }
+
+    public var isCaptureGestureEnabled: Bool {
+        strokeGesture.isEnabled
+    }
+
     private let mtkView: MTKView
     private let renderer: MetalStrokeRenderer
+    private let fallbackView: FallbackStrokeLayerView?
+    private let strokeGesture = StrokeCaptureGestureRecognizer()
     private var activeStroke: StrokeRecord?
-    private var activeTouch: UITouch?
     private var lassoDragLastPoint: PDFPagePoint?
     private var lassoDragTotalDelta: PDFPagePoint = PDFPagePoint(x: 0, y: 0)
     private var isDraggingSelectedStrokes = false
@@ -62,8 +181,9 @@ public final class PencilCanvasView: UIView {
         mtk.backgroundColor = .clear
         mtk.clearColor = MTLClearColorMake(0, 0, 0, 0)
         mtk.colorPixelFormat = .bgra8Unorm
+        mtk.preferredFramesPerSecond = 120
         mtk.isPaused = true
-        mtk.enableSetNeedsDisplay = true
+        mtk.enableSetNeedsDisplay = false
         mtk.isUserInteractionEnabled = false
         if let metalLayer = mtk.layer as? CAMetalLayer {
             metalLayer.isOpaque = false
@@ -71,14 +191,16 @@ public final class PencilCanvasView: UIView {
         }
 
         self.mtkView = mtk
-        self.renderer = MetalStrokeRenderer(mtkView: mtk)
-        self.renderer.pageMediaBounds = pageMediaBounds
+        let strokeRenderer = MetalStrokeRenderer(mtkView: mtk)
+        strokeRenderer.pageMediaBounds = pageMediaBounds
+        self.renderer = strokeRenderer
+        self.fallbackView = strokeRenderer.isMetalAvailable ? nil : FallbackStrokeLayerView(frame: .zero)
 
         super.init(frame: .zero)
 
         isOpaque = false
         backgroundColor = .clear
-        isMultipleTouchEnabled = false
+        isMultipleTouchEnabled = true
 
         mtk.delegate = renderer
         mtk.translatesAutoresizingMaskIntoConstraints = false
@@ -89,6 +211,22 @@ public final class PencilCanvasView: UIView {
             mtk.topAnchor.constraint(equalTo: topAnchor),
             mtk.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
+
+        if let fallbackView {
+            fallbackView.pageMediaBounds = pageMediaBounds
+            fallbackView.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(fallbackView)
+            NSLayoutConstraint.activate([
+                fallbackView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                fallbackView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                fallbackView.topAnchor.constraint(equalTo: topAnchor),
+                fallbackView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+        }
+
+        strokeGesture.canvas = self
+        addGestureRecognizer(strokeGesture)
+        applyInputPolicyToGesture()
     }
 
     @available(*, unavailable)
@@ -102,32 +240,22 @@ public final class PencilCanvasView: UIView {
     }
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard self.point(inside: point, with: event) else { return nil }
-        switch inputPolicy {
-        case .passThroughToReader:
-            return nil
-        case .pencilOrFinger:
-            return self
-        case .pencilOnly:
-            if let touches = event?.allTouches, !touches.isEmpty {
-                let hasPencil = touches.contains { $0.type == .pencil }
-                return hasPencil ? self : nil
-            }
-            return nil
-        }
+        guard inputPolicy != .passThroughToReader else { return nil }
+        return super.hitTest(point, with: event)
     }
 
     public func syncFromEditor(invalidateCache: Bool = true) {
-        renderer.committedStrokes = editor.strokes.filter { $0.pageIndex == pageIndex }
+        let pageStrokes = editor.strokes.filter { $0.pageIndex == pageIndex }
+        renderer.committedStrokes = pageStrokes
         renderer.selectedStrokeIDs = editor.selectedStrokeIDs
         if invalidateCache {
             renderer.invalidateCommittedCache()
         }
+        fallbackView?.strokes = pageStrokes
         diagnostics?.updateStrokeStats(strokes: editor.strokes.count, samples: editor.totalSampleCount)
-        requestRedraw()
+        requestImmediateRender()
     }
 
-    /// 按录制样本执行确定性回放，用于真机帧耗时基准与对比测试（第 11.12 节）。
     public func replayFixture(_ fixture: StrokeRecordingFixture) {
         let confirmed = fixture.toConfirmedSamples()
         let stroke = StrokeRecord(
@@ -147,12 +275,22 @@ public final class PencilCanvasView: UIView {
         recordedSamples
     }
 
-    // MARK: - Touch Handling
+    // MARK: - Gesture Callbacks
 
-    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = acceptedTouch(from: touches) else { return }
-        activeTouch = touch
+    fileprivate func pickPreferredTouch(from touches: Set<UITouch>) -> UITouch? {
+        switch inputPolicy {
+        case .passThroughToReader:
+            return nil
+        case .pencilOnly:
+            return touches.first { $0.type == .pencil }
+        case .pencilOrFinger:
+            return touches.first { $0.type == .pencil } ?? touches.first
+        }
+    }
+
+    fileprivate func handleGestureBegan(touch: UITouch, event: UIEvent) {
         let pagePoint = convertTouchToPagePoint(touch)
+        mtkView.isPaused = false
 
         switch toolMode {
         case .neutralPen, .highlighter:
@@ -173,7 +311,8 @@ public final class PencilCanvasView: UIView {
             )
             renderer.activeStroke = activeStroke
             renderer.predictedTail = extractPredictedSamples(touch: touch, event: event)
-            requestRedraw()
+            fallbackView?.activeStroke = activeStroke
+            requestImmediateRender()
 
         case .eraser:
             if editor.eraseStrokes(near: pagePoint, radius: 14.0) {
@@ -194,8 +333,7 @@ public final class PencilCanvasView: UIView {
         }
     }
 
-    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = activeTouch, touches.contains(touch) else { return }
+    fileprivate func handleGestureMoved(touch: UITouch, event: UIEvent) {
         let pagePoint = convertTouchToPagePoint(touch)
 
         switch toolMode {
@@ -207,7 +345,7 @@ public final class PencilCanvasView: UIView {
             activeStroke = stroke
             renderer.activeStroke = stroke
             renderer.predictedTail = extractPredictedSamples(touch: touch, event: event)
-            requestRedraw()
+            fallbackView?.activeStroke = stroke
 
         case .eraser:
             if editor.eraseStrokes(near: pagePoint, radius: 14.0) {
@@ -230,13 +368,14 @@ public final class PencilCanvasView: UIView {
         }
     }
 
-    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = activeTouch, touches.contains(touch) else { return }
+    fileprivate func handleGestureEnded(touch: UITouch, event: UIEvent) {
         defer {
-            activeTouch = nil
+            mtkView.isPaused = true
             renderer.predictedTail = []
             renderer.activeStroke = nil
+            fallbackView?.activeStroke = nil
             activeStroke = nil
+            requestImmediateRender()
         }
 
         switch toolMode {
@@ -266,18 +405,18 @@ public final class PencilCanvasView: UIView {
         }
     }
 
-    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        activeTouch = nil
+    fileprivate func handleGestureCancelled() {
+        mtkView.isPaused = true
         activeStroke = nil
         renderer.activeStroke = nil
         renderer.predictedTail = []
         renderer.lassoOverlayPoints = []
+        fallbackView?.activeStroke = nil
         isDraggingSelectedStrokes = false
-        requestRedraw()
+        requestImmediateRender()
     }
 
-    public override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
-        // 回填系统修正后的压力/倾角，提升线条粗细渐变真实度
+    fileprivate func handleEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
         for touch in touches {
             guard let estIdx = touch.estimationUpdateIndex?.intValue else { continue }
             let updatedForce = normalizedForce(for: touch)
@@ -291,19 +430,24 @@ public final class PencilCanvasView: UIView {
                 renderer.activeStroke = active
             }
         }
-        requestRedraw()
     }
 
-    // MARK: - Helpers
+    // MARK: - Private Helpers
 
-    private func acceptedTouch(from touches: Set<UITouch>) -> UITouch? {
+    private func applyInputPolicyToGesture() {
         switch inputPolicy {
         case .passThroughToReader:
-            return nil
+            strokeGesture.isEnabled = false
+            strokeGesture.allowedTouchTypes = []
         case .pencilOnly:
-            return touches.first { $0.type == .pencil }
+            strokeGesture.isEnabled = true
+            strokeGesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         case .pencilOrFinger:
-            return touches.first { $0.type == .pencil } ?? touches.first
+            strokeGesture.isEnabled = true
+            strokeGesture.allowedTouchTypes = [
+                NSNumber(value: UITouch.TouchType.pencil.rawValue),
+                NSNumber(value: UITouch.TouchType.direct.rawValue)
+            ]
         }
     }
 
@@ -316,32 +460,26 @@ public final class PencilCanvasView: UIView {
         return currentTransform().toPagePoint(OverlayViewPoint(loc))
     }
 
-    private func extractCoalescedSamples(touch: UITouch, event: UIEvent?) -> [RawTouchSample] {
-        let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
+    private func extractCoalescedSamples(touch: UITouch, event: UIEvent) -> [RawTouchSample] {
+        let coalesced = event.coalescedTouches(for: touch) ?? [touch]
         let transform = currentTransform()
         return coalesced.map { item in
             let loc = item.preciseLocation(in: self)
             let pagePt = transform.toPagePoint(OverlayViewPoint(loc))
-            let roll: CGFloat
-            if #available(iOS 17.5, *) {
-                roll = item.rollAngle
-            } else {
-                roll = 0
-            }
             return RawTouchSample(
                 point: pagePt,
                 timestamp: item.timestamp,
                 force: normalizedForce(for: item),
                 altitudeAngle: item.altitudeAngle,
                 azimuthAngle: item.azimuthAngle(in: self),
-                rollAngle: roll,
+                rollAngle: item.rollAngle,
                 estimationUpdateIndex: item.estimationUpdateIndex?.intValue
             )
         }
     }
 
-    private func extractPredictedSamples(touch: UITouch, event: UIEvent?) -> [TransientPredictedSample] {
-        guard let predicted = event?.predictedTouches(for: touch), !predicted.isEmpty else {
+    private func extractPredictedSamples(touch: UITouch, event: UIEvent) -> [TransientPredictedSample] {
+        guard let predicted = event.predictedTouches(for: touch), !predicted.isEmpty else {
             return []
         }
         let transform = currentTransform()
@@ -360,7 +498,7 @@ public final class PencilCanvasView: UIView {
     private func updateLassoOverlay() {
         let transform = currentTransform()
         renderer.lassoOverlayPoints = editor.lassoPolygon.map { transform.toOverlayPoint($0).cgPoint }
-        requestRedraw()
+        requestImmediateRender()
     }
 
     private func isPointInsideSelectedBounds(_ pagePoint: PDFPagePoint) -> Bool {
@@ -369,7 +507,12 @@ public final class PencilCanvasView: UIView {
         }
     }
 
-    private func requestRedraw() {
-        mtkView.setNeedsDisplay()
+    private func requestImmediateRender() {
+        if renderer.isMetalAvailable {
+            guard window != nil, mtkView.bounds.width > 1, mtkView.bounds.height > 1 else { return }
+            mtkView.draw()
+        } else {
+            fallbackView?.setNeedsDisplay()
+        }
     }
 }

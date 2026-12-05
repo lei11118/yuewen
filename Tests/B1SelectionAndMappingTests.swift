@@ -188,4 +188,31 @@ final class B1SelectionAndMappingTests: XCTestCase {
         XCTAssertEqual(layer.sourceKind, .visionOCR)
         XCTAssertEqual(diag.ocrInvocationCount, 1)
     }
+
+    func testLocalPDFImporterCopiesToSandboxAndSurvivesSourceDeletion() async throws {
+        let sourceBundleURL = try fixtureURL(named: "clean_single_column")
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("yuewen_import_test_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let externalCopy = tempRoot.appendingPathComponent("external_sample.pdf")
+        try FileManager.default.copyItem(at: sourceBundleURL, to: externalCopy)
+
+        let sandboxDir = tempRoot.appendingPathComponent("ImportedPDFs", isDirectory: true)
+        let record = try LocalPDFImporter.importPDF(from: externalCopy, destinationDirectory: sandboxDir)
+
+        // 模拟外部临时文件或安全作用域失效：立刻删除源文件
+        try FileManager.default.removeItem(at: externalCopy)
+
+        XCTAssertEqual(record.displayName, "external_sample.pdf")
+        XCTAssertEqual(record.pageCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: record.localURL.path))
+
+        let reopened = try XCTUnwrap(PDFDocument(url: record.localURL))
+        let extractor = DocumentTextExtractor()
+        let rawLayer = await extractor.pageTextLayer(for: reopened, documentFingerprint: record.fingerprint, pageIndex: 0)
+        let layer = try XCTUnwrap(rawLayer)
+        XCTAssertTrue(layer.normalizedText.contains("Cross-Language Reading"))
+    }
 }

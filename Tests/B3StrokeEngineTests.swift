@@ -1,5 +1,6 @@
 import Metal
 import StrokeShaderTypes
+import UIKit
 import XCTest
 @testable import YuewenPrototype
 
@@ -122,5 +123,34 @@ final class B3StrokeEngineTests: XCTestCase {
             XCTAssertNotNil(device)
             XCTAssertTrue(renderer.isMetalAvailable, "Metal Shader 与渲染管线必须能在 Apple Silicon 环境中成功编译加载")
         }
+    }
+
+    func testPencilCanvasGestureTouchRoutingAndNonNilHitTest() {
+        let canvas = PencilCanvasView(pageIndex: 0, pageMediaBounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        canvas.frame = CGRect(x: 0, y: 0, width: 612, height: 792)
+        canvas.layoutIfNeeded()
+
+        // 1. 默认 pencilOnly 模式下：即便 event == nil（UIKit 首次 hitTest 时机），hitTest 绝不能返回 nil，且手势仅允许 .pencil
+        canvas.inputPolicy = .pencilOnly
+        XCTAssertTrue(canvas.hitTest(CGPoint(x: 100, y: 100), with: nil) === canvas)
+        XCTAssertTrue(canvas.isCaptureGestureEnabled)
+        XCTAssertEqual(canvas.activeAllowedTouchTypes, [NSNumber(value: UITouch.TouchType.pencil.rawValue)])
+
+        // 2. 开启“手指可写”后：手势同时接收 .pencil 与 .direct
+        canvas.inputPolicy = .pencilOrFinger
+        XCTAssertTrue(canvas.hitTest(CGPoint(x: 100, y: 100), with: nil) === canvas)
+        XCTAssertTrue(canvas.isCaptureGestureEnabled)
+        XCTAssertEqual(
+            Set(canvas.activeAllowedTouchTypes),
+            Set([
+                NSNumber(value: UITouch.TouchType.pencil.rawValue),
+                NSNumber(value: UITouch.TouchType.direct.rawValue)
+            ])
+        )
+
+        // 3. 切回“选词阅读”模式后：禁用书写捕获手势且 hitTest 透传给底层 PDFView
+        canvas.inputPolicy = .passThroughToReader
+        XCTAssertFalse(canvas.isCaptureGestureEnabled)
+        XCTAssertNil(canvas.hitTest(CGPoint(x: 100, y: 100), with: nil))
     }
 }

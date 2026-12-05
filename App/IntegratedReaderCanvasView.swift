@@ -95,7 +95,7 @@ final class PageCompositeOverlayView: UIView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        // 透传非书写输入至 PDFView（保持手指滑动、缩放、点击选词流畅）
+        guard self.point(inside: point, with: event) else { return nil }
         return pencilCanvasView.hitTest(convert(point, to: pencilCanvasView), with: event)
     }
 }
@@ -198,6 +198,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let savedHighlights: [TextHighlightAnnotation]
     public let revisionToken: Int
     public let onSelectTextAtPoint: @MainActor (Int, PDFPagePoint) -> Void
+    public let onSelectTextRange: @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void
     public let onCanvasMutated: @MainActor () -> Void
 
     public init(
@@ -214,6 +215,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         savedHighlights: [TextHighlightAnnotation],
         revisionToken: Int,
         onSelectTextAtPoint: @escaping @MainActor (Int, PDFPagePoint) -> Void,
+        onSelectTextRange: @escaping @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void,
         onCanvasMutated: @escaping @MainActor () -> Void
     ) {
         self.documentURL = documentURL
@@ -229,6 +231,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.savedHighlights = savedHighlights
         self.revisionToken = revisionToken
         self.onSelectTextAtPoint = onSelectTextAtPoint
+        self.onSelectTextRange = onSelectTextRange
         self.onCanvasMutated = onCanvasMutated
     }
 
@@ -243,15 +246,23 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         pdfView.displayDirection = .vertical
         pdfView.displaysPageBreaks = true
         pdfView.backgroundColor = .secondarySystemBackground
-        pdfView.isInMarkupMode = (inputPolicy == .pencilOrFinger)
+        // 只要允许 Pencil 或手指书写，必须开启 isInMarkupMode，防止 PDFView 吞掉叠加层触控
+        pdfView.isInMarkupMode = (inputPolicy != .passThroughToReader)
         pdfView.pageOverlayViewProvider = context.coordinator.overlayProvider
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         tap.cancelsTouchesInView = false
         pdfView.addGestureRecognizer(tap)
 
+        let longPressDrag = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPressDrag(_:)))
+        longPressDrag.minimumPressDuration = 0.32
+        longPressDrag.cancelsTouchesInView = false
+        pdfView.addGestureRecognizer(longPressDrag)
+
         context.coordinator.pdfView = pdfView
+        context.coordinator.tapRecognizer = tap
+        context.coordinator.longPressRecognizer = longPressDrag
+        context.coordinator.configureScrollRouting(for: inputPolicy)
         context.coordinator.loadDocumentIfNeeded(url: documentURL)
         return pdfView
     }
@@ -260,10 +271,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.loadDocumentIfNeeded(url: documentURL)
 
-        let desiredMarkup = (inputPolicy == .pencilOrFinger)
+        let desiredMarkup = (inputPolicy != .passThroughToReader)
         if uiView.isInMarkupMode != desiredMarkup {
             uiView.isInMarkupMode = desiredMarkup
         }
+        context.coordinator.configureScrollRouting(for: inputPolicy)
 
         let provider = context.coordinator.overlayProvider
         provider.toolMode = toolMode
@@ -280,8 +292,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public final class Coordinator: NSObject {
         var parent: IntegratedPDFWorkspaceView
         weak var pdfView: PDFView?
+        weak var tapRecognizer: UITapGestureRecognizer?
+        weak var longPressRecognizer: UILongPressGestureRecognizer?
         let overlayProvider: CompositeOverlayProvider
         private var loadedURL: URL?
+        private var dragStart: (pageIndex: Int, point: PDFPagePoint)?
 
         init(parent: IntegratedPDFWorkspaceView) {
             self.parent = parent
@@ -300,6 +315,29 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             }
         }
 
+        func configureScrollRouting(for policy: TouchInputPolicy) {
+            let directOnly = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            let directAndPencil = [
+                NSNumber(value: UITouch.TouchType.direct.rawValue),
+                NSNumber(value: UITouch.TouchType.pencil.rawValue)
+            ]
+            tapRecognizer?.allowedTouchTypes = (policy == .passThroughToReader) ? directAndPencil : directOnly
+            longPressRecognizer?.allowedTouchTypes = (policy == .passThroughToReader) ? directAndPencil : directOnly
+
+            guard let scrollView = pdfView?.subviews.compactMap({ $0 as? UIScrollView }).first else { return }
+            switch policy {
+            case .pencilOnly:
+                scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
+                scrollView.panGestureRecognizer.allowedTouchTypes = directOnly
+            case .pencilOrFinger:
+                scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
+                scrollView.panGestureRecognizer.allowedTouchTypes = directOnly
+            case .passThroughToReader:
+                scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
+                scrollView.panGestureRecognizer.allowedTouchTypes = directAndPencil
+            }
+        }
+
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             guard parent.inputPolicy != .pencilOrFinger,
                   let pdfView,
@@ -311,6 +349,32 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             let pageIndex = doc.index(for: page)
             let pagePt = pdfView.convert(viewPoint, to: page)
             parent.onSelectTextAtPoint(pageIndex, PDFPagePoint(pagePt))
+        }
+
+        @objc func handleLongPressDrag(_ recognizer: UILongPressGestureRecognizer) {
+            guard parent.inputPolicy != .pencilOrFinger,
+                  let pdfView,
+                  let doc = pdfView.document else {
+                return
+            }
+            let viewPoint = recognizer.location(in: pdfView)
+            guard let page = pdfView.page(for: viewPoint, nearest: false) else { return }
+            let pageIndex = doc.index(for: page)
+            let pagePt = PDFPagePoint(pdfView.convert(viewPoint, to: page))
+
+            switch recognizer.state {
+            case .began:
+                dragStart = (pageIndex, pagePt)
+            case .ended:
+                if let start = dragStart, start.pageIndex == pageIndex {
+                    parent.onSelectTextRange(pageIndex, start.point, pagePt)
+                }
+                dragStart = nil
+            case .cancelled, .failed:
+                dragStart = nil
+            default:
+                break
+            }
         }
     }
 }
