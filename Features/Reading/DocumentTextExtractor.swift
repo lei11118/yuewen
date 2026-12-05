@@ -120,23 +120,17 @@ public final class DocumentTextExtractor {
 
         let pageBounds = page.bounds(for: .mediaBox)
         let rawString = page.string ?? ""
-        let charCount = page.numberOfCharacters
-        var charBounds: [CGRect] = []
-        charBounds.reserveCapacity(charCount)
-
-        for i in 0..<charCount {
-            charBounds.append(page.characterBounds(at: i))
-        }
+        let nativeFragments = extractWordFragmentsFromNativePage(page: page, pageIndex: pageIndex)
+        let wordBounds = nativeFragments.map { $0.bounds.cgRect }
 
         let hasRasterHint = rawString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let report = PageTextReliabilityEvaluator.evaluate(
             text: rawString,
-            characterBounds: charBounds,
+            characterBounds: wordBounds,
             hasRasterContentHint: hasRasterHint
         )
 
-        if !report.shouldFallbackToOCR {
-            let nativeFragments = extractWordFragmentsFromNativePage(page: page, pageIndex: pageIndex)
+        if !report.shouldFallbackToOCR && !nativeFragments.isEmpty {
             let layer = TextNormalizer.buildPageTextLayer(
                 pageIndex: pageIndex,
                 sourceKind: .nativePDF,
@@ -215,31 +209,39 @@ public final class DocumentTextExtractor {
     private func extractWordFragmentsFromNativePage(page: PDFPage, pageIndex: Int) -> [RawTextFragment] {
         guard let rawText = page.string, !rawText.isEmpty else { return [] }
         let nsText = rawText as NSString
-        let total = min(nsText.length, page.numberOfCharacters)
+        let total = nsText.length
         var fragments: [RawTextFragment] = []
 
         var tokenStart: Int?
-        var tokenRect: CGRect = .null
 
         func flushToken(endIndex: Int, followedBySpace: Bool) {
             guard let start = tokenStart, endIndex > start else {
                 tokenStart = nil
-                tokenRect = .null
                 return
             }
-            let substr = nsText.substring(with: NSRange(location: start, length: endIndex - start))
-            if !tokenRect.isNull && !tokenRect.isEmpty {
+            tokenStart = nil
+
+            let range = NSRange(location: start, length: endIndex - start)
+            let tokenText = nsText.substring(with: range)
+            // 使用 PDFPage.selection(for:) 规避 Apple Silicon 上 characterBounds(at:) 的跨行偏移问题
+            guard let selection = page.selection(for: range) else { return }
+            let lineSelections = selection.selectionsByLine()
+            let effectiveSelections = lineSelections.isEmpty ? [selection] : lineSelections
+
+            for (idx, lineSel) in effectiveSelections.enumerated() {
+                let rect = lineSel.bounds(for: page)
+                let piece = (lineSel.string ?? tokenText).trimmingCharacters(in: .newlines)
+                guard !piece.isEmpty, !rect.isNull, !rect.isEmpty else { continue }
+                let trailingSpace = (idx == effectiveSelections.count - 1) ? followedBySpace : false
                 fragments.append(
                     RawTextFragment(
                         pageIndex: pageIndex,
-                        text: substr,
-                        bounds: PDFPageRect(tokenRect),
-                        followedByWhitespaceInSource: followedBySpace
+                        text: piece,
+                        bounds: PDFPageRect(rect),
+                        followedByWhitespaceInSource: trailingSpace
                     )
                 )
             }
-            tokenStart = nil
-            tokenRect = .null
         }
 
         for idx in 0..<total {
@@ -247,34 +249,14 @@ public final class DocumentTextExtractor {
             let scalar = UnicodeScalar(code)
             let isNewline = scalar.map { CharacterSet.newlines.contains($0) } ?? false
             let isWhitespace = scalar.map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
-            let bounds = page.characterBounds(at: idx)
 
             if isWhitespace {
                 flushToken(endIndex: idx, followedBySpace: !isNewline)
                 continue
             }
 
-            if let _ = tokenStart {
-                if bounds.isNull || bounds.isEmpty {
-                    // 某些特殊标点或不可见字形可能返回空框，继续归并到当前词而不误截断丢字
-                    continue
-                }
-                if tokenRect.isNull || tokenRect.isEmpty {
-                    tokenRect = bounds
-                    continue
-                }
-                let sameLine = abs(bounds.midY - tokenRect.midY) <= max(5.0, tokenRect.height * 0.75)
-                let reasonableHorizStep = (bounds.minX - tokenRect.maxX) <= max(8.0, bounds.width * 1.8)
-                if !sameLine || !reasonableHorizStep {
-                    flushToken(endIndex: idx, followedBySpace: false)
-                    tokenStart = idx
-                    tokenRect = bounds
-                } else {
-                    tokenRect = tokenRect.union(bounds)
-                }
-            } else {
+            if tokenStart == nil {
                 tokenStart = idx
-                tokenRect = (bounds.isNull || bounds.isEmpty) ? .null : bounds
             }
         }
         flushToken(endIndex: total, followedBySpace: false)
