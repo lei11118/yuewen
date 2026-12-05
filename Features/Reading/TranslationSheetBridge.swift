@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 #if canImport(Translation)
-import Translation
+@preconcurrency import Translation
 
 /// 真机 iPadOS 系统级本地翻译桥接（模拟器中不执行真实模型调用，由错误提示引导切换或真机验证）。
 @MainActor
@@ -53,8 +53,8 @@ public final class SystemTranslationBridge: ObservableObject, DirectTranslationP
         return job
     }
 
-    public nonisolated func handleSession(_ session: TranslationSession) async {
-        guard let job = await popPendingJob() else { return }
+    public func handleSession(_ session: TranslationSession) async {
+        guard let job = popPendingJob() else { return }
         do {
             let response = try await session.translate(job.text)
             job.continuation.resume(returning: response.targetText)
