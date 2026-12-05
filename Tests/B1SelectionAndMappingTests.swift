@@ -42,12 +42,19 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let rocketRange = UTF16Range(location: 6, length: 2)
         XCTAssertEqual(rocketRange.substring(in: sample), "🚀")
 
-        // 即便传入落在组合字符中间的 UTF-16 偏移（如落到 'e' 与 '\u{0301}' 之间），也必须安全对齐而不崩溃
+        // 无论落在基础字符 'e'（偏移 3）还是组合重音符 '\u{0301}'（偏移 4），都必须完整对齐到组合字符 "e\u{0301}"
+        let baseOnly = UTF16Range(location: 3, length: 1)
+        let alignedBase = baseOnly.toSwiftRange(in: sample)
+        XCTAssertNotNil(alignedBase)
+        if let alignedBase {
+            XCTAssertEqual(String(sample[alignedBase]), "e\u{0301}")
+        }
+
         let midCombining = UTF16Range(location: 4, length: 1)
         let aligned = midCombining.toSwiftRange(in: sample)
         XCTAssertNotNil(aligned)
         if let aligned {
-            XCTAssertTrue(String(sample[aligned]).contains("e"))
+            XCTAssertEqual(String(sample[aligned]), "e\u{0301}")
         }
     }
 
@@ -63,8 +70,8 @@ final class B1SelectionAndMappingTests: XCTestCase {
         XCTAssertEqual(layer.sourceKind, .nativePDF)
         XCTAssertEqual(diag.ocrInvocationCount, 0)
 
-        let leftIdx = try XCTUnwrap(layer.normalizedText.range(of: "multi-column academic papers")?.lowerBound)
-        let rightHeaderIdx = try XCTUnwrap(layer.normalizedText.range(of: "2. Experimental Setup")?.lowerBound)
+        let leftIdx = try XCTUnwrap(layer.normalizedText.range(of: "multi-column academic papers")?.lowerBound, "normalized=[\(layer.normalizedText)]")
+        let rightHeaderIdx = try XCTUnwrap(layer.normalizedText.range(of: "2. Experimental Setup")?.lowerBound, "normalized=[\(layer.normalizedText)]")
         XCTAssertLessThan(leftIdx, rightHeaderIdx, "左栏内容必须整体排在右栏标题之前")
     }
 
@@ -80,7 +87,7 @@ final class B1SelectionAndMappingTests: XCTestCase {
 
         XCTAssertEqual(layer.sourceKind, .nativePDF)
         XCTAssertEqual(diag.ocrInvocationCount, 0)
-        XCTAssertTrue(layer.normalizedText.contains("representation"), "跨行连字符 repre- + sentation 应规范化为 representation")
+        XCTAssertTrue(layer.normalizedText.contains("representation"), "跨行连字符 repre- + sentation 应规范化为 representation，实际 normalized=[\(layer.normalizedText)] reading=[\(layer.readingText)]")
 
         let nsNorm = layer.normalizedText as NSString
         let wordRange = nsNorm.range(of: "representation")

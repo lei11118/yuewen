@@ -221,11 +221,22 @@ public final class DocumentTextExtractor {
         var tokenStart: Int?
         var tokenRect: CGRect = .null
 
-        func flushToken(endIndex: Int) {
-            guard let start = tokenStart, endIndex > start else { return }
+        func flushToken(endIndex: Int, followedBySpace: Bool) {
+            guard let start = tokenStart, endIndex > start else {
+                tokenStart = nil
+                tokenRect = .null
+                return
+            }
             let substr = nsText.substring(with: NSRange(location: start, length: endIndex - start))
             if !tokenRect.isNull && !tokenRect.isEmpty {
-                fragments.append(RawTextFragment(pageIndex: pageIndex, text: substr, bounds: PDFPageRect(tokenRect)))
+                fragments.append(
+                    RawTextFragment(
+                        pageIndex: pageIndex,
+                        text: substr,
+                        bounds: PDFPageRect(tokenRect),
+                        followedByWhitespaceInSource: followedBySpace
+                    )
+                )
             }
             tokenStart = nil
             tokenRect = .null
@@ -233,31 +244,40 @@ public final class DocumentTextExtractor {
 
         for idx in 0..<total {
             let code = nsText.character(at: idx)
-            let isWhitespace = UnicodeScalar(code).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+            let scalar = UnicodeScalar(code)
+            let isNewline = scalar.map { CharacterSet.newlines.contains($0) } ?? false
+            let isWhitespace = scalar.map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
             let bounds = page.characterBounds(at: idx)
 
             if isWhitespace {
-                flushToken(endIndex: idx)
+                flushToken(endIndex: idx, followedBySpace: !isNewline)
                 continue
             }
 
             if let _ = tokenStart {
-                // 若同一连续词的下一个字符发生显著换行/跳行（如 PDF 没有嵌入显式空格或跨行），则切分片段
-                let sameLine = !tokenRect.isNull && abs(bounds.midY - tokenRect.midY) <= max(4.0, tokenRect.height * 0.6)
-                let reasonableHorizStep = !tokenRect.isNull && (bounds.minX - tokenRect.maxX) <= max(6.0, bounds.width * 1.4)
+                if bounds.isNull || bounds.isEmpty {
+                    // 某些特殊标点或不可见字形可能返回空框，继续归并到当前词而不误截断丢字
+                    continue
+                }
+                if tokenRect.isNull || tokenRect.isEmpty {
+                    tokenRect = bounds
+                    continue
+                }
+                let sameLine = abs(bounds.midY - tokenRect.midY) <= max(5.0, tokenRect.height * 0.75)
+                let reasonableHorizStep = (bounds.minX - tokenRect.maxX) <= max(8.0, bounds.width * 1.8)
                 if !sameLine || !reasonableHorizStep {
-                    flushToken(endIndex: idx)
+                    flushToken(endIndex: idx, followedBySpace: false)
                     tokenStart = idx
                     tokenRect = bounds
-                } else if !bounds.isNull && !bounds.isEmpty {
+                } else {
                     tokenRect = tokenRect.union(bounds)
                 }
             } else {
                 tokenStart = idx
-                tokenRect = bounds
+                tokenRect = (bounds.isNull || bounds.isEmpty) ? .null : bounds
             }
         }
-        flushToken(endIndex: total)
+        flushToken(endIndex: total, followedBySpace: false)
         return fragments
     }
 }

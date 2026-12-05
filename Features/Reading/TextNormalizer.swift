@@ -6,11 +6,18 @@ public struct RawTextFragment: Hashable, Sendable {
     public let pageIndex: Int
     public let text: String
     public let bounds: PDFPageRect
+    public let followedByWhitespaceInSource: Bool
 
-    public init(pageIndex: Int, text: String, bounds: PDFPageRect) {
+    public init(
+        pageIndex: Int,
+        text: String,
+        bounds: PDFPageRect,
+        followedByWhitespaceInSource: Bool = false
+    ) {
         self.pageIndex = pageIndex
         self.text = text
         self.bounds = bounds
+        self.followedByWhitespaceInSource = followedByWhitespaceInSource
     }
 }
 
@@ -68,17 +75,19 @@ public enum TextNormalizer {
                 readingText.append("\n")
             }
             let lineStartUTF16 = readingText.utf16.count
-            var previousRunEndX: CGFloat?
+            var previousFrag: RawTextFragment?
 
             for (fragIdx, frag) in lineFragments.enumerated() {
                 let cleanedFrag = frag.text.trimmingCharacters(in: .newlines)
                 guard !cleanedFrag.isEmpty else { continue }
 
-                if fragIdx > 0 {
-                    let gap = frag.bounds.x - (previousRunEndX ?? frag.bounds.x)
+                if fragIdx > 0, let prev = previousFrag {
+                    let previousEndX = prev.bounds.x + prev.bounds.width
+                    let gap = frag.bounds.x - previousEndX
                     let avgCharW = max(2.0, frag.bounds.width / CGFloat(max(1, cleanedFrag.count)))
-                    // 仅当片段间存在可观水平间距且两端不带空白时补空格
-                    if gap > avgCharW * 0.22 && !readingText.hasSuffix(" ") && !cleanedFrag.hasPrefix(" ") {
+                    // 优先尊重原生空格标记；无标记（如 OCR）时按水平间距补空格
+                    let needsSpace = prev.followedByWhitespaceInSource || (gap > avgCharW * 0.22)
+                    if needsSpace && !readingText.hasSuffix(" ") && !cleanedFrag.hasPrefix(" ") {
                         readingText.append(" ")
                     }
                 }
@@ -95,7 +104,7 @@ public enum TextNormalizer {
                         readingRange: UTF16Range(location: runStartUTF16, length: runLengthUTF16)
                     )
                 )
-                previousRunEndX = frag.bounds.x + frag.bounds.width
+                previousFrag = frag
             }
 
             let lineEndUTF16 = readingText.utf16.count
@@ -273,32 +282,40 @@ public enum TextNormalizer {
         guard let gutterStart = bestStart, CGFloat(bestLen) * bucketWidth >= 16.0 else {
             return nil
         }
-        return (CGFloat(gutterStart) + CGFloat(bestLen) * 0.5) * bucketWidth
+        let splitX = (CGFloat(gutterStart) + CGFloat(bestLen) * 0.5) * bucketWidth
+
+        // 严格校验：必须至少存在 2 个不同 Y 行同时包含分界线左侧与右侧片段，防止单栏短行被误判为双栏
+        let rows = groupIntoLines(fragments)
+        let parallelColumnRowCount = rows.filter { row in
+            let hasLeft = row.contains { $0.bounds.cgRect.maxX <= splitX && $0.bounds.width < pageWidth * 0.60 }
+            let hasRight = row.contains { $0.bounds.cgRect.minX >= splitX && $0.bounds.width < pageWidth * 0.60 }
+            return hasLeft && hasRight
+        }.count
+
+        guard parallelColumnRowCount >= 2 else {
+            return nil
+        }
+        return splitX
     }
 
     private static func groupIntoLines(_ fragments: [RawTextFragment]) -> [[RawTextFragment]] {
         guard !fragments.isEmpty else { return [] }
-        // PDF 页面坐标系 Y 向上增大，因此按 midY 降序排列实现自上而下阅读
-        let sorted = fragments.sorted {
-            if abs($0.bounds.cgRect.midY - $1.bounds.cgRect.midY) > 1.0 {
-                return $0.bounds.cgRect.midY > $1.bounds.cgRect.midY
-            }
-            return $0.bounds.x < $1.bounds.x
-        }
+        // PDF 页面坐标系 Y 向上增大，按 midY 降序聚类到视觉行后，每行内部严格按 X 升序排列
+        let sortedByY = fragments.sorted { $0.bounds.cgRect.midY > $1.bounds.cgRect.midY }
 
         var lines: [[RawTextFragment]] = []
-        for frag in sorted {
+        for frag in sortedByY {
             if var lastLine = lines.last, let anchor = lastLine.first {
-                let tolerance = max(4.0, min(anchor.bounds.height, frag.bounds.height) * 0.55)
+                let tolerance = max(5.0, min(anchor.bounds.height, frag.bounds.height) * 0.65)
                 if abs(frag.bounds.cgRect.midY - anchor.bounds.cgRect.midY) <= tolerance {
                     lastLine.append(frag)
-                    lines[lines.count - 1] = lastLine.sorted { $0.bounds.x < $1.bounds.x }
+                    lines[lines.count - 1] = lastLine
                     continue
                 }
             }
             lines.append([frag])
         }
-        return lines
+        return lines.map { $0.sorted { $0.bounds.x < $1.bounds.x } }
     }
 
     private static func shouldJoinHyphenated(currentLine: String, nextLine: String) -> Bool {
