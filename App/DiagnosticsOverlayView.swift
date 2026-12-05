@@ -48,7 +48,7 @@ public struct DiagnosticsOverlayView: View {
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(ok ? .primary : .red)
+                .foregroundStyle(ok ? Color.primary : Color.red)
         }
     }
 }
