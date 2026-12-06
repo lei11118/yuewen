@@ -345,20 +345,21 @@ final class P0PersistenceAndBackupTests: XCTestCase {
         XCTAssertTrue(emptyAfterReject.isEmpty, "校验失败中止后不得向目标库写入脏数据")
 
         // 2. 正常完整恢复并验证所有用户资产、偏好与密钥提醒标志
-        var restoredPrefs: StoredBackupPreferences?
+        @MainActor final class PrefsBox { var value: StoredBackupPreferences? }
+        let box = PrefsBox()
         let report = try await BackupManager.restoreBackupArchive(
             from: archiveURL,
             into: dstDB,
             assetsDirectory: dstAssetsDir,
             preRestoreBackupDirectory: preRestoreDir,
-            applyPreferences: { prefs in restoredPrefs = prefs }
+            applyPreferences: { prefs in box.value = prefs }
         )
         XCTAssertEqual(report.restoredAssetCount, 1)
         XCTAssertEqual(report.restoredStrokeCount, 1)
         XCTAssertEqual(report.restoredHighlightCount, 1)
         XCTAssertEqual(report.restoredDictionaryCount, 1)
         XCTAssertTrue(report.requiresCredentialReentry)
-        XCTAssertEqual(restoredPrefs?.openAIConfig.modelName, "deepseek-chat")
+        XCTAssertEqual(box.value?.openAIConfig.modelName, "deepseek-chat")
 
         let restoredPDFURL = dstAssetsDir.appendingPathComponent(asset.localFileName)
         XCTAssertTrue(LocalPDFImporter.verifyIntegrity(of: restoredPDFURL, expectedSHA256: asset.sha256))

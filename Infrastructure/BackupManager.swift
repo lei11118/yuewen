@@ -99,12 +99,13 @@ public enum BackupManager {
         return (targetURL, manifest)
     }
 
+    @MainActor
     public static func restoreBackupArchive(
         from archiveURL: URL,
         into database: UserDatabaseStore,
         assetsDirectory: URL? = nil,
         preRestoreBackupDirectory: URL? = nil,
-        applyPreferences: @MainActor (StoredBackupPreferences) -> Void
+        applyPreferences: @MainActor @Sendable (StoredBackupPreferences) -> Void
     ) async throws -> BackupRestoreReport {
         let accessed = archiveURL.startAccessingSecurityScopedResource()
         defer {

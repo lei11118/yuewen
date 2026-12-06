@@ -261,7 +261,7 @@ public struct ArcToolPaletteOverlayView: View {
                             .frame(width: 18, height: 18)
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
                     } else {
-                        Image(systemName: slot.iconName)
+                        Image(systemName: slot.kind.iconName)
                             .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
                             .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                     }
