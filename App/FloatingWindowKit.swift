@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// 可自由拖动、自由缩放尺寸的商业级浮窗容器（所有屏上弹窗统一底座）：
-/// - 顶栏拖拽条可全屏自由移动位置并安全限位于安全区内，绝不丢出视野；
-/// - 右下角折角握柄（`◢`）可实时自由缩放宽高；
-/// - `allowsBackgroundInteraction = true` 时（如悬浮译卡/目录导航/词典），正文阅读与选词持续可交互。
+/// 瑞士国际风格可自由拖动、自由缩放尺寸的浮窗容器（全站统一底座）：
+/// - 0pt 锐利直角 + 1.5pt 纯黑建筑级外框 + 反白高对比纯黑顶部拖拽控制条 + 瑞士红标识方块；
+/// - 顶栏全区可自由移动，右下角折角标尺手柄可无级缩放；
+/// - `allowsBackgroundInteraction = true` 时不阻断底层阅读滚屏与文本拖选。
 public struct FloatingResizableWindow<Content: View>: View {
     public let windowID: String
     public let title: String
@@ -68,7 +68,7 @@ public struct FloatingResizableWindow<Content: View>: View {
 
             ZStack(alignment: .topLeading) {
                 if !allowsBackgroundInteraction {
-                    Color.black.opacity(0.20)
+                    Color.black.opacity(0.24)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -78,25 +78,22 @@ public struct FloatingResizableWindow<Content: View>: View {
                 }
 
                 VStack(spacing: 0) {
-                    // 顶部自由拖拽栏（带手Manuscript纹与极简关闭）
+                    // 纯黑高反差瑞士风格拖拽顶栏
                     HStack(spacing: 10) {
-                        HStack(spacing: 3) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                Circle()
-                                    .fill(YuewenTheme.Colors.brassRule)
-                                    .frame(width: 4, height: 4)
-                            }
-                        }
+                        Rectangle()
+                            .fill(YuewenTheme.Colors.swissRed)
+                            .frame(width: 8, height: 8)
 
                         Text(title)
-                            .font(.system(size: 13.5, weight: .bold, design: .serif))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundStyle(YuewenTheme.Colors.paperSurface)
                             .lineLimit(1)
 
                         if let subtitle, !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            Text("/ \(subtitle)")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(YuewenTheme.Colors.paperSurface.opacity(0.70))
                                 .lineLimit(1)
                         }
 
@@ -104,22 +101,22 @@ public struct FloatingResizableWindow<Content: View>: View {
 
                         Text("\(Int(clampedWidth))×\(Int(clampedHeight))")
                             .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.65))
+                            .foregroundStyle(YuewenTheme.Colors.paperSurface.opacity(0.65))
 
                         Button(action: onClose) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 10.5, weight: .bold))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 .frame(width: 24, height: 24)
-                                .background(YuewenTheme.Colors.railSurface, in: Circle())
+                                .background(YuewenTheme.Colors.paperSurface)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("关闭")
                         .accessibilityIdentifier(closeIdentifier ?? "window.\(windowID).close")
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(YuewenTheme.Colors.paperSurface)
+                    .padding(.vertical, 7)
+                    .background(YuewenTheme.Colors.primaryText)
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("window.\(windowID).dragBar")
@@ -137,21 +134,16 @@ public struct FloatingResizableWindow<Content: View>: View {
                             }
                     )
 
-                    Divider().overlay(YuewenTheme.Colors.hairlineBorder)
-
                     content()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .frame(width: clampedWidth, height: clampedHeight)
-                .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(YuewenTheme.Colors.elevatedCard)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(YuewenTheme.Colors.hairlineBorder.opacity(1.4), lineWidth: 1.0)
+                    Rectangle()
+                        .strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.5)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: Color.black.opacity(0.11), radius: 16, x: 0, y: 6)
                 .overlay(alignment: .bottomTrailing) {
-                    // 自由拉伸尺寸右下折角手柄
                     ResizeCornerGrip()
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
@@ -182,15 +174,14 @@ public struct FloatingResizableWindow<Content: View>: View {
 private struct ResizeCornerGrip: View {
     var body: some View {
         Canvas { ctx, size in
-            let color = Color(red: 0.122, green: 0.310, blue: 0.243).opacity(0.45)
             var p1 = Path()
-            p1.move(to: CGPoint(x: size.width - 14, y: size.height - 5))
-            p1.addLine(to: CGPoint(x: size.width - 5, y: size.height - 14))
+            p1.move(to: CGPoint(x: size.width - 14, y: size.height - 4))
+            p1.addLine(to: CGPoint(x: size.width - 4, y: size.height - 14))
             var p2 = Path()
-            p2.move(to: CGPoint(x: size.width - 9, y: size.height - 5))
-            p2.addLine(to: CGPoint(x: size.width - 5, y: size.height - 9))
-            ctx.stroke(p1, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-            ctx.stroke(p2, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            p2.move(to: CGPoint(x: size.width - 9, y: size.height - 4))
+            p2.addLine(to: CGPoint(x: size.width - 4, y: size.height - 9))
+            ctx.stroke(p1, with: .color(YuewenTheme.Colors.primaryText), style: StrokeStyle(lineWidth: 1.5, lineCap: .square))
+            ctx.stroke(p2, with: .color(YuewenTheme.Colors.swissRed), style: StrokeStyle(lineWidth: 1.5, lineCap: .square))
         }
     }
 }
@@ -239,6 +230,7 @@ public struct SelectableEditorialTextView: UIViewRepresentable {
         tv.isSelectable = true
         tv.isScrollEnabled = false
         tv.backgroundColor = .clear
+        tv.tintColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 1.0)
         tv.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
         tv.textContainer.lineFragmentPadding = 0
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

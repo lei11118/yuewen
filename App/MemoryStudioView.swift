@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// 记忆回廊（Guided Recall Salon · 第 13 章 FSRS-5 真实间隔复习与实体卡匣工作台）：
-/// - 彻底摆脱孤立空洞单卡片，在宽屏 iPad 下采用「左侧实体卡匣主动提取台 + 右侧伴随 6 维雷达驾驶舱与队列浏览」黄金双栏排布；
+/// 科学记忆台（04 / MEMORY · 博朗 / Rams 精密认知仪器与 0pt 物理索引卡匣）：
+/// - 双栏锐角索引卡提取台 + 伴随 6 维实测雷达驾驶舱与连续 4 格 FSRS-5 评估矩阵；
 /// - 卡片内题干、提示语境与参考答案全部支持自由划选文字并直接调用翻译、朗读或复制；
-/// - 「新建记忆卡」与「编辑记忆卡」全部运行在可自由拖拽移动与缩放尺寸的浮窗容器中。
+/// - 「制卡」与「编辑」弹窗采用可自由拖动拉伸尺寸的 0pt 瑞士浮窗容器。
 public struct MemoryStudioView: View {
     @Bindable var model: PrototypeWorkspaceModel
 
@@ -69,7 +69,7 @@ public struct MemoryStudioView: View {
         ZStack {
             VStack(spacing: 0) {
                 headerBar
-                Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                SwissRule(weight: 1.5, color: YuewenTheme.Colors.primaryText)
 
                 switch selectedTab {
                 case .reviewStage:
@@ -91,52 +91,7 @@ public struct MemoryStudioView: View {
                     allowsBackgroundInteraction: false,
                     onClose: { showAddCardWindow = false }
                 ) {
-                    VStack(spacing: 0) {
-                        Form {
-                            Section("卡片信息") {
-                                LabeledContent("标题") {
-                                    TextField("记忆标题", text: $newTitle)
-                                        .multilineTextAlignment(.trailing)
-                                }
-                                Picker("类型", selection: $newKind) {
-                                    ForEach(MemoryMaterialKind.allCases) { k in Text(k.title).tag(k) }
-                                }
-                                Picker("训练维度", selection: $newDimension) {
-                                    ForEach(MemoryAbilityDimension.allCases) { d in Text(d.title).tag(d) }
-                                }
-                            }
-                            Section("正面提问") {
-                                TextEditor(text: $newPrompt).frame(minHeight: 72)
-                            }
-                            Section("参考答案 / 推导") {
-                                TextEditor(text: $newAnswer).frame(minHeight: 92)
-                            }
-                        }
-                        HStack {
-                            Button("取消") { showAddCardWindow = false }.buttonStyle(.bordered)
-                            Spacer()
-                            Button("保存") {
-                                let created = model.addCustomMemoryCard(
-                                    title: newTitle.isEmpty ? "新记忆卡" : newTitle,
-                                    promptText: newPrompt,
-                                    hints: [],
-                                    answerText: newAnswer,
-                                    materialKind: newKind,
-                                    dimension: newDimension
-                                )
-                                selectedCardID = created.id
-                                newTitle = ""
-                                newPrompt = ""
-                                newAnswer = ""
-                                showAddCardWindow = false
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(YuewenTheme.Colors.inkJade)
-                            .disabled(newPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                        .padding(14)
-                        .background(YuewenTheme.Colors.paperSurface)
-                    }
+                    addCardWindowBody
                 }
                 .zIndex(35)
             }
@@ -150,54 +105,7 @@ public struct MemoryStudioView: View {
                     allowsBackgroundInteraction: false,
                     onClose: { editingCard = nil }
                 ) {
-                    VStack(spacing: 0) {
-                        Form {
-                            Section("卡片信息") {
-                                LabeledContent("标题") {
-                                    TextField("标题", text: $editTitle)
-                                        .multilineTextAlignment(.trailing)
-                                }
-                                Picker("类型", selection: $editKind) {
-                                    ForEach(MemoryMaterialKind.allCases) { k in Text(k.title).tag(k) }
-                                }
-                                Picker("训练维度", selection: $editDimension) {
-                                    ForEach(MemoryAbilityDimension.allCases) { d in Text(d.title).tag(d) }
-                                }
-                            }
-                            Section("正面提问") {
-                                TextEditor(text: $editPrompt).frame(minHeight: 68)
-                            }
-                            Section("一阶提示（可选）") {
-                                TextField("关键词或语境提示", text: $editHint)
-                            }
-                            Section("参考答案 / 推导") {
-                                TextEditor(text: $editAnswer).frame(minHeight: 88)
-                            }
-                        }
-                        HStack {
-                            Button("取消") { editingCard = nil }.buttonStyle(.bordered)
-                            Spacer()
-                            Button("保存修改") {
-                                var updated = card
-                                updated.title = editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? card.title
-                                    : editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                                updated.promptText = editPrompt
-                                let cleanHint = editHint.trimmingCharacters(in: .whitespacesAndNewlines)
-                                updated.hints = cleanHint.isEmpty ? [] : [cleanHint]
-                                updated.answerText = editAnswer
-                                updated.materialKind = editKind
-                                updated.targetDimension = editDimension
-                                model.saveMemoryCard(updated)
-                                editingCard = nil
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(YuewenTheme.Colors.inkJade)
-                            .disabled(editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                        .padding(14)
-                        .background(YuewenTheme.Colors.paperSurface)
-                    }
+                    editCardWindowBody(for: card)
                 }
                 .zIndex(36)
             }
@@ -206,44 +114,141 @@ public struct MemoryStudioView: View {
         .accessibilityIdentifier("memory.studio")
     }
 
+    // MARK: - 独立拆分浮窗体（避免编译器类型推断复杂度过高）
+
+    private var addCardWindowBody: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("卡片信息") {
+                    LabeledContent("标题") {
+                        TextField("记忆标题", text: $newTitle)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    Picker("类型", selection: $newKind) {
+                        ForEach(MemoryMaterialKind.allCases) { k in Text(k.title).tag(k) }
+                    }
+                    Picker("训练维度", selection: $newDimension) {
+                        ForEach(MemoryAbilityDimension.allCases) { d in Text(d.title).tag(d) }
+                    }
+                }
+                Section("正面提问") {
+                    TextEditor(text: $newPrompt).frame(minHeight: 72)
+                }
+                Section("参考答案 / 推导") {
+                    TextEditor(text: $newAnswer).frame(minHeight: 92)
+                }
+            }
+            SwissRule(weight: 1, color: YuewenTheme.Colors.primaryText)
+            HStack {
+                Button("取消") { showAddCardWindow = false }
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                Spacer()
+                Button("保存") {
+                    let created = model.addCustomMemoryCard(
+                        title: newTitle.isEmpty ? "新记忆卡" : newTitle,
+                        promptText: newPrompt,
+                        hints: [],
+                        answerText: newAnswer,
+                        materialKind: newKind,
+                        dimension: newDimension
+                    )
+                    selectedCardID = created.id
+                    newTitle = ""
+                    newPrompt = ""
+                    newAnswer = ""
+                    showAddCardWindow = false
+                }
+                .buttonStyle(SwissButtonStyle(.primary, compact: true))
+                .disabled(newPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(14)
+            .background(YuewenTheme.Colors.paperSurface)
+        }
+    }
+
+    private func editCardWindowBody(for card: MemoryCardRecord) -> some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("卡片信息") {
+                    LabeledContent("标题") {
+                        TextField("标题", text: $editTitle)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    Picker("类型", selection: $editKind) {
+                        ForEach(MemoryMaterialKind.allCases) { k in Text(k.title).tag(k) }
+                    }
+                    Picker("训练维度", selection: $editDimension) {
+                        ForEach(MemoryAbilityDimension.allCases) { d in Text(d.title).tag(d) }
+                    }
+                }
+                Section("正面提问") {
+                    TextEditor(text: $editPrompt).frame(minHeight: 68)
+                }
+                Section("一阶提示（可选）") {
+                    TextField("关键词或语境提示", text: $editHint)
+                }
+                Section("参考答案 / 推导") {
+                    TextEditor(text: $editAnswer).frame(minHeight: 88)
+                }
+            }
+            SwissRule(weight: 1, color: YuewenTheme.Colors.primaryText)
+            HStack {
+                Button("取消") { editingCard = nil }
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                Spacer()
+                Button("保存修改") {
+                    var updated = card
+                    updated.title = editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? card.title
+                        : editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    updated.promptText = editPrompt
+                    let cleanHint = editHint.trimmingCharacters(in: .whitespacesAndNewlines)
+                    updated.hints = cleanHint.isEmpty ? [] : [cleanHint]
+                    updated.answerText = editAnswer
+                    updated.materialKind = editKind
+                    updated.targetDimension = editDimension
+                    model.saveMemoryCard(updated)
+                    editingCard = nil
+                }
+                .buttonStyle(SwissButtonStyle(.primary, compact: true))
+                .disabled(editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(14)
+            .background(YuewenTheme.Colors.paperSurface)
+        }
+    }
+
     // MARK: - 顶部栏
 
     private var headerBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("RECALL SALON")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .tracking(1.4)
-                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+                Text("04 / MEMORY · FSRS-5 INSTRUMENT")
+                    .font(.system(size: 9.5, weight: .black, design: .monospaced))
+                    .tracking(1.2)
+                    .foregroundStyle(YuewenTheme.Colors.swissRed)
                 Text("科学记忆回廊")
-                    .font(.system(size: 16, weight: .bold, design: .serif))
+                    .font(.system(size: 17, weight: .black))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
             }
 
             YuewenBadge(
                 "待学 \(dueCards.count) / 共 \(model.memoryManager.cards.count)",
-                tint: dueCards.isEmpty ? YuewenTheme.Colors.sageVerified : YuewenTheme.Colors.vermilionSeal
+                tint: dueCards.isEmpty ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.swissRed,
+                filled: true
             )
 
             Spacer()
 
-            Picker("记忆分页", selection: $selectedTab) {
-                ForEach(MemoryStudioTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 310)
+            SwissSegmentedBar(options: MemoryStudioTab.allCases, selection: $selectedTab, compact: true) { $0.rawValue }
+                .frame(maxWidth: 310)
 
             Button {
                 showAddCardWindow = true
             } label: {
                 Label("制卡", systemImage: "plus")
-                    .font(.caption.weight(.semibold))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(YuewenTheme.Colors.inkJade)
-            .controlSize(.small)
+            .buttonStyle(SwissButtonStyle(.signal, compact: true))
             .accessibilityIdentifier("memory.newCard")
         }
         .padding(.horizontal, 18)
@@ -251,7 +256,7 @@ public struct MemoryStudioView: View {
         .background(YuewenTheme.Colors.paperSurface)
     }
 
-    // MARK: - 双栏主动回忆舞台 + 右侧伴随驾驶舱（彻底消灭留白）
+    // MARK: - 双栏主动回忆舞台 + 右侧精密雷达仪表
 
     private var focusedReviewSalon: some View {
         GeometryReader { geo in
@@ -264,7 +269,7 @@ public struct MemoryStudioView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                    SwissRule(axis: .vertical, weight: 1, color: YuewenTheme.Colors.primaryText)
 
                     ScrollView {
                         liveCompanionCockpit
@@ -288,14 +293,11 @@ public struct MemoryStudioView: View {
     private var primaryRecallColumn: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Picker("模式", selection: $reviewMode) {
-                    ForEach(ReviewQueueMode.allCases) { m in Text(m.rawValue).tag(m) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 210)
+                SwissSegmentedBar(options: ReviewQueueMode.allCases, selection: $reviewMode, compact: true) { $0.rawValue }
+                    .frame(width: 210)
                 Spacer()
-                Text("FSRS-5 间隔记忆引擎")
-                    .font(.caption2.monospaced())
+                Text("FSRS-5 ENGINE")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
             }
 
@@ -305,21 +307,19 @@ public struct MemoryStudioView: View {
                     parameters: model.memoryManager.parameters
                 )
 
-                // 实体分层索引卡盒（底部虚影迭层）
-                ZStack(alignment: .top) {
+                // 0pt 物理双层卡匣迭印（锐角边框偏移，零模糊阴影）
+                ZStack(alignment: .topLeading) {
                     if activeQueue.count > 1 {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        Rectangle()
                             .fill(YuewenTheme.Colors.paperSurface)
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
-                            .offset(y: 10)
-                            .scaleEffect(x: 0.96, y: 1.0)
+                            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
+                            .offset(x: 6, y: 6)
                     }
 
                     VStack(alignment: .leading, spacing: 0) {
-                        // 朱红横线索引卡顶头
                         HStack(spacing: 8) {
-                            YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.inkJade)
-                            YuewenBadge(card.targetDimension.title, tint: YuewenTheme.Colors.sumiInk)
+                            YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.primaryText, filled: true)
+                            YuewenBadge(card.targetDimension.title, tint: YuewenTheme.Colors.swissCobalt)
                             Spacer()
                             Button {
                                 editTitle = card.title
@@ -331,46 +331,38 @@ public struct MemoryStudioView: View {
                                 editingCard = card
                             } label: {
                                 Label("编辑", systemImage: "pencil")
-                                    .font(.caption2.weight(.medium))
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
                             .accessibilityIdentifier("memory.editCard")
 
                             if let snap = card.sourceSnapshot {
-                                Button("查看原文 · 第\(snap.pageIndex + 1)页 →") {
+                                Button("查看原文 · P\(snap.pageIndex + 1) →") {
                                     model.navigateToSourceCitation(
                                         documentFingerprint: snap.documentFingerprint,
                                         pageIndex: snap.pageIndex
                                     )
                                 }
-                                .font(.caption2.weight(.semibold))
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .tint(YuewenTheme.Colors.inkJade)
+                                .buttonStyle(SwissButtonStyle(.outline, compact: true))
                             }
                         }
                         .padding(.horizontal, 22)
                         .padding(.top, 18)
                         .padding(.bottom, 12)
 
+                        // 瑞士国际索引卡标志性 2pt 信号红横线
                         Rectangle()
-                            .fill(YuewenTheme.Colors.vermilionSeal.opacity(0.42))
-                            .frame(height: 1.0)
+                            .fill(YuewenTheme.Colors.swissRed)
+                            .frame(height: 2.0)
 
                         VStack(alignment: .leading, spacing: 14) {
-                            Text(card.title)
-                                .font(.system(size: 13.5, weight: .semibold, design: .serif))
+                            Text(card.title.uppercased())
+                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 .textSelection(.enabled)
 
-                            // 题干支持划词再查与复制
                             SelectableEditorialTextView(
                                 text: card.promptText,
-                                font: .systemFont(
-                                    ofSize: 20,
-                                    weight: .semibold
-                                ),
+                                font: .systemFont(ofSize: 21, weight: .bold),
                                 textColor: UIColor(YuewenTheme.Colors.primaryText),
                                 lineSpacing: 5.5,
                                 onTranslateSelection: { snippet, ctx in
@@ -384,61 +376,59 @@ public struct MemoryStudioView: View {
                                 knowledge: model.knowledgeManager
                             )
                             if !prereqs.isEmpty {
-                                Text("前置概念：\(prereqs.map(\.nodeTitle).joined(separator: "、"))")
-                                    .font(.caption)
-                                    .foregroundStyle(YuewenTheme.Colors.scholarAmber)
+                                Text("PREREQUISITE · 前置概念：\(prereqs.map(\.nodeTitle).joined(separator: "、"))")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
                             }
 
-                            // 渐进披露提示
                             if !card.hints.isEmpty {
-                                HStack(spacing: 8) {
+                                HStack(spacing: 6) {
                                     ForEach([HintDisclosureLevel.keywords, .partialStructure], id: \.rawValue) { level in
                                         let active = hintLevel >= level
                                         Button(level == .keywords ? "1阶提示" : "2阶结构") {
-                                            withAnimation(.easeInOut(duration: 0.15)) {
+                                            withAnimation(.easeInOut(duration: 0.14)) {
                                                 hintLevel = active ? .none : level
                                             }
                                         }
-                                        .font(.caption2.weight(.medium))
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                        .tint(active ? YuewenTheme.Colors.scholarAmber : .secondary)
+                                        .buttonStyle(SwissButtonStyle(active ? .cobalt : .outline, compact: true))
                                     }
                                 }
                                 if hintLevel >= .keywords, let h1 = card.hints.first {
-                                    SelectableEditorialTextView(
-                                        text: "提示：\(h1)",
-                                        font: .preferredFont(forTextStyle: .caption1),
-                                        textColor: UIColor(YuewenTheme.Colors.primaryText),
-                                        lineSpacing: 4,
-                                        onTranslateSelection: { snippet, ctx in
-                                            model.selectCustomTextSnippet(snippet, context: ctx)
-                                        },
-                                        onSpeakSelection: { txt in model.speakSelectionText(txt) }
-                                    )
-                                    .padding(10)
-                                    .background(YuewenTheme.Colors.scholarAmber.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                                    HStack(spacing: 0) {
+                                        Rectangle()
+                                            .fill(YuewenTheme.Colors.swissCobalt)
+                                            .frame(width: 3)
+                                        SelectableEditorialTextView(
+                                            text: "提示：\(h1)",
+                                            font: .preferredFont(forTextStyle: .caption1),
+                                            textColor: UIColor(YuewenTheme.Colors.primaryText),
+                                            lineSpacing: 4,
+                                            onTranslateSelection: { snippet, ctx in
+                                                model.selectCustomTextSnippet(snippet, context: ctx)
+                                            },
+                                            onSpeakSelection: { txt in model.speakSelectionText(txt) }
+                                        )
+                                        .padding(10)
+                                    }
+                                    .background(YuewenTheme.Colors.deskBackground)
+                                    .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
                                 }
                             }
 
                             HStack {
                                 Button {
-                                    withAnimation(.easeInOut(duration: 0.18)) { showScratchpad.toggle() }
+                                    withAnimation(.easeInOut(duration: 0.16)) { showScratchpad.toggle() }
                                 } label: {
                                     Label(showScratchpad ? "收起草稿纸" : "方格默写纸", systemImage: "pencil.and.outline")
-                                        .font(.caption.weight(.medium))
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .buttonStyle(SwissButtonStyle(showScratchpad ? .primary : .outline, compact: true))
 
                                 if showScratchpad && answerSketchEditor.canUndo {
                                     Button("清空笔迹") {
                                         answerSketchEditor.clearAll()
                                         sketchRevision += 1
                                     }
-                                    .font(.caption)
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    .buttonStyle(SwissButtonStyle(.ghost, compact: true))
                                 }
                                 Spacer()
                             }
@@ -450,48 +440,62 @@ public struct MemoryStudioView: View {
                                     isReadOnly: false
                                 )
                                 .frame(height: 150)
-                                .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                                .background(YuewenTheme.Colors.paperSurface)
+                                .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
                             }
 
-                            YuewenDoubleHairline()
+                            SwissRule(weight: 1.5, color: YuewenTheme.Colors.primaryText)
 
                             if !showFullAnswer {
                                 Button {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                    withAnimation(.easeInOut(duration: 0.14)) {
                                         showFullAnswer = true
                                         hintLevel = .fullAnswer
                                     }
                                 } label: {
                                     Text("翻转揭示参考答案")
-                                        .font(.subheadline.weight(.semibold))
+                                        .font(.system(size: 13.5, weight: .black))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 12)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(YuewenTheme.Colors.inkJade)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(YuewenTheme.Colors.paperSurface)
+                                .background(YuewenTheme.Colors.primaryText)
+                                .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
                                 .accessibilityIdentifier("memory.revealAnswer")
                             } else {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    Text("参考答案")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                    Text("ANSWER · 参考答案")
+                                        .font(.system(size: 10.5, weight: .black, design: .monospaced))
+                                        .foregroundStyle(YuewenTheme.Colors.swissRed)
 
-                                    SelectableEditorialTextView(
-                                        text: card.answerText,
-                                        font: .preferredFont(forTextStyle: .body),
-                                        textColor: UIColor(YuewenTheme.Colors.primaryText),
-                                        lineSpacing: 5,
-                                        onTranslateSelection: { snippet, ctx in
-                                            model.selectCustomTextSnippet(snippet, context: ctx)
-                                        },
-                                        onSpeakSelection: { txt in model.speakSelectionText(txt) }
-                                    )
-                                    .padding(12)
-                                    .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 8))
+                                    HStack(spacing: 0) {
+                                        Rectangle()
+                                            .fill(YuewenTheme.Colors.swissRed)
+                                            .frame(width: 3)
+                                        SelectableEditorialTextView(
+                                            text: card.answerText,
+                                            font: .preferredFont(forTextStyle: .body),
+                                            textColor: UIColor(YuewenTheme.Colors.primaryText),
+                                            lineSpacing: 5,
+                                            onTranslateSelection: { snippet, ctx in
+                                                model.selectCustomTextSnippet(snippet, context: ctx)
+                                            },
+                                            onSpeakSelection: { txt in model.speakSelectionText(txt) }
+                                        )
+                                        .padding(12)
+                                    }
+                                    .background(YuewenTheme.Colors.deskBackground)
+                                    .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
 
-                                    HStack(spacing: 8) {
-                                        ForEach(MemoryReviewRating.allCases) { rating in
+                                    // 连续 4 格 FSRS-5 锐角评分矩阵
+                                    HStack(spacing: 0) {
+                                        ForEach(Array(MemoryReviewRating.allCases.enumerated()), id: \.element.id) { idx, rating in
+                                            if idx > 0 {
+                                                Rectangle()
+                                                    .fill(YuewenTheme.Colors.primaryText)
+                                                    .frame(width: 1)
+                                            }
                                             let days: Double = previewDays[rating] ?? 1.0
                                             let dayLabel = days < 1.0 ? "< 1 天" : "\(Int(round(days))) 天"
                                             Button {
@@ -508,29 +512,30 @@ public struct MemoryStudioView: View {
                                             } label: {
                                                 VStack(spacing: 2) {
                                                     Text(rating.shortLabel)
-                                                        .font(.caption.weight(.bold))
+                                                        .font(.system(size: 13, weight: .black))
                                                     Text(dayLabel)
-                                                        .font(.caption2.monospacedDigit())
-                                                        .opacity(0.88)
+                                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                                        .opacity(0.85)
                                                 }
+                                                .foregroundStyle(ratingForegroundColor(rating))
                                                 .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 9)
+                                                .padding(.vertical, 10)
+                                                .background(ratingBackgroundColor(rating))
                                             }
-                                            .buttonStyle(.borderedProminent)
-                                            .tint(ratingColor(rating))
+                                            .buttonStyle(.plain)
                                         }
                                     }
+                                    .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.25))
                                 }
                             }
                         }
                         .padding(22)
                     }
-                    .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
-                    .shadow(color: Color.black.opacity(0.05), radius: 12, y: 4)
+                    .background(YuewenTheme.Colors.elevatedCard)
+                    .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.5))
                 }
             } else {
-                YuewenPaperCard(cornerRadius: 12, padding: 24) {
+                YuewenPaperCard(padding: 24) {
                     YuewenEmptyState(
                         icon: "checkmark.seal",
                         title: "今日待复习已全部清零",
@@ -545,32 +550,34 @@ public struct MemoryStudioView: View {
     private var liveCompanionCockpit: some View {
         let evals = model.memoryManager.evaluateAbilityDimensions()
         return VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("LIVE COCKPIT")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(.system(size: 9.5, weight: .black, design: .monospaced))
                     .tracking(1.2)
-                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+                    .foregroundStyle(YuewenTheme.Colors.swissRed)
                 Text("今日节律与认知能力")
-                    .font(.system(size: 14.5, weight: .bold, design: .serif))
+                    .font(.system(size: 15, weight: .black))
             }
 
-            // 6 维实测认知雷达图
             CognitiveRadarCanvasView(evaluations: evals)
                 .frame(height: 196)
                 .frame(maxWidth: .infinity)
-                .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                .background(YuewenTheme.Colors.elevatedCard)
+                .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.25))
 
-            HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 metricBox(title: "待学队列", value: "\(dueCards.count)")
+                Rectangle().fill(YuewenTheme.Colors.hairlineBorder).frame(width: 1)
                 metricBox(title: "累计训练", value: "\(model.memoryManager.reviewLogs.count)")
+                Rectangle().fill(YuewenTheme.Colors.hairlineBorder).frame(width: 1)
                 metricBox(title: "遮挡锚点", value: "\(model.memoryManager.occlusions.count)")
             }
+            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
 
-            YuewenDoubleHairline()
+            SwissRule(weight: 1.25, color: YuewenTheme.Colors.primaryText)
 
-            Text("队列速览 (\(activeQueue.count))")
-                .font(.caption.weight(.bold))
+            Text("QUEUE · 队列速览 (\(activeQueue.count))")
+                .font(.system(size: 10.5, weight: .black, design: .monospaced))
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
             if activeQueue.isEmpty {
@@ -578,34 +585,32 @@ public struct MemoryStudioView: View {
                     .font(.caption)
                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
             } else {
-                VStack(spacing: 6) {
+                VStack(spacing: 4) {
                     ForEach(activeQueue.prefix(8)) { item in
                         let isCur = item.id == currentCard?.id
                         Button {
                             selectedCardID = item.id
                             resetCardInteractionState()
                         } label: {
-                            HStack {
-                                RoundedRectangle(cornerRadius: 1)
-                                    .fill(isCur ? YuewenTheme.Colors.inkJade : Color.clear)
-                                    .frame(width: 3, height: 22)
+                            HStack(spacing: 8) {
+                                Rectangle()
+                                    .fill(isCur ? YuewenTheme.Colors.swissRed : Color.clear)
+                                    .frame(width: 3, height: 24)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(item.title)
-                                        .font(.caption.weight(isCur ? .bold : .medium))
+                                        .font(.caption.weight(isCur ? .black : .medium))
                                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                                         .lineLimit(1)
-                                    Text("间隔 \(item.fsrsState.scheduledDays) 天")
-                                        .font(.caption2.monospacedDigit())
+                                    Text("INTERVAL \(item.fsrsState.scheduledDays)D")
+                                        .font(.system(size: 10, design: .monospaced))
                                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 }
                                 Spacer()
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
-                            .background(
-                                isCur ? YuewenTheme.Colors.inkJade.opacity(0.08) : YuewenTheme.Colors.elevatedCard,
-                                in: RoundedRectangle(cornerRadius: 7)
-                            )
+                            .background(isCur ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.elevatedCard)
+                            .overlay(Rectangle().strokeBorder(isCur ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.hairlineBorder, lineWidth: isCur ? 1 : 0.7))
                         }
                         .buttonStyle(.plain)
                     }
@@ -617,16 +622,15 @@ public struct MemoryStudioView: View {
     private func metricBox(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value)
-                .font(.system(size: 16, weight: .bold, design: .serif).monospacedDigit())
-                .foregroundStyle(YuewenTheme.Colors.inkJade)
+                .font(.system(size: 20, weight: .black, design: .monospaced))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
             Text(title)
-                .font(.caption2)
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.6))
+        .background(YuewenTheme.Colors.elevatedCard)
     }
 
     // MARK: - 卡片库
@@ -635,14 +639,15 @@ public struct MemoryStudioView: View {
         VStack(spacing: 0) {
             HStack {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
                 TextField("筛选记忆卡片标题、题干或答案...", text: $cardSearchText)
                     .textFieldStyle(.plain)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+            .background(YuewenTheme.Colors.paperSurface)
+            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
             .padding(14)
 
             let cards = model.memoryManager.cards.filter { card in
@@ -666,13 +671,13 @@ public struct MemoryStudioView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(card.title)
-                                        .font(.system(size: 15, weight: .bold, design: .serif))
+                                        .font(.system(size: 15, weight: .black))
                                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                                     Spacer()
-                                    YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.inkJade)
-                                    Text("间隔 \(card.fsrsState.scheduledDays) 天")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.primaryText, filled: true)
+                                    Text("\(card.fsrsState.scheduledDays)D")
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(YuewenTheme.Colors.swissRed)
                                 }
                                 Text(card.promptText)
                                     .font(.caption)
@@ -690,7 +695,7 @@ public struct MemoryStudioView: View {
                         }
                     }
                 }
-                .listStyle(.insetGrouped)
+                .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
         }
@@ -705,12 +710,12 @@ public struct MemoryStudioView: View {
                 HStack(alignment: .top, spacing: 20) {
                     CognitiveRadarCanvasView(evaluations: evals)
                         .frame(width: 280, height: 240)
-                        .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                        .background(YuewenTheme.Colors.elevatedCard)
+                        .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.25))
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("六维学习能力实证评估")
-                            .font(.system(size: 20, weight: .bold, design: .serif))
+                            .font(.system(size: 22, weight: .black))
                         Text("全部数值基于真实 FSRS 复习次数、正确率与手写尝试记录计算（已录得 \(model.memoryManager.reviewLogs.count) 次练习），不虚构预测指标。")
                             .font(.caption)
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
@@ -718,11 +723,11 @@ public struct MemoryStudioView: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 10)], spacing: 10) {
                             ForEach(MemoryAbilityDimension.allCases) { dim in
                                 let status = evals[dim] ?? .unassessed
-                                YuewenPaperCard(cornerRadius: 10, padding: 12) {
+                                YuewenPaperCard(padding: 12) {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(dim.title)
-                                            .font(.caption.weight(.bold))
-                                            .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                            .font(.caption.weight(.black))
+                                            .foregroundStyle(YuewenTheme.Colors.swissRed)
                                         Text(status.displaySummary)
                                             .font(.caption2)
                                             .foregroundStyle(YuewenTheme.Colors.primaryText)
@@ -751,17 +756,26 @@ public struct MemoryStudioView: View {
         selectedCardID = next?.id
     }
 
-    private func ratingColor(_ rating: MemoryReviewRating) -> Color {
+    private func ratingBackgroundColor(_ rating: MemoryReviewRating) -> Color {
         switch rating {
-        case .again: return YuewenTheme.Colors.vermilionSeal
-        case .hard: return YuewenTheme.Colors.scholarAmber
-        case .good: return YuewenTheme.Colors.inkJade
-        case .easy: return YuewenTheme.Colors.sageVerified
+        case .again: return YuewenTheme.Colors.swissRed
+        case .hard: return YuewenTheme.Colors.paperSurface
+        case .good: return YuewenTheme.Colors.primaryText
+        case .easy: return YuewenTheme.Colors.swissCobalt
+        }
+    }
+
+    private func ratingForegroundColor(_ rating: MemoryReviewRating) -> Color {
+        switch rating {
+        case .again: return .white
+        case .hard: return YuewenTheme.Colors.primaryText
+        case .good: return YuewenTheme.Colors.paperSurface
+        case .easy: return .white
         }
     }
 }
 
-/// 真实 6 维能力极坐标雷达绘板（根据 `DimensionEvaluationStatus` 实时绘制）
+/// 瑞士精密极坐标雷达绘板（根据 `DimensionEvaluationStatus` 实时绘制）
 private struct CognitiveRadarCanvasView: View {
     let evaluations: [MemoryAbilityDimension: DimensionEvaluationStatus]
 
@@ -784,7 +798,6 @@ private struct CognitiveRadarCanvasView: View {
                 let dims = MemoryAbilityDimension.allCases
                 let n = dims.count
 
-                // 三层同心六边形基准网
                 for tier in [0.33, 0.66, 1.0] {
                     var poly = Path()
                     for i in 0..<n {
@@ -796,10 +809,9 @@ private struct CognitiveRadarCanvasView: View {
                         if i == 0 { poly.move(to: pt) } else { poly.addLine(to: pt) }
                     }
                     poly.closeSubpath()
-                    context.stroke(poly, with: .color(YuewenTheme.Colors.brassRule.opacity(0.32)), lineWidth: 0.7)
+                    context.stroke(poly, with: .color(YuewenTheme.Colors.primaryText.opacity(0.28)), lineWidth: 0.75)
                 }
 
-                // 轴线
                 for i in 0..<n {
                     let angle = -Double.pi / 2 + Double(i) * (2.0 * Double.pi / Double(n))
                     var spoke = Path()
@@ -808,10 +820,9 @@ private struct CognitiveRadarCanvasView: View {
                         x: center.x + CGFloat(cos(angle)) * radius,
                         y: center.y + CGFloat(sin(angle)) * radius
                     ))
-                    context.stroke(spoke, with: .color(YuewenTheme.Colors.hairlineBorder), lineWidth: 0.6)
+                    context.stroke(spoke, with: .color(YuewenTheme.Colors.hairlineBorder), lineWidth: 0.75)
                 }
 
-                // 实测数据多边形
                 var dataPoly = Path()
                 for i in 0..<n {
                     let angle = -Double.pi / 2 + Double(i) * (2.0 * Double.pi / Double(n))
@@ -823,11 +834,10 @@ private struct CognitiveRadarCanvasView: View {
                     if i == 0 { dataPoly.move(to: pt) } else { dataPoly.addLine(to: pt) }
                 }
                 dataPoly.closeSubpath()
-                context.fill(dataPoly, with: .color(YuewenTheme.Colors.inkJade.opacity(0.18)))
-                context.stroke(dataPoly, with: .color(YuewenTheme.Colors.inkJade), lineWidth: 1.7)
+                context.fill(dataPoly, with: .color(YuewenTheme.Colors.swissRed.opacity(0.16)))
+                context.stroke(dataPoly, with: .color(YuewenTheme.Colors.swissRed), lineWidth: 2.0)
             }
 
-            // 6 维度轴标
             GeometryReader { geo in
                 let center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.52)
                 let labelR = min(geo.size.width, geo.size.height) * 0.43
@@ -835,8 +845,8 @@ private struct CognitiveRadarCanvasView: View {
                 ForEach(Array(dims.enumerated()), id: \.offset) { i, dim in
                     let angle = -Double.pi / 2 + Double(i) * (2.0 * Double.pi / Double(dims.count))
                     Text(dim.title)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
                         .position(
                             x: center.x + CGFloat(cos(angle)) * labelR,
                             y: center.y + CGFloat(sin(angle)) * labelR

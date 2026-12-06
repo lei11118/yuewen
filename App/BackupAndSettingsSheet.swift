@@ -58,7 +58,7 @@ struct BackupAndSettingsSheet: View {
 
     @ViewBuilder
     private var pencilSection: some View {
-        Section("一、Apple Pencil 与手写体验") {
+        Section {
             Picker("轻捏手势 (Squeeze)", selection: $model.gesturePreferences.squeezeAction) {
                 ForEach(PencilShortcutAction.allCases) { act in
                     Text(act.title).tag(act)
@@ -72,7 +72,9 @@ struct BackupAndSettingsSheet: View {
             }
 
             Toggle("笔尖悬停预览与倾角指示环", isOn: $model.gesturePreferences.enableHoverNibPreview)
+                .tint(YuewenTheme.Colors.swissRed)
             Toggle("双指轻点撤销 / 三指轻点重做", isOn: $model.gesturePreferences.enableTwoFingerUndoThreeFingerRedo)
+                .tint(YuewenTheme.Colors.swissRed)
 
             Button("预览弧形工具盘") {
                 onClose()
@@ -85,13 +87,16 @@ struct BackupAndSettingsSheet: View {
                     )
                 }
             }
-            .tint(YuewenTheme.Colors.inkJade)
+            .buttonStyle(SwissButtonStyle(.signal, compact: true))
+        } header: {
+            swissSectionHeader("01 / APPLE PENCIL", subtitle: "Apple Pencil 与手写体验")
         }
+        .listRowBackground(YuewenTheme.Colors.paperSurface)
     }
 
     @ViewBuilder
     private var translationSection: some View {
-        Section("二、语境翻译与模型接口") {
+        Section {
             Picker("默认翻译引擎", selection: $model.engineKind) {
                 ForEach(TranslationEngineKind.allCases) { kind in
                     Text(kind.displayName).tag(kind)
@@ -106,16 +111,14 @@ struct BackupAndSettingsSheet: View {
                     model.openAIConfig.baseURLString = "https://api.openai.com/v1"
                     model.openAIConfig.modelName = "gpt-4o-mini"
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(SwissButtonStyle(.outline, compact: true))
 
                 Button("DeepSeek") {
                     model.openAIConfig.providerPresetName = "DeepSeek"
                     model.openAIConfig.baseURLString = "https://api.deepseek.com/v1"
                     model.openAIConfig.modelName = "deepseek-chat"
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(SwissButtonStyle(.outline, compact: true))
             }
 
             LabeledContent("接口地址") {
@@ -135,13 +138,12 @@ struct BackupAndSettingsSheet: View {
                     .multilineTextAlignment(.trailing)
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 Button("保存设置", action: saveTranslationConfig)
-                    .buttonStyle(.borderedProminent)
-                    .tint(YuewenTheme.Colors.inkJade)
+                    .buttonStyle(SwissButtonStyle(.primary, compact: true))
 
                 Button("测试连通", action: runConnectionTest)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
             }
 
             if !testStatus.isEmpty {
@@ -149,12 +151,15 @@ struct BackupAndSettingsSheet: View {
                     .font(.caption)
                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
             }
+        } header: {
+            swissSectionHeader("02 / TRANSLATION", subtitle: "语境翻译与模型接口")
         }
+        .listRowBackground(YuewenTheme.Colors.paperSurface)
     }
 
     @ViewBuilder
     private var backupSection: some View {
-        Section("三、导出与个人数据备份") {
+        Section {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("默认导出目录")
@@ -164,12 +169,10 @@ struct BackupAndSettingsSheet: View {
                 }
                 Spacer()
                 Button("选择目录") { showingFolderPicker = true }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
                 if model.defaultExportFolderName != nil {
                     Button("清除") { model.clearDefaultExportFolder() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
                 }
             }
 
@@ -204,14 +207,17 @@ struct BackupAndSettingsSheet: View {
             if let status = model.backupStatusMessage {
                 Text(status)
                     .font(.caption)
-                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+                    .foregroundStyle(YuewenTheme.Colors.swissRed)
             }
+        } header: {
+            swissSectionHeader("03 / ARCHIVE & BACKUP", subtitle: "导出与个人数据备份")
         }
+        .listRowBackground(YuewenTheme.Colors.paperSurface)
     }
 
     @ViewBuilder
     private var privacySection: some View {
-        Section("四、隐私存储与调试") {
+        Section {
             Button("清理临时翻译缓存", role: .destructive) {
                 Task { await model.translationEngine.purgeTemporaryCacheOnly() }
             }
@@ -221,6 +227,23 @@ struct BackupAndSettingsSheet: View {
                     onOpenLabB2()
                 }
             }
+        } header: {
+            swissSectionHeader("04 / PRIVACY & DIAGNOSTICS", subtitle: "隐私存储与调试")
+        }
+        .listRowBackground(YuewenTheme.Colors.paperSurface)
+    }
+
+    private func swissSectionHeader(_ index: String, subtitle: String) -> some View {
+        HStack(spacing: 6) {
+            Rectangle()
+                .fill(YuewenTheme.Colors.swissRed)
+                .frame(width: 6, height: 6)
+            Text(index)
+                .font(.system(size: 10.5, weight: .black, design: .monospaced))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+            Text("· \(subtitle)")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(YuewenTheme.Colors.secondaryText)
         }
     }
 

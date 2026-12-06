@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// 原生出版级 EPUB 章节版心阅读视图（§8.1 / §8.5）：
-/// - 采用系统原生可自由拖拽划选的正文渲染（`SelectableEditorialTextView`），滑选任意字符/短语/长句均可直接调用「跃文翻译 / 朗读 / 加入智库 / 制记忆卡 / 复制」；
-/// - 典籍双线刊头 + 衬线排版 + 底部悬浮章内划词快捷条，目录支持常驻边栏或自由拖拽缩放浮窗。
+/// 原生瑞士出版网格 EPUB 章节阅读视图（§8.1 / §8.5）：
+/// - 全正文由原生 `SelectableEditorialTextView` 渲染，拖拽选词即时联动悬浮译注、智库建卡、记忆制卡与发音；
+/// - 0pt 锐角高对比版心 + 2pt 瑞士分割线 + 极简无阴影微操作带。
 public struct EPUBReaderView: View {
     @Bindable var model: PrototypeWorkspaceModel
     @State private var showTOCSidebar: Bool = true
@@ -29,9 +29,7 @@ public struct EPUBReaderView: View {
                             chapterDirectoryList(chapters: chapters, currentIndex: safeIdx, dismissOnPick: false)
                                 .frame(width: 236)
                                 .background(YuewenTheme.Colors.paperSurface)
-                            Rectangle()
-                                .fill(YuewenTheme.Colors.hairlineBorder)
-                                .frame(width: 1)
+                            SwissRule(axis: .vertical, weight: 1, color: YuewenTheme.Colors.primaryText)
                         }
 
                         VStack(spacing: 0) {
@@ -42,7 +40,7 @@ public struct EPUBReaderView: View {
                                 isWide: isWide
                             )
 
-                            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                            SwissRule(weight: 1, color: YuewenTheme.Colors.primaryText)
 
                             ZStack(alignment: .bottom) {
                                 ScrollView {
@@ -51,18 +49,18 @@ public struct EPUBReaderView: View {
                                             VStack(alignment: .leading, spacing: 8) {
                                                 HStack {
                                                     Text(book.title.uppercased())
-                                                        .font(.system(size: 10.5, weight: .semibold, design: .serif))
+                                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                                                         .tracking(1.1)
                                                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                                     Spacer()
-                                                    Text("第 \(safeIdx + 1) 章")
-                                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                                        .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                                    Text(String(format: "CH %02d", safeIdx + 1))
+                                                        .font(.system(size: 11, weight: .black, design: .monospaced))
+                                                        .foregroundStyle(YuewenTheme.Colors.swissRed)
                                                 }
                                                 Text(ch.title)
-                                                    .font(.system(size: 26, weight: .bold, design: model.epubUseSerifFont ? .serif : .default))
+                                                    .font(.system(size: 28, weight: .black, design: model.epubUseSerifFont ? .serif : .default))
                                                     .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                                YuewenDoubleHairline()
+                                                SwissRule(weight: 2.0, color: YuewenTheme.Colors.primaryText)
                                                     .padding(.top, 2)
                                             }
                                             .padding(.bottom, 4)
@@ -104,11 +102,10 @@ public struct EPUBReaderView: View {
                                                 )
                                             }
 
-                                            // 段落末速查示范词卡（仅在无主动文本拖选时提供零阻力一点查词，避免干扰拖拽）
                                             if let firstPara = bodyParagraphs.first, !extractLookupTokens(from: firstPara).isEmpty {
                                                 VStack(alignment: .leading, spacing: 8) {
-                                                    Text("本章重点词汇速览")
-                                                        .font(.system(size: 11, weight: .semibold, design: .serif))
+                                                    Text("KEY VOCABULARY · 本章关键词汇速览")
+                                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                                                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                                     ScrollView(.horizontal, showsIndicators: false) {
                                                         HStack(spacing: 6) {
@@ -120,12 +117,7 @@ public struct EPUBReaderView: View {
                                                                         chapterIndex: ch.index
                                                                     )
                                                                 }
-                                                                .font(.caption.weight(.medium))
-                                                                .padding(.horizontal, 10)
-                                                                .padding(.vertical, 5)
-                                                                .background(YuewenTheme.Colors.paperSurface, in: Capsule())
-                                                                .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
-                                                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                                                .buttonStyle(SwissButtonStyle(.outline, compact: true))
                                                             }
                                                         }
                                                     }
@@ -133,7 +125,7 @@ public struct EPUBReaderView: View {
                                                 .padding(.top, 6)
                                             }
 
-                                            YuewenDoubleHairline()
+                                            SwissRule(weight: 1.5, color: YuewenTheme.Colors.primaryText)
                                                 .padding(.top, 10)
 
                                             HStack {
@@ -144,13 +136,13 @@ public struct EPUBReaderView: View {
                                                     Label("上一章", systemImage: "chevron.left")
                                                 }
                                                 .disabled(safeIdx == 0)
-                                                .buttonStyle(.bordered)
+                                                .buttonStyle(SwissButtonStyle(.outline))
                                                 .accessibilityIdentifier("epub.prevChapter")
 
                                                 Spacer()
 
-                                                Text("第 \(safeIdx + 1) / \(chapters.count) 章")
-                                                    .font(.caption.monospacedDigit())
+                                                Text(String(format: "CH %02d / %02d", safeIdx + 1, chapters.count))
+                                                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                                                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
                                                 Spacer()
@@ -162,8 +154,7 @@ public struct EPUBReaderView: View {
                                                     Label("下一章", systemImage: "chevron.right")
                                                 }
                                                 .disabled(safeIdx >= chapters.count - 1)
-                                                .buttonStyle(.borderedProminent)
-                                                .tint(YuewenTheme.Colors.inkJade)
+                                                .buttonStyle(SwissButtonStyle(.primary))
                                                 .accessibilityIdentifier("epub.nextChapter")
                                             }
                                             .padding(.top, 4)
@@ -172,60 +163,53 @@ public struct EPUBReaderView: View {
                                     .padding(.horizontal, isWide ? 48 : 24)
                                     .padding(.vertical, 36)
                                     .frame(maxWidth: 700, alignment: .leading)
-                                    .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .background(YuewenTheme.Colors.elevatedCard)
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.85)
+                                        Rectangle()
+                                            .strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.0)
                                     )
-                                    .shadow(color: Color.black.opacity(0.05), radius: 14, y: 4)
                                     .padding(.horizontal, isWide ? 28 : 12)
                                     .padding(.vertical, 24)
                                     .frame(maxWidth: .infinity)
                                 }
                                 .background(YuewenTheme.Colors.deskBackground)
 
-                                // 当用户在正文中拖选任意一段文字时，底部自动浮出即时操作微带
+                                // 正文拖选即时动作条（0pt 锐角瑞士工具带）
                                 if !liveSnippet.isEmpty {
                                     HStack(spacing: 8) {
+                                        Rectangle()
+                                            .fill(YuewenTheme.Colors.swissRed)
+                                            .frame(width: 6, height: 6)
                                         Text("「\(String(liveSnippet.prefix(22)))\(liveSnippet.count > 22 ? "…" : "")」")
-                                            .font(.caption.weight(.semibold))
+                                            .font(.caption.weight(.bold))
                                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                                             .lineLimit(1)
 
                                         Button("翻译") {
                                             model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
                                         }
-                                        .font(.caption.weight(.semibold))
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(YuewenTheme.Colors.inkJade)
-                                        .controlSize(.mini)
+                                        .buttonStyle(SwissButtonStyle(.signal, compact: true))
 
                                         Button("复制") {
                                             UIPasteboard.general.string = liveSnippet
                                         }
-                                        .font(.caption.weight(.medium))
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
+                                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
 
                                         Button("入智库") {
                                             model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
                                             _ = model.captureSelectionAsKnowledgeNode()
                                         }
-                                        .font(.caption.weight(.medium))
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
+                                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
 
                                         Button("制卡") {
                                             model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
                                             _ = model.createMemoryCardFromSelection()
                                         }
-                                        .font(.caption.weight(.medium))
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
+                                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
-                                    .background(YuewenTheme.frostedBarBackground(cornerRadius: 18))
+                                    .background(YuewenTheme.frostedBarBackground())
                                     .padding(.bottom, 16)
                                     .transition(.move(edge: .bottom).combined(with: .opacity))
                                 }
@@ -266,7 +250,7 @@ public struct EPUBReaderView: View {
     ) -> some View {
         HStack(spacing: 10) {
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                withAnimation(.easeInOut(duration: 0.14)) {
                     if isWide {
                         showTOCSidebar.toggle()
                     } else {
@@ -275,46 +259,49 @@ public struct EPUBReaderView: View {
                 }
             } label: {
                 Label("目录", systemImage: "list.bullet.indent")
-                    .font(.caption.weight(.medium))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(SwissButtonStyle(.outline, compact: true))
             .accessibilityIdentifier("epub.tocToggle")
 
-            Text(book.author)
-                .font(.caption)
+            Text(book.author.uppercased())
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 .lineLimit(1)
 
             Spacer()
 
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 Button("A-") {
                     model.epubFontSize = max(13, model.epubFontSize - 1.5)
                 }
-                .font(.caption.weight(.semibold))
-                .frame(width: 28, height: 26)
-                .background(YuewenTheme.Colors.elevatedCard, in: Capsule())
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .frame(width: 30, height: 26)
+                .background(YuewenTheme.Colors.paperSurface)
+
+                Rectangle().fill(YuewenTheme.Colors.primaryText).frame(width: 1, height: 26)
 
                 Button("A+") {
                     model.epubFontSize = min(26, model.epubFontSize + 1.5)
                 }
-                .font(.caption.weight(.semibold))
-                .frame(width: 28, height: 26)
-                .background(YuewenTheme.Colors.elevatedCard, in: Capsule())
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .frame(width: 30, height: 26)
+                .background(YuewenTheme.Colors.paperSurface)
+
+                Rectangle().fill(YuewenTheme.Colors.primaryText).frame(width: 1, height: 26)
 
                 Button(model.epubUseSerifFont ? "宋体" : "无衬线") {
                     model.epubUseSerifFont.toggle()
                 }
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 8)
+                .font(.system(size: 11, weight: .bold))
+                .padding(.horizontal, 10)
                 .frame(height: 26)
-                .background(YuewenTheme.Colors.elevatedCard, in: Capsule())
+                .background(YuewenTheme.Colors.deskBackground)
             }
             .buttonStyle(.plain)
             .foregroundStyle(YuewenTheme.Colors.primaryText)
+            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
 
-            YuewenBadge("\(currentIndex + 1)/\(max(1, chapterCount)) 章", tint: YuewenTheme.Colors.inkJade)
+            YuewenBadge("\(currentIndex + 1)/\(max(1, chapterCount)) 章", tint: YuewenTheme.Colors.swissRed, filled: true)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -323,8 +310,8 @@ public struct EPUBReaderView: View {
 
     private func chapterDirectoryList(chapters: [EPUBChapter], currentIndex: Int, dismissOnPick: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("书目章回")
-                .font(.system(size: 12, weight: .bold, design: .serif))
+            Text("CONTENTS · 书目章回")
+                .font(.system(size: 10.5, weight: .black, design: .monospaced))
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
@@ -337,15 +324,15 @@ public struct EPUBReaderView: View {
                     if dismissOnPick { showTOCFloatingWindow = false }
                 } label: {
                     HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(selected ? YuewenTheme.Colors.inkJade : Color.clear)
+                        Rectangle()
+                            .fill(selected ? YuewenTheme.Colors.swissRed : Color.clear)
                             .frame(width: 3, height: 18)
                         Text(ch.title)
-                            .font(.caption.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.primaryText)
+                            .font(.caption.weight(selected ? .bold : .regular))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
                     }
                 }
-                .listRowBackground(selected ? YuewenTheme.Colors.inkJade.opacity(0.08) : Color.clear)
+                .listRowBackground(selected ? YuewenTheme.Colors.deskBackground : Color.clear)
             }
             .listStyle(.plain)
         }

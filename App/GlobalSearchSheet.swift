@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 全文极速检索浮窗（搭载于统一 `FloatingResizableWindow`，支持域筛选、文本选中与来源直达）。
+/// 全文极速检索浮窗（0pt 瑞士国际风格浮窗容器，支持域标签筛选、文本选中与来源直达）。
 struct GlobalSearchSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     var onClose: () -> Void = {}
@@ -18,7 +18,8 @@ struct GlobalSearchSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
                 TextField("搜索 PDF/EPUB、词典、知识节点、记忆卡与批注...", text: $query)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
@@ -38,20 +39,21 @@ struct GlobalSearchSheet: View {
                         query = ""
                         model.searchResults = []
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(11)
-            .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75))
+            .background(YuewenTheme.Colors.deskBackground)
+            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
             .padding(.horizontal, 14)
             .padding(.top, 12)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     domainChip(title: "全部 (\(model.searchResults.count))", domain: nil)
                     ForEach(GlobalSearchDomain.allCases) { domain in
                         let count = model.searchResults.filter { $0.domain == domain }.count
@@ -62,7 +64,7 @@ struct GlobalSearchSheet: View {
                 .padding(.vertical, 10)
             }
 
-            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+            SwissRule(weight: 1.0, color: YuewenTheme.Colors.primaryText)
 
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 YuewenEmptyState(
@@ -86,18 +88,18 @@ struct GlobalSearchSheet: View {
                         model.openSearchHit(hit)
                         onClose()
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 5) {
                             HStack {
-                                YuewenBadge(hit.domain.title, tint: domainColor(hit.domain))
+                                YuewenBadge(hit.domain.title, tint: domainColor(hit.domain), filled: true)
                                 Text(hit.title)
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(.system(size: 14, weight: .black))
                                     .foregroundStyle(YuewenTheme.Colors.primaryText)
                                     .lineLimit(1)
                                 Spacer()
                                 if let p = hit.pageIndex {
-                                    Text("第 \(p + 1) 页")
-                                        .font(.caption2)
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    Text(String(format: "P%02d", p + 1))
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(YuewenTheme.Colors.swissRed)
                                 }
                             }
                             Text(hit.snippet)
@@ -105,7 +107,7 @@ struct GlobalSearchSheet: View {
                                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 .lineLimit(2)
                         }
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 4)
                     }
                 }
                 .listStyle(.plain)
@@ -123,23 +125,23 @@ struct GlobalSearchSheet: View {
             selectedDomainFilter = domain
         } label: {
             Text(title)
-                .font(.caption.weight(active ? .semibold : .regular))
+                .font(.system(size: 11, weight: .bold))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(active ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.paperSurface, in: Capsule())
-                .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
-                .foregroundStyle(active ? Color.white : YuewenTheme.Colors.primaryText)
+                .background(active ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.paperSurface)
+                .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
+                .foregroundStyle(active ? YuewenTheme.Colors.paperSurface : YuewenTheme.Colors.primaryText)
         }
         .buttonStyle(.plain)
     }
 
     private func domainColor(_ domain: GlobalSearchDomain) -> Color {
         switch domain {
-        case .library: return YuewenTheme.Colors.sumiInk
-        case .dictionary: return YuewenTheme.Colors.scholarAmber
-        case .knowledge: return YuewenTheme.Colors.inkJade
-        case .memory: return YuewenTheme.Colors.vermilionSeal
-        case .ocrAnnotation: return YuewenTheme.Colors.sageVerified
+        case .library: return YuewenTheme.Colors.primaryText
+        case .dictionary: return YuewenTheme.Colors.swissCobalt
+        case .knowledge: return YuewenTheme.Colors.primaryText
+        case .memory: return YuewenTheme.Colors.swissRed
+        case .ocrAnnotation: return YuewenTheme.Colors.swissCobalt
         }
     }
 }

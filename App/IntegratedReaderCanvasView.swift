@@ -108,10 +108,10 @@ final class TextHighlightLayerView: UIView {
             ctx.fillPath()
         }
 
-        let selectionColor = UIColor(red: 0.114, green: 0.306, blue: 0.243, alpha: 1.0)
-        ctx.setFillColor(selectionColor.withAlphaComponent(0.20).cgColor)
-        ctx.setStrokeColor(selectionColor.withAlphaComponent(0.75).cgColor)
-        ctx.setLineWidth(1.0)
+        let selectionColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 1.0)
+        ctx.setFillColor(selectionColor.withAlphaComponent(0.15).cgColor)
+        ctx.setStrokeColor(selectionColor.withAlphaComponent(0.90).cgColor)
+        ctx.setLineWidth(1.5)
         var viewRects: [CGRect] = []
         for box in activeSelectionBounds {
             let viewRect = transform.toOverlayRect(box)
@@ -182,9 +182,9 @@ final class OcclusionOverlayLayerView: UIView {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
-        draftLayer.fillColor = UIColor(red: 0.122, green: 0.318, blue: 0.247, alpha: 0.18).cgColor
-        draftLayer.strokeColor = UIColor(red: 0.122, green: 0.318, blue: 0.247, alpha: 0.92).cgColor
-        draftLayer.lineWidth = 1.6
+        draftLayer.fillColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 0.12).cgColor
+        draftLayer.strokeColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 0.95).cgColor
+        draftLayer.lineWidth = 1.5
         draftLayer.lineDashPattern = [5, 4]
         draftLayer.isHidden = true
         layer.addSublayer(draftLayer)
@@ -259,7 +259,7 @@ final class OcclusionOverlayLayerView: UIView {
             width: abs(b.x - a.x),
             height: abs(b.y - a.y)
         )
-        draftLayer.path = UIBezierPath(roundedRect: rect, cornerRadius: 6).cgPath
+        draftLayer.path = UIBezierPath(rect: rect).cgPath
     }
 
     private func rebuildButtons() {
@@ -267,25 +267,26 @@ final class OcclusionOverlayLayerView: UIView {
         maskViews.removeAll()
         isUserInteractionEnabled = isAddingOcclusionMask || !masks.isEmpty
 
-        let jade = UIColor(red: 0.122, green: 0.318, blue: 0.247, alpha: 1.0)
+        let pitchInk = UIColor(red: 0.055, green: 0.055, blue: 0.063, alpha: 1.0)
+        let swissRed = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 1.0)
         for mask in masks {
             let revealed = revealedMaskIDs.contains(mask.id)
             let isSelected = selectedMaskID == mask.id
 
             let card = UIView()
-            card.layer.cornerRadius = 6
-            card.layer.borderWidth = isSelected ? 1.8 : 1.0
-            card.layer.borderColor = jade.withAlphaComponent(revealed ? 0.55 : 0.92).cgColor
+            card.layer.cornerRadius = 0
+            card.layer.borderWidth = isSelected ? 2.0 : 1.25
+            card.layer.borderColor = (isSelected ? swissRed : pitchInk.withAlphaComponent(revealed ? 0.45 : 0.92)).cgColor
             card.backgroundColor = revealed
-                ? jade.withAlphaComponent(0.08)
-                : UIColor(red: 0.945, green: 0.933, blue: 0.906, alpha: 0.96)
+                ? pitchInk.withAlphaComponent(0.05)
+                : UIColor(red: 0.957, green: 0.957, blue: 0.949, alpha: 0.96)
             card.clipsToBounds = false
             card.tag = mask.id.hashValue
 
             let label = UILabel()
-            label.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
-            label.textColor = revealed ? jade.withAlphaComponent(0.75) : jade
-            label.text = revealed ? "已揭晓 · \(mask.label)" : mask.label
+            label.font = UIFont.systemFont(ofSize: 11, weight: .bold)
+            label.textColor = revealed ? pitchInk.withAlphaComponent(0.65) : pitchInk
+            label.text = revealed ? "REVEALED · \(mask.label)" : mask.label
             label.textAlignment = .center
             label.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(label)
@@ -309,16 +310,17 @@ final class OcclusionOverlayLayerView: UIView {
                 let makeCardBtn = UIButton(type: .system)
                 var cardConfig = UIButton.Configuration.filled()
                 cardConfig.title = "制卡"
-                cardConfig.baseBackgroundColor = jade
+                cardConfig.baseBackgroundColor = pitchInk
                 cardConfig.baseForegroundColor = .white
+                cardConfig.background.cornerRadius = 0
                 cardConfig.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8)
                 cardConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
                     var out = attr
-                    out.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+                    out.font = UIFont.systemFont(ofSize: 10, weight: .bold)
                     return out
                 }
                 makeCardBtn.configuration = cardConfig
-                makeCardBtn.layer.cornerRadius = 6
+                makeCardBtn.layer.cornerRadius = 0
                 makeCardBtn.addAction(UIAction { [weak self] _ in
                     self?.onCreateCardFromMask?(mask)
                 }, for: .touchUpInside)
@@ -326,16 +328,17 @@ final class OcclusionOverlayLayerView: UIView {
                 let delBtn = UIButton(type: .system)
                 var delConfig = UIButton.Configuration.filled()
                 delConfig.title = "移除"
-                delConfig.baseBackgroundColor = UIColor(red: 0.722, green: 0.235, blue: 0.184, alpha: 1.0)
+                delConfig.baseBackgroundColor = swissRed
                 delConfig.baseForegroundColor = .white
+                delConfig.background.cornerRadius = 0
                 delConfig.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8)
                 delConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
                     var out = attr
-                    out.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+                    out.font = UIFont.systemFont(ofSize: 10, weight: .bold)
                     return out
                 }
                 delBtn.configuration = delConfig
-                delBtn.layer.cornerRadius = 6
+                delBtn.layer.cornerRadius = 0
                 delBtn.addAction(UIAction { [weak self] _ in
                     self?.onDeleteMask?(mask.id)
                 }, for: .touchUpInside)
@@ -764,8 +767,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             pdfView.pageBreakMargins = UIEdgeInsets(top: 18, left: 22, bottom: 26, right: 22)
             pdfView.backgroundColor = UIColor { traits in
                 traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.067, green: 0.075, blue: 0.082, alpha: 1.0)
-                    : UIColor(red: 0.925, green: 0.910, blue: 0.878, alpha: 1.0)
+                    ? UIColor(red: 0.039, green: 0.039, blue: 0.043, alpha: 1.0)
+                    : UIColor(red: 0.957, green: 0.957, blue: 0.949, alpha: 1.0)
             }
             // 恒定开启 isInMarkupMode + pageOverlayViewProvider，选词由 B1 自定义点按/长按手势驱动；
             // 避免运行时来回翻转 isInMarkupMode 触发整页视图重构。

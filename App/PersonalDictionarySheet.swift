@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+/// 个人词典浮窗（0pt 瑞士国际排版列表 + 可自由划选例句再查）。
 struct PersonalDictionarySheet: View {
     @Bindable var model: PrototypeWorkspaceModel
 
@@ -24,32 +25,32 @@ struct PersonalDictionarySheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
                 TextField("搜索生词、译文或语境例句...", text: $searchText)
                     .font(.callout)
                     .textFieldStyle(.plain)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(10)
-            .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+            .background(YuewenTheme.Colors.deskBackground)
+            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
             .padding(12)
 
-            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+            SwissRule(weight: 1.0, color: YuewenTheme.Colors.primaryText)
 
             if let entry = editingEntry {
                 Form {
                     Section("词汇") {
                         Text(entry.wordOrPhrase)
-                            .font(.headline)
+                            .font(.headline.weight(.black))
                             .textSelection(.enabled)
                     }
                     Section("译文与注记") {
@@ -59,7 +60,7 @@ struct PersonalDictionarySheet: View {
                     Section {
                         HStack {
                             Button("取消") { editingEntry = nil }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(SwissButtonStyle(.outline, compact: true))
                             Spacer()
                             Button("保存修改") {
                                 var updated = entry
@@ -68,8 +69,7 @@ struct PersonalDictionarySheet: View {
                                 model.translationEngine.upsertEntry(updated)
                                 editingEntry = nil
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(YuewenTheme.Colors.inkJade)
+                            .buttonStyle(SwissButtonStyle(.primary, compact: true))
                         }
                     }
                 }
@@ -83,23 +83,26 @@ struct PersonalDictionarySheet: View {
             } else {
                 List {
                     ForEach(filteredEntries) { entry in
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(entry.wordOrPhrase)
-                                    .font(.system(size: 16, weight: .bold, design: .serif))
+                                    .font(.system(size: 16, weight: .black))
                                     .foregroundStyle(YuewenTheme.Colors.primaryText)
                                     .textSelection(.enabled)
                                 Text(entry.translation)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(YuewenTheme.Colors.swissRed)
                                     .textSelection(.enabled)
                                 Spacer()
                                 Button {
                                     model.speakSelectionText(entry.wordOrPhrase, languageCode: entry.sourceLanguage)
                                 } label: {
                                     Image(systemName: "speaker.wave.2")
-                                        .font(.caption)
-                                        .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                        .frame(width: 24, height: 24)
+                                        .background(YuewenTheme.Colors.deskBackground)
+                                        .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 0.9))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -120,11 +123,11 @@ struct PersonalDictionarySheet: View {
                             if let note = entry.note, !note.isEmpty {
                                 Text(note)
                                     .font(.caption2)
-                                    .foregroundStyle(YuewenTheme.Colors.scholarAmber)
+                                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
                                     .textSelection(.enabled)
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 model.translationEngine.deleteEntry(id: entry.id)
@@ -136,7 +139,7 @@ struct PersonalDictionarySheet: View {
                                 editedTranslation = entry.translation
                                 editedNote = entry.note ?? ""
                             }
-                            .tint(YuewenTheme.Colors.inkJade)
+                            .tint(YuewenTheme.Colors.primaryText)
                         }
                     }
                 }

@@ -428,31 +428,29 @@ public struct PrototypeRootView: View {
                     )
                 }
 
-                // 框选自由遮挡提示胶囊
+                // 框选自由遮挡提示条
                 if model.isAddingOcclusionMask {
                     VStack {
                         HStack(spacing: 10) {
-                            Image(systemName: "rectangle.dashed")
-                                .foregroundStyle(YuewenTheme.Colors.inkJade)
+                            Rectangle()
+                                .fill(YuewenTheme.Colors.swissRed)
+                                .frame(width: 6, height: 6)
                             Text("在正文页面拖拽框选，即可生成真实遮挡蒙版")
-                                .font(.caption.weight(.medium))
+                                .font(.caption.weight(.bold))
                             Button("完成") {
                                 model.isAddingOcclusionMask = false
                             }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.borderedProminent)
-                            .tint(YuewenTheme.Colors.inkJade)
-                            .controlSize(.mini)
+                            .buttonStyle(SwissButtonStyle(.signal, compact: true))
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(YuewenTheme.frostedBarBackground(cornerRadius: 20))
+                        .background(YuewenTheme.frostedBarBackground())
                         .padding(.top, 12)
                         Spacer()
                     }
                 }
 
-                // 底部「砚台」浮岛书写工具条
+                // 底部瑞士工具条
                 if !model.isZenImmersionMode && model.workspaceTool != .readSelect && model.currentMediaFormat == .pdf {
                     BottomInkDock(model: model)
                         .padding(.bottom, 14)
@@ -464,27 +462,26 @@ public struct PrototypeRootView: View {
                     VStack {
                         HStack {
                             Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
+                                withAnimation(.easeInOut(duration: 0.16)) {
                                     model.isZenImmersionMode = false
                                 }
                             } label: {
                                 Label("退出专注", systemImage: "arrow.down.right.and.arrow.up.left")
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(YuewenTheme.Colors.paperSurface.opacity(0.95), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
+
                             Spacer()
+
                             Button {
                                 let b = model.arcController.containerBounds
                                 model.arcController.toggle(at: CGPoint(x: max(180, b.width * 0.68), y: max(220, b.height - 175)), within: b)
                             } label: {
                                 Image(systemName: "circle.dashed")
-                                    .padding(8)
-                                    .background(YuewenTheme.Colors.paperSurface.opacity(0.95), in: Circle())
-                                    .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                    .frame(width: 30, height: 30)
+                                    .background(YuewenTheme.Colors.paperSurface)
+                                    .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                         }
@@ -496,7 +493,7 @@ public struct PrototypeRootView: View {
 
             // 右侧多功能抽屉
             if model.showingInspectorDrawer && !model.isZenImmersionMode {
-                Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                SwissRule(axis: .vertical, weight: 1.25, color: YuewenTheme.Colors.primaryText)
                 ReaderInspectorDrawerView(
                     model: model,
                     selectedTab: $inspectorTab,
