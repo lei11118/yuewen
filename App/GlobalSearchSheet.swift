@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// 全文极速检索面板（§16 搜索系统：直达资料、个人词典、智库节点、记忆卡与 OCR/批注）。
+/// 全文极速检索面板（§16 搜索系统：搜索框固定顶置，支持域筛选与来源直达）。
 struct GlobalSearchSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var query: String = ""
     @State private var selectedDomainFilter: GlobalSearchDomain?
+    @State private var searchTask: Task<Void, Never>?
 
     private var filteredHits: [GlobalSearchHit] {
         guard let filter = selectedDomainFilter else { return model.searchResults }
@@ -21,12 +22,20 @@ struct GlobalSearchSheet: View {
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                     TextField("搜索 PDF/EPUB、词典、知识节点、记忆卡与批注...", text: $query)
                         .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
                         .accessibilityIdentifier("search.inputField")
                         .onChange(of: query) { _, newValue in
-                            Task { await model.performGlobalSearch(newValue) }
+                            searchTask?.cancel()
+                            searchTask = Task {
+                                try? await Task.sleep(nanoseconds: 120_000_000)
+                                guard !Task.isCancelled else { return }
+                                await model.performGlobalSearch(newValue)
+                            }
                         }
                     if !query.isEmpty {
                         Button {
+                            searchTask?.cancel()
                             query = ""
                             model.searchResults = []
                         } label: {
@@ -62,12 +71,16 @@ struct GlobalSearchSheet: View {
                         title: "输入关键词全域定位",
                         subtitle: "点选结果可直接跳回资料对应页码、知识节点或复习卡片。"
                     )
+                    .padding(.top, 24)
+                    Spacer(minLength: 0)
                 } else if filteredHits.isEmpty {
                     YuewenEmptyState(
                         icon: "magnifyingglass",
                         title: "暂无匹配结果",
                         subtitle: "尝试换用英文词干、中文笔记或页内 OCR 关键词。"
                     )
+                    .padding(.top, 24)
+                    Spacer(minLength: 0)
                 } else {
                     List(filteredHits) { hit in
                         Button {
@@ -99,6 +112,7 @@ struct GlobalSearchSheet: View {
                     .listStyle(.plain)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(YuewenTheme.Colors.deskBackground)
             .navigationTitle("全局检索")
             .navigationBarTitleDisplayMode(.inline)

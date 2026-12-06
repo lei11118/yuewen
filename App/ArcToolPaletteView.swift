@@ -50,13 +50,8 @@ public final class ArcPaletteController {
             retractTask?.cancel()
             machine.retractTemporaryWings()
         } else {
-            let rad = (ArcPaletteStateMachine.initialEndDegrees + 2.0) * .pi / 180.0
-            let edgePt = CGPoint(
-                x: machine.anchorCenter.x + cos(rad) * ArcPaletteStateMachine.midRadius,
-                y: machine.anchorCenter.y + sin(rad) * ArcPaletteStateMachine.midRadius
-            )
             // 触发从边沿滑过整圈，顺滑延展出全部 8 槽
-            for step in stride(from: ArcPaletteStateMachine.initialEndDegrees + 2.0, through: 130.0, by: 42.0) {
+            for step in stride(from: ArcPaletteStateMachine.initialEndDegrees + 5.0, through: 155.0, by: 25.0) {
                 let r = step * .pi / 180.0
                 let pt = CGPoint(
                     x: machine.anchorCenter.x + cos(r) * ArcPaletteStateMachine.midRadius,
@@ -64,7 +59,6 @@ public final class ArcPaletteController {
                 )
                 _ = machine.updatePencilHover(at: pt, isPencilHover: true)
             }
-            _ = edgePt
             impactHaptic.impactOccurred(intensity: 0.7)
         }
     }
@@ -176,8 +170,8 @@ public struct ArcToolPaletteOverlayView: View {
     let onSelectSlot: @MainActor (ArcPaletteSlotKind) -> Void
     let onDismiss: @MainActor () -> Void
 
-    private static let visualArcRadius: CGFloat = 82.0
-    private static let visualDiscSize: CGFloat = 38.0
+    private static let visualArcRadius: CGFloat = 74.0
+    private static let visualDiscSize: CGFloat = 37.0
 
     public init(
         controller: ArcPaletteController,
@@ -198,16 +192,14 @@ public struct ArcToolPaletteOverlayView: View {
             let isFull = controller.machine.isFullCircleCompleted
 
             ZStack {
-                Color.black.opacity(0.001)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        onDismiss()
-                    }
-                    .accessibilityElement()
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("收起弧盘")
-                    .accessibilityIdentifier("arc.backdropDismiss")
+                Button(action: onDismiss) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起弧盘")
+                .accessibilityIdentifier("arc.backdropDismiss")
+                .zIndex(0)
 
                 ZStack {
                     if let hoverAngle = controller.machine.pencilHoverVectorDegrees {
@@ -249,9 +241,9 @@ public struct ArcToolPaletteOverlayView: View {
                     .frame(width: sideSize, height: sideSize)
                     .clipShape(ArcWedgeClipShape(startDegrees: startDeg, endDegrees: endDeg))
 
-                    // 非悬浮场景的边缘轻延展小花瓣（仅在未满圈时提供无障碍/触控伸展入口，外观极度克制）
+                    // 非悬浮场景的边缘轻延展小花瓣（独立位于 35° 外侧避免与第 4 枚工具重叠）
                     if !isFull {
-                        edgeExpandPetal(atDegrees: endDeg + 6)
+                        edgeExpandPetal(atDegrees: endDeg + 16)
                     }
 
                     if let hoveredIdx = controller.machine.hoveredSlotIndex,
@@ -271,6 +263,7 @@ public struct ArcToolPaletteOverlayView: View {
                 }
                 .frame(width: sideSize, height: sideSize)
                 .position(center)
+                .zIndex(1)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("arc.overlay")
                 .animation(.spring(response: 0.22, dampingFraction: 0.78), value: startDeg)
@@ -360,10 +353,12 @@ public struct ArcToolPaletteOverlayView: View {
                         ? YuewenTheme.Colors.inkJade
                         : YuewenTheme.Colors.secondaryText
                 )
-                .frame(width: 24, height: 24)
-                .background(YuewenTheme.Colors.paperSurface.opacity(0.92), in: Circle())
+                .frame(width: 28, height: 28)
+                .background(YuewenTheme.Colors.paperSurface.opacity(0.94), in: Circle())
                 .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
                 .shadow(color: Color.black.opacity(0.06), radius: 4, y: 1)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("展开更多工具")

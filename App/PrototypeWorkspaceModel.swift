@@ -766,9 +766,62 @@ public final class PrototypeWorkspaceModel {
         } catch is CancellationError {
             // 被更新选区取消，静默丢弃
         } catch {
+            #if targetEnvironment(simulator)
+            if engineKind == .systemAppleTranslation,
+               let simFallback = Self.simulatorSampleTranslationFallback(for: selection, targetLanguage: targetLanguage) {
+                translationResult = simFallback
+                translationErrorMessage = nil
+                return
+            }
+            #endif
             translationErrorMessage = error.localizedDescription
         }
     }
+
+    #if targetEnvironment(simulator)
+    private static func simulatorSampleTranslationFallback(
+        for selection: PrototypeTextSelection,
+        targetLanguage: String
+    ) -> ContextTranslationResult? {
+        let key = selection.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isBankRiver = selection.contextSentence.lowercased().contains("river")
+        let glossary: [String: (zh: String, pos: String, ipa: String, note: String)] = [
+            "engineer": ("工程师；工程设计师", "n.", "/ˌendʒɪˈnɪr/", "真机将由系统本地翻译或自定义 API 提供完整释义"),
+            "river": ("河流，江河", "n.", "/ˈrɪvər/", "内置学术样本词条"),
+            "bank": isBankRiver
+                ? ("河岸，堤岸", "n.", "/bæŋk/", "语境线索：river bank 指河堤而非金融机构")
+                : ("银行；金融机构", "n.", "/bæŋk/", "语境线索：monetary reserves / central bank"),
+            "monetary": ("货币的，金融的", "adj.", "/ˈmʌnɪteri/", "搭配：monetary policy 货币政策"),
+            "reserves": ("储备金，储量", "n.", "/rɪˈzɜːrvz/", "金融语境常用复数"),
+            "credit": ("信贷，信用", "n.", "/ˈkredɪt/", "金融/学术常见多义词"),
+            "distributed": ("分布式的", "adj.", "/dɪˈstrɪbjuːtɪd/", "计算机系统术语：distributed systems"),
+            "cognitive": ("认知的", "adj.", "/ˈkɒɡnətɪv/", "搭配：cognitive load 认知负荷"),
+            "spring": ("弹簧；春季", "n.", "/sprɪŋ/", "依上下文区分机械“弹簧”与季节"),
+            "electrical": ("电的，电气的", "adj.", "/ɪˈlektrɪkl/", "物理学常见定语"),
+            "charge": ("电荷；充电；费用", "n.", "/tʃɑːrdʒ/", "物理语境 electrical charge 指电荷"),
+            "calibration": ("校准，标定", "n.", "/ˌkælɪˈbreɪʃn/", "测量与工程实验常用词"),
+            "retrieval": ("提取，检索", "n.", "/rɪˈtriːvl/", "学习科学：active retrieval 主动提取")
+        ]
+        guard let hit = glossary[key] else { return nil }
+        return ContextTranslationResult(
+            selectionRevision: selection.selectionRevision,
+            targetText: selection.selectedNormalizedText,
+            contextText: selection.contextSentence,
+            sourceLanguage: "en",
+            targetLanguage: targetLanguage,
+            primaryTranslation: hit.zh,
+            partOfSpeech: hit.pos,
+            phonetic: hit.ipa,
+            senseNote: hit.note,
+            otherMeanings: [],
+            relatedPhrases: [],
+            mode: .basicDirect,
+            engineName: "内置离线示例词典（模拟器演示）",
+            fromCache: false,
+            elapsedMs: 0.4
+        )
+    }
+    #endif
 
     public func speakSelectionText(_ text: String, languageCode: String? = nil) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -1089,7 +1142,68 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func performGlobalSearch(_ query: String) async {
-        searchResults = await databaseStore.searchGlobal(query: query)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResults = []
+            return
+        }
+        var merged = await databaseStore.searchGlobal(query: trimmed)
+        var seenIDs = Set(merged.map(\.id))
+
+        for entry in translationEngine.savedEntries where entry.wordOrPhrase.localizedCaseInsensitiveContains(trimmed)
+            || entry.translation.localizedCaseInsensitiveContains(trimmed)
+            || entry.contextSentence.localizedCaseInsensitiveContains(trimmed) {
+            let hitID = "dict_\(entry.id.uuidString)"
+            if !seenIDs.contains(hitID) {
+                seenIDs.insert(hitID)
+                merged.append(GlobalSearchHit(
+                    id: hitID,
+                    domain: .dictionary,
+                    title: "\(entry.wordOrPhrase) → \(entry.translation)",
+                    snippet: entry.contextSentence,
+                    documentFingerprint: entry.documentFingerprint,
+                    pageIndex: entry.pageIndex
+                ))
+            }
+        }
+
+        for node in knowledgeManager.nodes where node.title.localizedCaseInsensitiveContains(trimmed)
+            || node.plainTextSummary.localizedCaseInsensitiveContains(trimmed) {
+            let hitID = "kn_\(node.id.uuidString)"
+            if !seenIDs.contains(hitID) {
+                seenIDs.insert(hitID)
+                let snap = node.linkedSnapshots.first
+                merged.append(GlobalSearchHit(
+                    id: hitID,
+                    domain: .knowledge,
+                    title: node.title,
+                    snippet: node.plainTextSummary,
+                    documentFingerprint: snap?.documentFingerprint,
+                    pageIndex: snap?.pageIndex,
+                    knowledgeNodeID: node.id
+                ))
+            }
+        }
+
+        for card in memoryManager.cards where card.title.localizedCaseInsensitiveContains(trimmed)
+            || card.promptText.localizedCaseInsensitiveContains(trimmed)
+            || card.answerText.localizedCaseInsensitiveContains(trimmed) {
+            let hitID = "mem_\(card.id.uuidString)"
+            if !seenIDs.contains(hitID) {
+                seenIDs.insert(hitID)
+                merged.append(GlobalSearchHit(
+                    id: hitID,
+                    domain: .memory,
+                    title: card.title,
+                    snippet: card.promptText,
+                    documentFingerprint: card.sourceSnapshot?.documentFingerprint,
+                    pageIndex: card.sourceSnapshot?.pageIndex,
+                    memoryCardID: card.id
+                ))
+            }
+        }
+
+        searchResults = merged
     }
 
     public func navigateToSourceCitation(documentFingerprint: String?, pageIndex: Int?) {

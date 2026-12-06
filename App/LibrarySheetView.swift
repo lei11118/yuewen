@@ -80,29 +80,27 @@ public struct LibraryStudioView: View {
                         }
                     }
 
-                    // 轻量内嵌快速示例栏
+                    // 轻量内嵌快速示例书籍架
                     VStack(alignment: .leading, spacing: 10) {
                         Text("内置示例读物")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                samplePill("单栏英文论文", tag: "PDF") {
-                                    model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
-                                    model.activeSpace = .reader
-                                }
-                                samplePill("双栏学术论文", tag: "PDF") {
-                                    model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏论文")
-                                    model.activeSpace = .reader
-                                }
-                                samplePill("扫描版 OCR", tag: "OCR") {
-                                    model.loadFixturePDF(named: "scanned_image_only", title: "内置样本：扫描 OCR")
-                                    model.activeSpace = .reader
-                                }
-                                samplePill("跨语 EPUB 示范", tag: "EPUB") {
-                                    model.loadBuiltInDemoEPUB()
-                                }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 260), spacing: 12)], spacing: 12) {
+                            sampleCard("单栏英文论文", subtitle: "语境查词与批注", tag: "PDF", id: "library.sample.pdf.single") {
+                                model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
+                                model.activeSpace = .reader
+                            }
+                            sampleCard("双栏学术论文", subtitle: "自动分栏阅读顺序", tag: "PDF", id: "library.sample.pdf.twoCol") {
+                                model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏论文")
+                                model.activeSpace = .reader
+                            }
+                            sampleCard("扫描版 OCR", subtitle: "原生图像文字识别", tag: "OCR", id: "library.sample.ocr") {
+                                model.loadFixturePDF(named: "scanned_image_only", title: "内置样本：扫描 OCR")
+                                model.activeSpace = .reader
+                            }
+                            sampleCard("跨语 EPUB 示范", subtitle: "纯净排版流与点按查词", tag: "EPUB", id: "library.sample.epub") {
+                                model.loadBuiltInDemoEPUB()
                             }
                         }
                     }
@@ -285,20 +283,29 @@ public struct LibraryStudioView: View {
         )
     }
 
-    private func samplePill(_ title: String, tag: String, action: @escaping () -> Void) -> some View {
+    private func sampleCard(_ title: String, subtitle: String, tag: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                YuewenBadge(tag, tint: tag == "EPUB" ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.sumiInk)
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+            YuewenPaperCard(cornerRadius: 13, padding: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        YuewenBadge(tag, tint: tag == "EPUB" ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.sumiInk)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(YuewenTheme.Colors.elevatedCard, in: Capsule())
-            .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {

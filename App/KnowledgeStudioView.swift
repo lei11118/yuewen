@@ -58,7 +58,8 @@ public struct KnowledgeStudioView: View {
 
     public var body: some View {
         GeometryReader { geo in
-            let isWide = geo.size.width >= 980
+            let isWide = geo.size.width >= 820
+            let canShowThreePanes = geo.size.width >= 1060
             VStack(spacing: 0) {
                 headerBar(isWide: isWide)
                 Divider().overlay(YuewenTheme.Colors.hairlineBorder)
@@ -67,7 +68,7 @@ public struct KnowledgeStudioView: View {
                     HStack(spacing: 0) {
                         if showDirectoryPane {
                             leftSidebar
-                                .frame(width: 242)
+                                .frame(width: 224)
                                 .background(YuewenTheme.Colors.paperSurface)
                             Divider().overlay(YuewenTheme.Colors.hairlineBorder)
                         }
@@ -76,10 +77,10 @@ public struct KnowledgeStudioView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(YuewenTheme.Colors.deskBackground)
 
-                        if showGraphPane {
+                        if showGraphPane && (canShowThreePanes || !showDirectoryPane) {
                             Divider().overlay(YuewenTheme.Colors.hairlineBorder)
                             rightGraphAndRelations
-                                .frame(width: 316)
+                                .frame(width: 300)
                                 .background(YuewenTheme.Colors.paperSurface)
                         }
                     }
@@ -401,13 +402,24 @@ public struct KnowledgeStudioView: View {
                     scheduleDebouncedDraftCommit(for: node.id)
                 }
             )
-            TextEditor(text: binding)
-                .font(.body)
-                .lineSpacing(5)
-                .frame(minHeight: 74)
-                .padding(8)
-                .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.6))
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: binding)
+                    .font(.body)
+                    .lineSpacing(5)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 82)
+                if binding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("在此记录你的理解、笔记或推导过程...")
+                        .font(.body)
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.6))
+                        .padding(.top, 8)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(10)
+            .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.6))
 
         case .sourceQuote(let snapshot):
             VStack(alignment: .leading, spacing: 6) {

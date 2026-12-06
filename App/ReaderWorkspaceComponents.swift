@@ -631,7 +631,7 @@ struct BottomInkDock: View {
                 // 弧形工具盘快捷唤起
                 Button {
                     let b = model.arcController.containerBounds
-                    let anchor = CGPoint(x: max(180, b.width * 0.68), y: max(220, b.height - 175))
+                    let anchor = CGPoint(x: max(180, b.width * 0.68), y: max(250, b.height - 215))
                     model.arcController.toggle(at: anchor, within: b)
                 } label: {
                     Image(systemName: "circle.dashed")
@@ -1104,6 +1104,7 @@ struct FloatingTranslationCardView: View {
                 .tint(YuewenTheme.Colors.inkJade)
                 .controlSize(.small)
                 .disabled(model.translationResult == nil)
+                .accessibilityIdentifier("translation.saveDict")
 
                 Button {
                     if model.captureSelectionAsKnowledgeNode() != nil {
