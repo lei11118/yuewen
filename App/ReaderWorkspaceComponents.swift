@@ -798,7 +798,7 @@ struct BottomInkDock: View {
                         .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.plain)
-                .disabled(!model.strokeEditor.canUndo)
+                .disabled(!model.arcController.canUndo)
                 .accessibilityLabel("撤销笔迹")
                 .accessibilityIdentifier("reader.undoBtn")
 
@@ -808,7 +808,7 @@ struct BottomInkDock: View {
                         .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.plain)
-                .disabled(!model.strokeEditor.canRedo)
+                .disabled(!model.arcController.canRedo)
                 .accessibilityLabel("重做笔迹")
                 .accessibilityIdentifier("reader.redoBtn")
             }

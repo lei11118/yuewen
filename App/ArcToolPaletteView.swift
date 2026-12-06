@@ -232,8 +232,8 @@ public struct ArcToolPaletteOverlayView: View {
                         Button {
                             controller.toggleEdgeExpansion()
                         } label: {
-                            Color.clear
-                                .frame(width: 34, height: 34)
+                            Color.black.opacity(0.001)
+                                .frame(width: 36, height: 36)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -251,8 +251,8 @@ public struct ArcToolPaletteOverlayView: View {
                         Button {
                             controller.expandCounterClockwiseWing()
                         } label: {
-                            Color.clear
-                                .frame(width: 34, height: 34)
+                            Color.black.opacity(0.001)
+                                .frame(width: 36, height: 36)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)

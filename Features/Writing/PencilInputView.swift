@@ -79,6 +79,29 @@ private final class StrokeCaptureGestureRecognizer: UIGestureRecognizer {
         trackedTouch = nil
         super.reset()
     }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let tap = preventedGestureRecognizer as? UITapGestureRecognizer,
+           tap.numberOfTouchesRequired >= 2 {
+            return false
+        }
+        if let pan = preventedGestureRecognizer as? UIPanGestureRecognizer,
+           pan.minimumNumberOfTouches >= 2 {
+            return false
+        }
+        return !(preventedGestureRecognizer is UIPinchGestureRecognizer)
+    }
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = preventingGestureRecognizer as? UIPanGestureRecognizer,
+           pan.minimumNumberOfTouches >= 2 {
+            return true
+        }
+        if preventingGestureRecognizer is UIPinchGestureRecognizer {
+            return true
+        }
+        return false
+    }
 }
 
 /// 非 Metal 环境下的轻量级保底绘制层（仅在设备不支持 Metal 时激活）。

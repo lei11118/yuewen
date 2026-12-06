@@ -20,13 +20,13 @@ final class YuewenUITests: XCTestCase {
         let pencilOnlyBtn = app.buttons["reader.pencilOnlyToggle"]
         if pencilOnlyBtn.waitForExistence(timeout: 2.0), pencilOnlyBtn.label == "仅 Pencil 书写" {
             pencilOnlyBtn.tap()
-            Thread.sleep(forTimeInterval: 0.2)
+            Thread.sleep(forTimeInterval: 0.35)
         }
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.56))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.55)))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.54))
+            .press(forDuration: 0.12, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.53)))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.62))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.60)))
-        Thread.sleep(forTimeInterval: 0.3)
+            .press(forDuration: 0.12, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.59)))
+        Thread.sleep(forTimeInterval: 0.4)
 
         let undoBtn = app.buttons["reader.undoBtn"]
         XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0) && undoBtn.isEnabled, "Undo button should enable after Metal stroke")

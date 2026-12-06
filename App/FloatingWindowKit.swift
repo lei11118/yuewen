@@ -155,6 +155,7 @@ public struct FloatingResizableWindow<Content: View>: View {
                     ResizeCornerGrip()
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel("调整\(title)大小")
                         .accessibilityIdentifier("window.\(windowID).resizeHandle")
                         .gesture(

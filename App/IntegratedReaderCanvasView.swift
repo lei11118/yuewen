@@ -1010,6 +1010,13 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             if scrollView.panGestureRecognizer.allowedTouchTypes != desiredAllowed {
                 scrollView.panGestureRecognizer.allowedTouchTypes = desiredAllowed
             }
+            let allowScrollContentDelay = (policy == .passThroughToReader)
+            if scrollView.delaysContentTouches != allowScrollContentDelay {
+                scrollView.delaysContentTouches = allowScrollContentDelay
+            }
+            if scrollView.canCancelContentTouches != allowScrollContentDelay {
+                scrollView.canCancelContentTouches = allowScrollContentDelay
+            }
         }
 
         public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
