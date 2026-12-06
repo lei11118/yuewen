@@ -172,12 +172,13 @@ public enum EPUBDocumentService {
             let fname = "\(id).xhtml"
             manifestLines.append("    <item id=\"\(id)\" href=\"\(fname)\" media-type=\"application/xhtml+xml\"/>")
             spineLines.append("    <itemref idref=\"\(id)\"/>")
+            let escapedChapterTitle = escapeXMLText(ch.title)
             let xhtml = """
             <?xml version="1.0" encoding="utf-8"?>
             <html xmlns="http://www.w3.org/1999/xhtml">
-              <head><title>\(ch.title)</title></head>
+              <head><title>\(escapedChapterTitle)</title></head>
               <body>
-                <h1>\(ch.title)</h1>
+                <h1>\(escapedChapterTitle)</h1>
                 \(ch.bodyHTML)
               </body>
             </html>
@@ -189,8 +190,8 @@ public enum EPUBDocumentService {
         <?xml version="1.0" encoding="utf-8"?>
         <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-            <dc:title>\(title)</dc:title>
-            <dc:creator>\(author)</dc:creator>
+            <dc:title>\(escapeXMLText(title))</dc:title>
+            <dc:creator>\(escapeXMLText(author))</dc:creator>
           </metadata>
           <manifest>
         \(manifestLines.joined(separator: "\n"))
@@ -255,6 +256,15 @@ public enum EPUBDocumentService {
         stripHTMLTagsPreservingNewlines(raw)
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func escapeXMLText(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&apos;")
     }
 
     private static func stripHTMLTagsPreservingNewlines(_ raw: String) -> String {

@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import XCTest
 @testable import YuewenPrototype
@@ -174,7 +175,7 @@ final class CommercialPlatformTests: XCTestCase {
             now: t1
         )
         XCTAssertGreaterThan(manager.cards[0].fsrsState.stability, prevS)
-        XCTAssertEqual(log2?.hintLevelUsed, .none)
+        XCTAssertEqual(log2?.hintLevelUsed, HintDisclosureLevel.none)
 
         // 失败重练 (.again)：recalledSuccessfully 必须为 false，且立即进入重学队列（scheduledNextDays == 0）
         let t2 = t1.addingTimeInterval(10 * 86400.0)
@@ -304,5 +305,122 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertEqual(reloadedNodes.first?.title, "Testing Effect")
         let reloadedOcclusions = await restoredDB.loadOcclusions()
         XCTAssertEqual(reloadedOcclusions.first?.label, "Desirable Difficulty")
+    }
+
+    func testZIPDeflateMethod8AndWorkspaceModelEndToEndWorkflow() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. 验证 Method 8 (DEFLATE) 标准商业 EPUB/ZIP 压缩包解压完整性
+        let rawPayload = Data(repeating: 0x41, count: 2048) + Data("Commercial EPUB Deflate Content".utf8)
+        let deflatedZIP = encodeDeflateSingleEntryZIP(name: "chapter.txt", payload: rawPayload)
+        let decodedEntries = try PureZIPArchive.decode(deflatedZIP)
+        XCTAssertEqual(decodedEntries["chapter.txt"], rawPayload)
+
+        // 2. 端到端 PrototypeWorkspaceModel 完整商业工作流：多文档标签切换 -> EPUB 点词 -> 摘录智库 -> FSRS 记忆 -> 检索 -> 重载持久恢复
+        let dbURL = dir.appendingPathComponent("e2e_workspace.sqlite")
+        let assetsDir = dir.appendingPathComponent("Assets", isDirectory: true)
+        let model = PrototypeWorkspaceModel(
+            databaseStore: UserDatabaseStore(databaseURL: dbURL),
+            assetsDirectory: assetsDir,
+            shouldLoadDefaults: false
+        )
+        XCTAssertEqual(model.openTabs.count, 1)
+
+        // 切换到第 2 篇 PDF 标签并验证切换与关闭
+        model.loadFixturePDF(named: "two_column_academic", title: "双栏论文测试")
+        XCTAssertEqual(model.openTabs.count, 2)
+        if let firstTabID = model.openTabs.first?.id {
+            model.switchTab(to: firstTabID)
+            XCTAssertEqual(model.activeTabID, firstTabID)
+        }
+
+        // 加载内置 EPUB、选词并闭环创建知识节点与 FSRS 记忆卡
+        let epubData = EPUBDocumentService.buildSampleEPUBData(
+            title: "Commercial E2E & Notes",
+            author: "Yuewen",
+            chapters: [
+                (title: "Ch1", bodyHTML: "<p>Synergistic retrieval cements durable abstractions.</p>")
+            ]
+        )
+        let epubURL = dir.appendingPathComponent("e2e.epub")
+        try epubData.write(to: epubURL)
+        model.importExternalDocument(from: epubURL, folderName: "商业闭环")
+        XCTAssertEqual(model.currentMediaFormat, .epub)
+
+        model.selectWordInEPUB(
+            word: "Synergistic",
+            contextSentence: "Synergistic retrieval cements durable abstractions.",
+            chapterIndex: 0
+        )
+        let node = model.captureSelectionAsKnowledgeNode(title: "Synergistic Retrieval", commentary: "协同提取笔记")
+        XCTAssertNotNil(node)
+        let card = model.createMemoryCardFromSelection(materialKind: .vocabulary, dimension: .activeRecall)
+        XCTAssertNotNil(card)
+        if let card {
+            let log = model.submitMemoryReview(
+                cardID: card.id,
+                rating: .good,
+                hintLevelUsed: .none,
+                hadHandwrittenAttempt: true
+            )
+            XCTAssertEqual(log?.recalledSuccessfully, true)
+        }
+
+        // 等待异步持久化落库后，使用全新 PrototypeWorkspaceModel 实例冷启动恢复并搜索
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        let reloadedModel = PrototypeWorkspaceModel(
+            databaseStore: UserDatabaseStore(databaseURL: dbURL),
+            assetsDirectory: assetsDir,
+            shouldLoadDefaults: false
+        )
+        await reloadedModel.bootstrapPersistentState()
+        XCTAssertEqual(reloadedModel.knowledgeManager.nodes.first?.title, "Synergistic Retrieval")
+        XCTAssertEqual(reloadedModel.memoryManager.cards.count, 1)
+        XCTAssertEqual(reloadedModel.memoryManager.reviewLogs.count, 1)
+
+        await reloadedModel.performGlobalSearch("Synergistic")
+        XCTAssertTrue(reloadedModel.searchResults.contains { $0.domain == .knowledge })
+        XCTAssertTrue(reloadedModel.searchResults.contains { $0.domain == .memory })
+    }
+
+    private func encodeDeflateSingleEntryZIP(name: String, payload: Data) -> Data {
+        var compressed = Data(count: payload.count + 256)
+        let compSize: Int = compressed.withUnsafeMutableBytes { outPtr in
+            guard let dst = outPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return payload.withUnsafeBytes { inPtr in
+                guard let src = inPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_encode_buffer(dst, payload.count + 256, src, payload.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        compressed.count = compSize
+
+        let nameData = Data(name.utf8)
+        let crc = PureZIPArchive.crc32(payload)
+        var archive = Data()
+        func append16(_ v: UInt16) { var le = v.littleEndian; withUnsafeBytes(of: &le) { archive.append(contentsOf: $0) } }
+        func append32(_ v: UInt32) { var le = v.littleEndian; withUnsafeBytes(of: &le) { archive.append(contentsOf: $0) } }
+
+        let localOffset = UInt32(archive.count)
+        append32(0x04034B50)
+        append16(20); append16(0x0800); append16(8); append16(0); append16(0)
+        append32(crc); append32(UInt32(compressed.count)); append32(UInt32(payload.count))
+        append16(UInt16(nameData.count)); append16(0)
+        archive.append(nameData)
+        archive.append(compressed)
+
+        let cdOffset = UInt32(archive.count)
+        append32(0x02014B50)
+        append16(20); append16(20); append16(0x0800); append16(8); append16(0); append16(0)
+        append32(crc); append32(UInt32(compressed.count)); append32(UInt32(payload.count))
+        append16(UInt16(nameData.count)); append16(0); append16(0); append16(0); append16(0)
+        append32(0); append32(localOffset)
+        archive.append(nameData)
+
+        let cdSize = UInt32(archive.count) - cdOffset
+        append32(0x06054B50)
+        append16(0); append16(0); append16(1); append16(1)
+        append32(cdSize); append32(cdOffset); append16(0)
+        return archive
     }
 }
