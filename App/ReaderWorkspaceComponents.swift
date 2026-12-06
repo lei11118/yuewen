@@ -17,9 +17,12 @@ private enum TranslationGranularityOption: String, CaseIterable, Identifiable {
 
     init(_ g: SelectionGranularity) {
         switch g {
-        case .word: self = .word
-        case .phrase: self = .phrase
-        case .sentence: self = .sentence
+        case .character, .word:
+            self = .word
+        case .phrase:
+            self = .phrase
+        case .sentence, .paragraph, .customRange:
+            self = .sentence
         }
     }
 
