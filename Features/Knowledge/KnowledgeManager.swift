@@ -99,12 +99,14 @@ public final class KnowledgeManager {
         )
     }
 
-    public func updateNode(_ updated: KnowledgeNodeRecord) {
+    public func updateNode(_ updated: KnowledgeNodeRecord, recordSnapshot: Bool = true) {
         guard let idx = nodes.firstIndex(where: { $0.id == updated.id }) else { return }
         let previous = nodes[idx]
-        nodeRevisionSnapshots[previous.id, default: []].append(previous)
+        if recordSnapshot {
+            nodeRevisionSnapshots[previous.id, default: []].append(previous)
+        }
         var stamped = updated
-        stamped.revision = previous.revision + 1
+        stamped.revision = recordSnapshot ? (previous.revision + 1) : previous.revision
         stamped.updatedAt = Date()
         nodes[idx] = stamped
     }

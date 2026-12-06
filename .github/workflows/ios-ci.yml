@@ -87,9 +87,26 @@ jobs:
       - name: Extract UI Screenshots from xcresult
         if: always()
         run: |
-          mkdir -p build/screenshots
+          mkdir -p build/screenshots/named
           xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/screenshots || true
-          ls -la build/screenshots
+          python3 - << 'PY'
+          import json, os, shutil, re
+          manifest = "build/screenshots/manifest.json"
+          if os.path.exists(manifest):
+              with open(manifest, "r", encoding="utf-8") as f:
+                  groups = json.load(f)
+              for g in groups:
+                  for a in g.get("attachments", []):
+                      src = os.path.join("build/screenshots", a.get("exportedFileName", ""))
+                      raw_name = a.get("suggestedHumanReadableName", "")
+                      if src.endswith(".png") and os.path.exists(src):
+                          clean = re.sub(r'_[0-9A-Fa-f-]+(\.png)$', r'\1', raw_name)
+                          clean = re.sub(r'_0(\.png)$', r'\1', clean)
+                          if not clean.endswith(".png"):
+                              clean += ".png"
+                          shutil.copy2(src, os.path.join("build/screenshots/named", clean))
+          PY
+          ls -la build/screenshots/named
 
       - name: Archive iPadOS App (Unsigned)
         run: |

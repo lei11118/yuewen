@@ -99,13 +99,18 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertTrue(n1.authoredByUser)
         XCTAssertEqual(n1.linkedSnapshots.first?.pageIndex, 41)
 
-        // 版本编辑与历史快照回滚（第 12.8 节）
-        var editedN2 = n2
+        // 版本编辑与历史快照回滚（第 12.8 节）：防抖无快照更新不污染历史栈
+        var draftN2 = n2
+        draftN2.title = "Heine-Borel (Draft)"
+        manager.updateNode(draftN2, recordSnapshot: false)
+        XCTAssertTrue((manager.nodeRevisionSnapshots[n2.id] ?? []).isEmpty)
+
+        var editedN2 = draftN2
         editedN2.title = "Heine-Borel (Edited)"
-        manager.updateNode(editedN2)
+        manager.updateNode(editedN2, recordSnapshot: true)
         XCTAssertEqual(manager.nodes.first(where: { $0.id == n2.id })?.title, "Heine-Borel (Edited)")
         XCTAssertTrue(manager.restorePreviousRevision(for: n2.id))
-        XCTAssertEqual(manager.nodes.first(where: { $0.id == n2.id })?.title, "Heine-Borel Theorem")
+        XCTAssertEqual(manager.nodes.first(where: { $0.id == n2.id })?.title, "Heine-Borel (Draft)")
 
         // 人工关系：防自环、支持有向与图谱布局
         XCTAssertNil(manager.createManualRelation(from: n1.id, to: n1.id, label: "自环"))

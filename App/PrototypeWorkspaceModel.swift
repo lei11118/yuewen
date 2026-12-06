@@ -127,13 +127,15 @@ public final class PrototypeWorkspaceModel {
     public var previousNonEraserOrOtherTool: WorkspaceTool = .neutralPen
     public var allowFingerWriting: Bool = false
     public var geometryAssistEnabled: Bool = false
-    public var brushHexColor: String = "#1D3557" {
+    public var brushHexColor: String = "#1B232E" {
         didSet { arcController.currentInkHex = brushHexColor }
     }
     public var baseStrokeWidth: CGFloat = 2.4
     public var gesturePreferences: PencilGesturePreferences = PencilGesturePreferences()
     public var canvasRevisionToken: Int = 0
     public var isAddingOcclusionMask: Bool = false
+    public var epubFontSize: CGFloat = 17.5
+    public var epubUseSerifFont: Bool = true
 
     // 导出与备份反馈状态
     public var defaultExportFolderName: String?
@@ -173,10 +175,11 @@ public final class PrototypeWorkspaceModel {
     private var shouldPersistDefaults: Bool
 
     public static let availableInkColors: [(name: String, hex: String)] = [
-        ("松烟靛", "#1D3557"),
-        ("墨玄黑", "#1E293B"),
-        ("朱砂红", "#B84A39"),
-        ("竹青绿", "#2A775B")
+        ("墨黑", "#1B232E"),
+        ("海蓝", "#1E5494"),
+        ("朱红", "#B83C2F"),
+        ("黛绿", "#1F513F"),
+        ("琥珀", "#D99B16")
     ]
 
     public static let availableStrokeWeights: [(name: String, width: CGFloat)] = [
@@ -246,6 +249,32 @@ public final class PrototypeWorkspaceModel {
             ?? Bundle.main.url(forResource: name, withExtension: "pdf")
         guard let url else { return }
         openLocalPDF(at: url, title: title)
+    }
+
+    public func loadBuiltInDemoEPUB() {
+        let epubData = EPUBDocumentService.buildSampleEPUBData(
+            title: "On Retrieval Practice & Spacing (Yuewen EPUB Sample)",
+            author: "Yuewen Editorial Press",
+            chapters: [
+                (
+                    title: "Chapter 1 · Why Active Retrieval Strengthens Memory",
+                    bodyHTML: """
+                    <p>When learners engage in active retrieval practice rather than passive re-reading, durable synaptic pathways consolidate more reliably across spaced intervals.</p>
+                    <p>In multilingual academic study, encountering polysemous words like bank or pitch demands immediate contextual inference rather than isolated dictionary glosses.</p>
+                    """
+                ),
+                (
+                    title: "Chapter 2 · Autonomous Knowledge Synthesis",
+                    bodyHTML: """
+                    <p>Human-authored knowledge nodes preserve nuanced causal assumptions and cross-disciplinary analogies alongside immutable source citations.</p>
+                    """
+                )
+            ]
+        )
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("YuewenSampleBook.epub")
+        try? epubData.write(to: url, options: .atomic)
+        openLocalEPUB(at: url, title: "On Retrieval Practice (EPUB 示例)")
+        activeSpace = .reader
     }
 
     public func importExternalPDF(from externalURL: URL, folderName: String = "默认资料夹") {
@@ -869,8 +898,15 @@ public final class PrototypeWorkspaceModel {
         return node
     }
 
-    public func persistKnowledgeNode(_ node: KnowledgeNodeRecord) {
-        knowledgeManager.updateNode(node)
+    public func dismissActiveTranslation() {
+        translationResult = nil
+        translationErrorMessage = nil
+        activeSelection = nil
+        isTranslating = false
+    }
+
+    public func persistKnowledgeNode(_ node: KnowledgeNodeRecord, createSnapshot: Bool = true) {
+        knowledgeManager.updateNode(node, recordSnapshot: createSnapshot)
         if let updated = knowledgeManager.nodes.first(where: { $0.id == node.id }) {
             Task { await databaseStore.upsertKnowledgeNode(updated) }
         }
@@ -994,15 +1030,17 @@ public final class PrototypeWorkspaceModel {
     public func addOcclusionOnCurrentPage(
         normalizedRect: (x: Double, y: Double, width: Double, height: Double),
         label: String,
-        answerNote: String
+        answerNote: String,
+        pageIndex explicitPageIndex: Int? = nil,
+        alsoCreateReviewCard: Bool = true
     ) -> FreeOcclusionMask {
         let mask = memoryManager.createOcclusionMask(
             documentFingerprint: currentDocumentFingerprint,
-            pageIndex: activePageIndex,
+            pageIndex: explicitPageIndex ?? activePageIndex,
             normalizedRect: normalizedRect,
             label: label,
             answerNote: answerNote,
-            alsoCreateReviewCard: true
+            alsoCreateReviewCard: alsoCreateReviewCard
         )
         let createdCard = mask.linkedCardID.flatMap { cid in memoryManager.cards.first { $0.id == cid } }
         Task { @MainActor [weak self] in
@@ -1013,6 +1051,34 @@ public final class PrototypeWorkspaceModel {
             }
         }
         return mask
+    }
+
+    public func openOrCreateMemoryCardForOcclusion(_ mask: FreeOcclusionMask) {
+        if let existingID = mask.linkedCardID,
+           memoryManager.cards.contains(where: { $0.id == existingID }) {
+            activeSpace = .memory
+            return
+        }
+        let card = memoryManager.createCard(
+            title: mask.label,
+            promptText: "第 \(mask.pageIndex + 1) 页自由遮挡区域（\(mask.label)）",
+            hints: ["回想该遮挡框下方对应的关键定义或结论。"],
+            answerText: mask.answerNote.isEmpty ? mask.label : mask.answerNote,
+            materialKind: .visualOcclusion,
+            dimension: .activeRecall,
+            sourceSnapshot: KnowledgeSourceSnapshot(
+                documentFingerprint: mask.documentFingerprint,
+                documentTitle: currentDocumentTitle,
+                pageIndex: mask.pageIndex,
+                quotedText: mask.label,
+                contextSentence: mask.answerNote
+            ),
+            linkedNodeID: selectedKnowledgeNodeID
+        )
+        Task { @MainActor [weak self] in
+            await self?.databaseStore.upsertMemoryCard(card)
+        }
+        activeSpace = .memory
     }
 
     public func removeOcclusionMask(id: UUID) {

@@ -61,10 +61,246 @@ final class TextHighlightLayerView: UIView {
     }
 }
 
-/// 每页协同容器：底部绘制文本锚点高亮，上方挂载 Metal PencilCanvasView。
+/// 真实页面自由遮挡渲染与所见即所得框选图层（§13.11 自由遮挡闭环）
+@MainActor
+final class OcclusionOverlayLayerView: UIView {
+    var pageIndex: Int = 0
+    var masks: [FreeOcclusionMask] = [] {
+        didSet {
+            if oldValue != masks { rebuildButtons() }
+        }
+    }
+    var isAddingOcclusionMask: Bool = false {
+        didSet {
+            panRecognizer.isEnabled = isAddingOcclusionMask
+            isUserInteractionEnabled = isAddingOcclusionMask || !masks.isEmpty
+        }
+    }
+
+    var onCreateMask: ((Int, CGRect) -> Void)?
+    var onDeleteMask: ((UUID) -> Void)?
+    var onCreateCardFromMask: ((FreeOcclusionMask) -> Void)?
+
+    private var revealedMaskIDs: Set<UUID> = []
+    private var selectedMaskID: UUID?
+    private var maskViews: [UUID: UIView] = [:]
+
+    private let draftLayer = CAShapeLayer()
+    private var dragOrigin: CGPoint?
+    private lazy var panRecognizer: UIPanGestureRecognizer = {
+        let p = UIPanGestureRecognizer(target: self, action: #selector(handleDrawPan(_:)))
+        p.isEnabled = false
+        return p
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        draftLayer.fillColor = UIColor(red: 0.122, green: 0.318, blue: 0.247, alpha: 0.18).cgColor
+        draftLayer.strokeColor = UIColor(red: 0.122, green: 0.318, blue: 0.247, alpha: 0.92).cgColor
+        draftLayer.lineWidth = 1.6
+        draftLayer.lineDashPattern = [5, 4]
+        draftLayer.isHidden = true
+        layer.addSublayer(draftLayer)
+        addGestureRecognizer(panRecognizer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutMaskFrames()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard self.point(inside: point, with: event) else { return nil }
+        if isAddingOcclusionMask {
+            return self
+        }
+        for subview in subviews.reversed() {
+            let local = convert(point, to: subview)
+            if subview.bounds.contains(local) {
+                return subview.hitTest(local, with: event) ?? subview
+            }
+        }
+        return nil
+    }
+
+    @objc private func handleDrawPan(_ recognizer: UIPanGestureRecognizer) {
+        guard isAddingOcclusionMask, bounds.width > 10, bounds.height > 10 else { return }
+        let pt = recognizer.location(in: self)
+        switch recognizer.state {
+        case .began:
+            dragOrigin = pt
+            draftLayer.isHidden = false
+            updateDraftRect(from: pt, to: pt)
+        case .changed:
+            guard let start = dragOrigin else { return }
+            updateDraftRect(from: start, to: pt)
+        case .ended:
+            draftLayer.isHidden = true
+            guard let start = dragOrigin else { return }
+            dragOrigin = nil
+            let rect = CGRect(
+                x: min(start.x, pt.x),
+                y: min(start.y, pt.y),
+                width: abs(pt.x - start.x),
+                height: abs(pt.y - start.y)
+            ).intersection(bounds)
+            guard rect.width >= 20, rect.height >= 14 else { return }
+            let normalized = CGRect(
+                x: rect.minX / bounds.width,
+                y: rect.minY / bounds.height,
+                width: rect.width / bounds.width,
+                height: rect.height / bounds.height
+            )
+            onCreateMask?(pageIndex, normalized)
+        case .cancelled, .failed:
+            draftLayer.isHidden = true
+            dragOrigin = nil
+        default:
+            break
+        }
+    }
+
+    private func updateDraftRect(from a: CGPoint, to b: CGPoint) {
+        let rect = CGRect(
+            x: min(a.x, b.x),
+            y: min(a.y, b.y),
+            width: abs(b.x - a.x),
+            height: abs(b.y - a.y)
+        )
+        draftLayer.path = UIBezierPath(roundedRect: rect, cornerRadius: 6).cgPath
+    }
+
+    private func rebuildButtons() {
+        maskViews.values.forEach { $0.removeFromSuperview() }
+        maskViews.removeAll()
+        isUserInteractionEnabled = isAddingOcclusionMask || !masks.isEmpty
+
+        let jade = UIColor(red: 0.122, green: 0.318, blue: 0.247, alpha: 1.0)
+        for mask in masks {
+            let revealed = revealedMaskIDs.contains(mask.id)
+            let isSelected = selectedMaskID == mask.id
+
+            let card = UIView()
+            card.layer.cornerRadius = 6
+            card.layer.borderWidth = isSelected ? 1.8 : 1.0
+            card.layer.borderColor = jade.withAlphaComponent(revealed ? 0.55 : 0.92).cgColor
+            card.backgroundColor = revealed
+                ? jade.withAlphaComponent(0.08)
+                : UIColor(red: 0.945, green: 0.933, blue: 0.906, alpha: 0.96)
+            card.clipsToBounds = false
+            card.tag = mask.id.hashValue
+
+            let label = UILabel()
+            label.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+            label.textColor = revealed ? jade.withAlphaComponent(0.75) : jade
+            label.text = revealed ? "已揭晓 · \(mask.label)" : mask.label
+            label.textAlignment = .center
+            label.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 6),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -6),
+                label.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: card.centerYAnchor)
+            ])
+
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleMaskTap(_:)))
+            card.accessibilityIdentifier = "pdf.occlusion.\(mask.id.uuidString)"
+            card.addGestureRecognizer(tap)
+
+            if isSelected {
+                let actionsStack = UIStackView()
+                actionsStack.axis = .horizontal
+                actionsStack.spacing = 6
+                actionsStack.translatesAutoresizingMaskIntoConstraints = false
+
+                let makeCardBtn = UIButton(type: .system)
+                var cardConfig = UIButton.Configuration.filled()
+                cardConfig.title = "制卡"
+                cardConfig.baseBackgroundColor = jade
+                cardConfig.baseForegroundColor = .white
+                cardConfig.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8)
+                cardConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+                    var out = attr
+                    out.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+                    return out
+                }
+                makeCardBtn.configuration = cardConfig
+                makeCardBtn.layer.cornerRadius = 6
+                makeCardBtn.addAction(UIAction { [weak self] _ in
+                    self?.onCreateCardFromMask?(mask)
+                }, for: .touchUpInside)
+
+                let delBtn = UIButton(type: .system)
+                var delConfig = UIButton.Configuration.filled()
+                delConfig.title = "移除"
+                delConfig.baseBackgroundColor = UIColor(red: 0.722, green: 0.235, blue: 0.184, alpha: 1.0)
+                delConfig.baseForegroundColor = .white
+                delConfig.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8)
+                delConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+                    var out = attr
+                    out.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+                    return out
+                }
+                delBtn.configuration = delConfig
+                delBtn.layer.cornerRadius = 6
+                delBtn.addAction(UIAction { [weak self] _ in
+                    self?.onDeleteMask?(mask.id)
+                }, for: .touchUpInside)
+
+                actionsStack.addArrangedSubview(makeCardBtn)
+                actionsStack.addArrangedSubview(delBtn)
+                card.addSubview(actionsStack)
+                NSLayoutConstraint.activate([
+                    actionsStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                    actionsStack.bottomAnchor.constraint(equalTo: card.topAnchor, constant: -4)
+                ])
+            }
+
+            addSubview(card)
+            maskViews[mask.id] = card
+        }
+        layoutMaskFrames()
+    }
+
+    @objc private func handleMaskTap(_ recognizer: UITapGestureRecognizer) {
+        guard let view = recognizer.view,
+              let mask = masks.first(where: { $0.id.hashValue == view.tag }) else { return }
+        if revealedMaskIDs.contains(mask.id) {
+            revealedMaskIDs.remove(mask.id)
+        } else {
+            revealedMaskIDs.insert(mask.id)
+        }
+        selectedMaskID = (selectedMaskID == mask.id && !revealedMaskIDs.contains(mask.id)) ? nil : mask.id
+        rebuildButtons()
+    }
+
+    private func layoutMaskFrames() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        for mask in masks {
+            guard let card = maskViews[mask.id] else { continue }
+            card.frame = CGRect(
+                x: CGFloat(mask.normalizedX) * bounds.width,
+                y: CGFloat(mask.normalizedY) * bounds.height,
+                width: max(32, CGFloat(mask.normalizedWidth) * bounds.width),
+                height: max(22, CGFloat(mask.normalizedHeight) * bounds.height)
+            )
+        }
+    }
+}
+
+/// 每页协同容器：底部绘制文本锚点高亮，中间挂载 Metal PencilCanvasView，顶层承载所见即所得遮挡蒙版。
 final class PageCompositeOverlayView: UIView {
     let highlightView: TextHighlightLayerView
     let pencilCanvasView: PencilCanvasView
+    let occlusionLayerView: OcclusionOverlayLayerView
 
     init(pageIndex: Int, pageMediaBounds: CGRect, editor: StrokeEditor, diagnostics: DiagnosticsTracker) {
         self.highlightView = TextHighlightLayerView(frame: .zero)
@@ -73,14 +309,19 @@ final class PageCompositeOverlayView: UIView {
         self.pencilCanvasView = PencilCanvasView(pageIndex: pageIndex, pageMediaBounds: pageMediaBounds, editor: editor)
         self.pencilCanvasView.diagnostics = diagnostics
 
+        self.occlusionLayerView = OcclusionOverlayLayerView(frame: .zero)
+        self.occlusionLayerView.pageIndex = pageIndex
+
         super.init(frame: .zero)
         isOpaque = false
         backgroundColor = .clear
 
         highlightView.translatesAutoresizingMaskIntoConstraints = false
         pencilCanvasView.translatesAutoresizingMaskIntoConstraints = false
+        occlusionLayerView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(highlightView)
         addSubview(pencilCanvasView)
+        addSubview(occlusionLayerView)
 
         NSLayoutConstraint.activate([
             highlightView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -91,7 +332,12 @@ final class PageCompositeOverlayView: UIView {
             pencilCanvasView.leadingAnchor.constraint(equalTo: leadingAnchor),
             pencilCanvasView.trailingAnchor.constraint(equalTo: trailingAnchor),
             pencilCanvasView.topAnchor.constraint(equalTo: topAnchor),
-            pencilCanvasView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            pencilCanvasView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            occlusionLayerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            occlusionLayerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            occlusionLayerView.topAnchor.constraint(equalTo: topAnchor),
+            occlusionLayerView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
     }
 
@@ -102,6 +348,9 @@ final class PageCompositeOverlayView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard self.point(inside: point, with: event) else { return nil }
+        if let occHit = occlusionLayerView.hitTest(convert(point, to: occlusionLayerView), with: event) {
+            return occHit
+        }
         return pencilCanvasView.hitTest(convert(point, to: pencilCanvasView), with: event)
     }
 }
@@ -122,7 +371,12 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
     var geometryAssistEnabled: Bool = false
     var activeSelection: PrototypeTextSelection?
     var savedHighlights: [TextHighlightAnnotation] = []
+    var occlusionMasks: [FreeOcclusionMask] = []
+    var isAddingOcclusionMask: Bool = false
     var onCanvasMutated: (() -> Void)?
+    var onCreateOcclusionMask: ((Int, CGRect) -> Void)?
+    var onDeleteOcclusionMask: ((UUID) -> Void)?
+    var onCreateCardFromMask: ((FreeOcclusionMask) -> Void)?
 
     init(editor: StrokeEditor, diagnostics: DiagnosticsTracker) {
         self.editor = editor
@@ -225,6 +479,24 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
         overlay.pencilCanvasView.baseStrokeWidth = baseWidth
         overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
         overlay.pencilCanvasView.onCanvasMutated = onCanvasMutated
+
+        overlay.occlusionLayerView.pageIndex = pageIndex
+        overlay.occlusionLayerView.isAddingOcclusionMask = isAddingOcclusionMask
+        overlay.occlusionLayerView.masks = occlusionMasks.filter { $0.pageIndex == pageIndex }
+        overlay.occlusionLayerView.onCreateMask = onCreateOcclusionMask
+        overlay.occlusionLayerView.onDeleteMask = onDeleteOcclusionMask
+        overlay.occlusionLayerView.onCreateCardFromMask = onCreateCardFromMask
+    }
+
+    func applyOcclusions() {
+        for (pageIndex, overlay) in pageViews {
+            overlay.occlusionLayerView.pageIndex = pageIndex
+            overlay.occlusionLayerView.isAddingOcclusionMask = isAddingOcclusionMask
+            overlay.occlusionLayerView.masks = occlusionMasks.filter { $0.pageIndex == pageIndex }
+            overlay.occlusionLayerView.onCreateMask = onCreateOcclusionMask
+            overlay.occlusionLayerView.onDeleteMask = onDeleteOcclusionMask
+            overlay.occlusionLayerView.onCreateCardFromMask = onCreateCardFromMask
+        }
     }
 
     private func configureHighlights(overlay: PageCompositeOverlayView, pageIndex: Int, pageBounds: CGRect) {
@@ -255,6 +527,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let granularity: SelectionGranularity
     public let activeSelection: PrototypeTextSelection?
     public let savedHighlights: [TextHighlightAnnotation]
+    public let occlusionMasks: [FreeOcclusionMask]
+    public let isAddingOcclusionMask: Bool
     public let revisionToken: Int
     public let restorePageIndex: Int?
     public let restoreZoomScale: Double?
@@ -264,6 +538,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let onSelectTextRange: @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void
     public let onCanvasMutated: @MainActor () -> Void
     public let onReadingStateChanged: @MainActor (Int, CGFloat) -> Void
+    public let onCreateOcclusionMask: @MainActor (Int, CGRect) -> Void
+    public let onDeleteOcclusionMask: @MainActor (UUID) -> Void
+    public let onCreateCardFromMask: @MainActor (FreeOcclusionMask) -> Void
 
     public init(
         documentURL: URL?,
@@ -278,6 +555,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         granularity: SelectionGranularity,
         activeSelection: PrototypeTextSelection?,
         savedHighlights: [TextHighlightAnnotation],
+        occlusionMasks: [FreeOcclusionMask] = [],
+        isAddingOcclusionMask: Bool = false,
         revisionToken: Int,
         restorePageIndex: Int? = nil,
         restoreZoomScale: Double? = nil,
@@ -286,7 +565,10 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         onSelectTextAtPoint: @escaping @MainActor (Int, PDFPagePoint) -> Void,
         onSelectTextRange: @escaping @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void,
         onCanvasMutated: @escaping @MainActor () -> Void,
-        onReadingStateChanged: @escaping @MainActor (Int, CGFloat) -> Void = { _, _ in }
+        onReadingStateChanged: @escaping @MainActor (Int, CGFloat) -> Void = { _, _ in },
+        onCreateOcclusionMask: @escaping @MainActor (Int, CGRect) -> Void = { _, _ in },
+        onDeleteOcclusionMask: @escaping @MainActor (UUID) -> Void = { _ in },
+        onCreateCardFromMask: @escaping @MainActor (FreeOcclusionMask) -> Void = { _ in }
     ) {
         self.documentURL = documentURL
         self.documentFingerprint = documentFingerprint
@@ -300,6 +582,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.granularity = granularity
         self.activeSelection = activeSelection
         self.savedHighlights = savedHighlights
+        self.occlusionMasks = occlusionMasks
+        self.isAddingOcclusionMask = isAddingOcclusionMask
         self.revisionToken = revisionToken
         self.restorePageIndex = restorePageIndex
         self.restoreZoomScale = restoreZoomScale
@@ -309,6 +593,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.onSelectTextRange = onSelectTextRange
         self.onCanvasMutated = onCanvasMutated
         self.onReadingStateChanged = onReadingStateChanged
+        self.onCreateOcclusionMask = onCreateOcclusionMask
+        self.onDeleteOcclusionMask = onDeleteOcclusionMask
+        self.onCreateCardFromMask = onCreateCardFromMask
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -343,6 +630,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private var lastGeometryAssist: Bool?
         private var lastActiveSelection: PrototypeTextSelection?
         private var lastSavedHighlights: [TextHighlightAnnotation] = []
+        private var lastOcclusionMasks: [FreeOcclusionMask] = []
+        private var lastIsAddingOcclusionMask: Bool = false
         private var lastRevisionToken: Int = -1
         private var lastJumpToken: Int = -1
         private var hasAppliedScrollRoutingOnce = false
@@ -361,10 +650,12 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             pdfView.displayMode = .singlePageContinuous
             pdfView.displayDirection = .vertical
             pdfView.displaysPageBreaks = true
+            pdfView.pageShadowsEnabled = true
+            pdfView.pageBreakMargins = UIEdgeInsets(top: 18, left: 22, bottom: 26, right: 22)
             pdfView.backgroundColor = UIColor { traits in
                 traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.06, green: 0.07, blue: 0.08, alpha: 1.0)
-                    : UIColor(red: 0.949, green: 0.937, blue: 0.914, alpha: 1.0)
+                    ? UIColor(red: 0.067, green: 0.075, blue: 0.082, alpha: 1.0)
+                    : UIColor(red: 0.925, green: 0.910, blue: 0.878, alpha: 1.0)
             }
             // 恒定开启 isInMarkupMode + pageOverlayViewProvider，选词由 B1 自定义点按/长按手势驱动；
             // 避免运行时来回翻转 isInMarkupMode 触发整页视图重构。
@@ -451,9 +742,10 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 || (lastBaseWidth != newParent.baseWidth)
                 || (lastGeometryAssist != newParent.geometryAssistEnabled)
             let highlightsChanged = isInitialSetup || (lastActiveSelection != newParent.activeSelection) || (lastSavedHighlights != newParent.savedHighlights)
+            let occlusionsChanged = isInitialSetup || (lastOcclusionMasks != newParent.occlusionMasks) || (lastIsAddingOcclusionMask != newParent.isAddingOcclusionMask)
             let revisionChanged = isInitialSetup || (lastRevisionToken != newParent.revisionToken)
 
-            guard urlChanged || jumpChanged || policyChanged || toolChanged || brushChanged || highlightsChanged || revisionChanged || !hasAppliedScrollRoutingOnce else {
+            guard urlChanged || jumpChanged || policyChanged || toolChanged || brushChanged || highlightsChanged || occlusionsChanged || revisionChanged || !hasAppliedScrollRoutingOnce else {
                 return
             }
 
@@ -466,7 +758,12 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             overlayProvider.geometryAssistEnabled = newParent.geometryAssistEnabled
             overlayProvider.activeSelection = newParent.activeSelection
             overlayProvider.savedHighlights = newParent.savedHighlights
+            overlayProvider.occlusionMasks = newParent.occlusionMasks
+            overlayProvider.isAddingOcclusionMask = newParent.isAddingOcclusionMask
             overlayProvider.onCanvasMutated = newParent.onCanvasMutated
+            overlayProvider.onCreateOcclusionMask = newParent.onCreateOcclusionMask
+            overlayProvider.onDeleteOcclusionMask = newParent.onDeleteOcclusionMask
+            overlayProvider.onCreateCardFromMask = newParent.onCreateCardFromMask
 
             if policyChanged || !hasAppliedScrollRoutingOnce {
                 configureScrollRouting(for: newParent.inputPolicy, in: pdfView)
@@ -485,6 +782,15 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 overlayProvider.applyHighlights()
                 lastActiveSelection = newParent.activeSelection
                 lastSavedHighlights = newParent.savedHighlights
+            }
+
+            if occlusionsChanged {
+                overlayProvider.applyOcclusions()
+                if let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first {
+                    scrollView.isScrollEnabled = !newParent.isAddingOcclusionMask
+                }
+                lastOcclusionMasks = newParent.occlusionMasks
+                lastIsAddingOcclusionMask = newParent.isAddingOcclusionMask
             }
 
             if revisionChanged {
@@ -571,7 +877,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
         public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === tapRecognizer || gestureRecognizer === longPressRecognizer {
-                return parent.inputPolicy != .pencilOrFinger
+                return !parent.isAddingOcclusionMask && parent.inputPolicy != .pencilOrFinger
             }
             return true
         }
@@ -584,7 +890,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
-            guard parent.inputPolicy != .pencilOrFinger,
+            guard !parent.isAddingOcclusionMask,
+                  parent.inputPolicy != .pencilOrFinger,
                   let pdfView,
                   let doc = pdfView.document else {
                 return
@@ -597,7 +904,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         @objc func handleLongPressDrag(_ recognizer: UILongPressGestureRecognizer) {
-            guard parent.inputPolicy != .pencilOrFinger,
+            guard !parent.isAddingOcclusionMask,
+                  parent.inputPolicy != .pencilOrFinger,
                   let pdfView,
                   let doc = pdfView.document else {
                 return

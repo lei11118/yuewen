@@ -6,7 +6,7 @@ import UIKit
 public final class ArcPaletteController {
     public var machine = ArcPaletteStateMachine()
     public var selectedSlot: ArcPaletteSlotKind = .neutralPen
-    public var currentInkHex: String = "#1D3557"
+    public var currentInkHex: String = "#1B232E"
     public var canUndo: Bool = false
     public var canRedo: Bool = false
     public var squeezeBeganTimestamp: TimeInterval?
@@ -44,6 +44,31 @@ public final class ArcPaletteController {
         squeezeBeganTimestamp = nil
     }
 
+    /// 非 Pencil 触控环境下，允许通过边缘轻触主动延展整圈（或回缩至初始 4 槽）。
+    public func toggleEdgeExpansion() {
+        if machine.isFullCircleCompleted {
+            retractTask?.cancel()
+            machine.retractTemporaryWings()
+        } else {
+            let rad = (ArcPaletteStateMachine.initialEndDegrees + 2.0) * .pi / 180.0
+            let edgePt = CGPoint(
+                x: machine.anchorCenter.x + cos(rad) * ArcPaletteStateMachine.midRadius,
+                y: machine.anchorCenter.y + sin(rad) * ArcPaletteStateMachine.midRadius
+            )
+            // 触发从边沿滑过整圈，顺滑延展出全部 8 槽
+            for step in stride(from: ArcPaletteStateMachine.initialEndDegrees + 2.0, through: 130.0, by: 42.0) {
+                let r = step * .pi / 180.0
+                let pt = CGPoint(
+                    x: machine.anchorCenter.x + cos(r) * ArcPaletteStateMachine.midRadius,
+                    y: machine.anchorCenter.y + sin(r) * ArcPaletteStateMachine.midRadius
+                )
+                _ = machine.updatePencilHover(at: pt, isPencilHover: true)
+            }
+            _ = edgePt
+            impactHaptic.impactOccurred(intensity: 0.7)
+        }
+    }
+
     public func handlePencilHover(at point: CGPoint, isPencilHover: Bool) {
         guard machine.isPresented else { return }
         let prevHovered = machine.hoveredSlotIndex
@@ -54,7 +79,6 @@ public final class ArcPaletteController {
             selectionHaptic.selectionChanged()
         }
 
-        // 当悬浮位于任何已显露工具或边缘激活区内时保持翼展；离开环带超过 0.55 秒像视频般柔和回缩至初始 4 工具弧
         if isPencilHover && (machine.hoveredSlotIndex != nil || machine.isHoveringEdgeZone) {
             retractTask?.cancel()
         } else if isPencilHover && (machine.trailingExtensionDegrees > 0 || machine.leadingExtensionDegrees > 0) {
@@ -81,49 +105,6 @@ public final class ArcPaletteController {
     }
 }
 
-/// 轻薄透气的柔光轨道弧（类似视频中按钮背后的柔和半透明丝带，避免沉重灰色色块遮挡文本）。
-private struct ExpandingArcTrackShape: Shape {
-    var startDegrees: CGFloat
-    var endDegrees: CGFloat
-    var midRadius: CGFloat
-    var trackWidth: CGFloat
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(startDegrees, endDegrees) }
-        set {
-            startDegrees = newValue.first
-            endDegrees = newValue.second
-        }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let span = min(360.0, abs(endDegrees - startDegrees))
-        var path = Path()
-        if span >= 358.5 {
-            path.addEllipse(
-                in: CGRect(
-                    x: center.x - midRadius,
-                    y: center.y - midRadius,
-                    width: midRadius * 2,
-                    height: midRadius * 2
-                )
-            )
-            return path.strokedPath(StrokeStyle(lineWidth: trackWidth, lineCap: .butt))
-        } else {
-            path.addArc(
-                center: center,
-                radius: midRadius,
-                startAngle: .degrees(Double(startDegrees)),
-                endAngle: .degrees(Double(endDegrees)),
-                clockwise: false
-            )
-            return path.strokedPath(StrokeStyle(lineWidth: trackWidth, lineCap: .round))
-        }
-    }
-}
-
-/// 扇形裁剪遮罩：确保隐藏工具紧随弧盘延展进度优雅浮现。
 private struct ArcWedgeClipShape: Shape {
     var startDegrees: CGFloat
     var endDegrees: CGFloat
@@ -138,19 +119,19 @@ private struct ArcWedgeClipShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         let center = CGPoint(x: rect.midX, y: rect.midY)
-        let span = min(360.0, abs(endDegrees - startDegrees))
-        if span >= 358.5 {
-            return Path(rect)
-        }
-        let maxR = max(rect.width, rect.height)
-        let padDeg: CGFloat = 15.0
+        let r = max(rect.width, rect.height)
         var path = Path()
+        let clampedSpan = endDegrees - startDegrees
+        if clampedSpan >= 358.0 {
+            path.addRect(rect.insetBy(dx: -80, dy: -80))
+            return path
+        }
         path.move(to: center)
         path.addArc(
             center: center,
-            radius: maxR,
-            startAngle: .degrees(Double(startDegrees - padDeg)),
-            endAngle: .degrees(Double(endDegrees + padDeg)),
+            radius: r,
+            startAngle: .degrees(Double(startDegrees)),
+            endAngle: .degrees(Double(endDegrees)),
             clockwise: false
         )
         path.closeSubpath()
@@ -158,15 +139,45 @@ private struct ArcWedgeClipShape: Shape {
     }
 }
 
-/// 跃文视频级悬浮圆盘：
-/// - 初始 180°（面向右下持笔区开口）仅显示 4 个核心独立浮起圆钮；
-/// - Apple Pencil 悬浮触及弧盘边缘并扫掠延展时，丝带轨道与隐藏圆钮渐进滑出直至合成 360° 完整圆盘；
-/// - 悬浮指停自动弹出 2.0pt 深靛墨描边环与放大反馈，当前选中工具呈现实心深靛墨底白标；
-/// - 中心留空，仅在悬浮或边缘触发时轻柔浮出简短标签提示。
+private struct AmbientArcMistShape: Shape {
+    var startDegrees: CGFloat
+    var endDegrees: CGFloat
+    var radius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(startDegrees, endDegrees) }
+        set {
+            startDegrees = newValue.first
+            endDegrees = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        var path = Path()
+        if endDegrees - startDegrees >= 358.0 {
+            path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        } else {
+            path.addArc(
+                center: center,
+                radius: radius,
+                startAngle: .degrees(Double(startDegrees)),
+                endAngle: .degrees(Double(endDegrees)),
+                clockwise: false
+            )
+        }
+        return path
+    }
+}
+
+/// 轻盈悬浮弧形工具盘（无厚重胶囊外框，独立象牙白微圆片 + 黛绿激活环 + 边缘动态伸展）。
 public struct ArcToolPaletteOverlayView: View {
     @Bindable var controller: ArcPaletteController
     let onSelectSlot: @MainActor (ArcPaletteSlotKind) -> Void
     let onDismiss: @MainActor () -> Void
+
+    private static let visualArcRadius: CGFloat = 82.0
+    private static let visualDiscSize: CGFloat = 38.0
 
     public init(
         controller: ArcPaletteController,
@@ -180,7 +191,7 @@ public struct ArcToolPaletteOverlayView: View {
 
     public var body: some View {
         if controller.machine.isPresented {
-            let sideSize = (ArcPaletteStateMachine.outerRadius + 46) * 2
+            let sideSize = (ArcPaletteStateMachine.outerRadius + 44) * 2
             let center = controller.machine.anchorCenter
             let startDeg = controller.machine.currentStartDegrees
             let endDeg = controller.machine.currentEndDegrees
@@ -193,43 +204,38 @@ public struct ArcToolPaletteOverlayView: View {
                     .onTapGesture {
                         onDismiss()
                     }
+                    .accessibilityElement()
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("收起弧盘")
+                    .accessibilityIdentifier("arc.backdropDismiss")
 
                 ZStack {
-                    // 1. 柔和笔影投射（匹配视频中 Pencil 靠近弧盘边缘时的空间笔影质感）
                     if let hoverAngle = controller.machine.pencilHoverVectorDegrees {
                         pencilShadowRay(angleDegrees: hoverAngle)
                     }
 
-                    // 2. 轻量丝带托轨（半透明素纸玻璃晕圈）
-                    let trackShape = ExpandingArcTrackShape(
-                        startDegrees: startDeg,
-                        endDegrees: endDeg,
-                        midRadius: ArcPaletteStateMachine.midRadius,
-                        trackWidth: ArcPaletteStateMachine.discDiameter + 12
+                    // 极淡暖光晕衬底，勾勒月牙弧势却无任何笨重管道边框
+                    AmbientArcMistShape(
+                        startDegrees: startDeg + 8,
+                        endDegrees: endDeg - 8,
+                        radius: Self.visualArcRadius
                     )
-                    trackShape
-                        .fill(YuewenTheme.Colors.paperSurface.opacity(0.55))
-                        .background(trackShape.fill(.ultraThinMaterial))
-                        .overlay {
-                            trackShape.stroke(YuewenTheme.Colors.hairlineBorder.opacity(0.75), lineWidth: 0.7)
-                        }
-                        .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 5)
+                    .stroke(
+                        YuewenTheme.Colors.paperSurface.opacity(0.52),
+                        style: StrokeStyle(lineWidth: Self.visualDiscSize + 10, lineCap: .round)
+                    )
+                    .blur(radius: 10)
+                    .allowsHitTesting(false)
 
-                    // 3. 未满圆时的两端渐进提示微珠
-                    if !isFull {
-                        edgeHandleCue(atDegrees: endDeg)
-                        edgeHandleCue(atDegrees: startDeg)
-                    }
-
-                    // 4. 8 个独立悬浮圆形按钮围绕完整 360° 圆心排布，未展开槽位严格裁切隐藏
+                    // 独立悬浮工具微圆片（初始仅前 4 个显现，悬停沿弧尾滑行时按序渐次伸出第 5~8 个）
                     ZStack {
                         ForEach(ArcPaletteStateMachine.allSlots) { slot in
                             let revealed = controller.machine.isSlotRevealed(slot.index)
                             let isHovered = controller.machine.hoveredSlotIndex == slot.index
                             let isSelected = controller.selectedSlot == slot.kind
                             let rad = slot.baseAngleDegrees * .pi / 180.0
-                            let xOffset = cos(rad) * ArcPaletteStateMachine.midRadius
-                            let yOffset = sin(rad) * ArcPaletteStateMachine.midRadius
+                            let xOffset = cos(rad) * Self.visualArcRadius
+                            let yOffset = sin(rad) * Self.visualArcRadius
 
                             slotDiscButton(
                                 slot: slot,
@@ -243,27 +249,33 @@ public struct ArcToolPaletteOverlayView: View {
                     .frame(width: sideSize, height: sideSize)
                     .clipShape(ArcWedgeClipShape(startDegrees: startDeg, endDegrees: endDeg))
 
-                    // 5. 圆心提示徽标（仅悬浮/延展时在空白圆心轻柔提示当前功能，保持圆钮极致清爽）
+                    // 非悬浮场景的边缘轻延展小花瓣（仅在未满圈时提供无障碍/触控伸展入口，外观极度克制）
+                    if !isFull {
+                        edgeExpandPetal(atDegrees: endDeg + 6)
+                    }
+
                     if let hoveredIdx = controller.machine.hoveredSlotIndex,
                        ArcPaletteStateMachine.allSlots.indices.contains(hoveredIdx) {
                         let hoveredSlot = ArcPaletteStateMachine.allSlots[hoveredIdx]
                         Text(hoveredSlot.kind.title)
                             .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(YuewenTheme.Colors.sumiInk)
+                            .foregroundStyle(YuewenTheme.Colors.inkJade)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(YuewenTheme.Colors.elevatedCard.opacity(0.92), in: Capsule())
+                            .background(YuewenTheme.Colors.paperSurface.opacity(0.96), in: Capsule())
                             .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
-                            .shadow(color: Color.black.opacity(0.06), radius: 6, y: 2)
+                            .shadow(color: Color.black.opacity(0.06), radius: 5, y: 2)
                             .allowsHitTesting(false)
                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
                 }
                 .frame(width: sideSize, height: sideSize)
                 .position(center)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("arc.overlay")
                 .animation(.spring(response: 0.22, dampingFraction: 0.78), value: startDeg)
                 .animation(.spring(response: 0.22, dampingFraction: 0.78), value: endDeg)
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                .transition(.scale(scale: 0.88).combined(with: .opacity))
             }
         }
     }
@@ -276,7 +288,7 @@ public struct ArcToolPaletteOverlayView: View {
         isSelected: Bool
     ) -> some View {
         let disabledAction = (slot.kind == .undo && !controller.canUndo) || (slot.kind == .redo && !controller.canRedo)
-        let d = ArcPaletteStateMachine.discDiameter
+        let d = Self.visualDiscSize
 
         Button {
             guard revealed, !disabledAction else { return }
@@ -287,35 +299,35 @@ public struct ArcToolPaletteOverlayView: View {
                 Circle()
                     .fill(
                         isSelected
-                            ? YuewenTheme.Colors.sumiInk
-                            : YuewenTheme.Colors.elevatedCard
+                            ? YuewenTheme.Colors.inkJade
+                            : YuewenTheme.Colors.paperSurface
                     )
                     .frame(width: d, height: d)
                     .overlay(
                         Circle().strokeBorder(
                             isHovered
-                                ? YuewenTheme.Colors.sumiInk
-                                : (isSelected ? YuewenTheme.Colors.sumiInk : YuewenTheme.Colors.hairlineBorder),
-                            lineWidth: isHovered ? 2.0 : 0.8
+                                ? YuewenTheme.Colors.inkJade
+                                : (isSelected ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.hairlineBorder),
+                            lineWidth: isHovered ? 2.0 : 0.75
                         )
                     )
                     .shadow(
                         color: isSelected
-                            ? YuewenTheme.Colors.sumiInk.opacity(0.26)
+                            ? YuewenTheme.Colors.inkJade.opacity(0.24)
                             : Color.black.opacity(isHovered ? 0.14 : 0.08),
-                        radius: isHovered ? 9 : 6,
+                        radius: isHovered ? 8 : 5,
                         x: 0,
-                        y: isHovered ? 4 : 2
+                        y: isHovered ? 3 : 2
                     )
 
                 if slot.kind == .cycleInkColor {
                     Circle()
                         .fill(inkUIColor(hex: controller.currentInkHex))
-                        .frame(width: 19, height: 19)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.6))
+                        .frame(width: 17, height: 17)
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.92), lineWidth: 1.5))
                 } else {
                     Image(systemName: slot.kind.iconName)
-                        .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? Color.white : YuewenTheme.Colors.primaryText)
                 }
             }
@@ -323,56 +335,65 @@ public struct ArcToolPaletteOverlayView: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(slot.kind.title)
+        .accessibilityIdentifier("arc.slot.\(slot.kind.rawValue)")
         .disabled(!revealed || disabledAction)
         .scaleEffect(revealed ? (isHovered ? 1.15 : (isSelected ? 1.07 : 1.0)) : 0.35)
-        .opacity(revealed ? (disabledAction ? 0.36 : 1.0) : 0.0)
+        .opacity(revealed ? (disabledAction ? 0.34 : 1.0) : 0.0)
         .animation(.spring(response: 0.21, dampingFraction: 0.72), value: revealed)
         .animation(.easeOut(duration: 0.11), value: isHovered)
         .animation(.easeOut(duration: 0.14), value: isSelected)
     }
 
     @ViewBuilder
-    private func edgeHandleCue(atDegrees angleDeg: CGFloat) -> some View {
+    private func edgeExpandPetal(atDegrees angleDeg: CGFloat) -> some View {
         let rad = angleDeg * .pi / 180.0
-        let xOffset = cos(rad) * ArcPaletteStateMachine.midRadius
-        let yOffset = sin(rad) * ArcPaletteStateMachine.midRadius
-        Circle()
-            .fill(
-                controller.machine.isHoveringEdgeZone
-                    ? YuewenTheme.Colors.sumiInk.opacity(0.85)
-                    : YuewenTheme.Colors.secondaryText.opacity(0.35)
-            )
-            .frame(
-                width: controller.machine.isHoveringEdgeZone ? 8 : 5,
-                height: controller.machine.isHoveringEdgeZone ? 8 : 5
-            )
-            .offset(x: xOffset, y: yOffset)
-            .allowsHitTesting(false)
+        let xOffset = cos(rad) * Self.visualArcRadius
+        let yOffset = sin(rad) * Self.visualArcRadius
+        Button {
+            controller.toggleEdgeExpansion()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(
+                    controller.machine.isHoveringEdgeZone
+                        ? YuewenTheme.Colors.inkJade
+                        : YuewenTheme.Colors.secondaryText
+                )
+                .frame(width: 24, height: 24)
+                .background(YuewenTheme.Colors.paperSurface.opacity(0.92), in: Circle())
+                .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                .shadow(color: Color.black.opacity(0.06), radius: 4, y: 1)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("展开更多工具")
+        .accessibilityIdentifier("arc.expandEdge")
+        .offset(x: xOffset, y: yOffset)
     }
 
     @ViewBuilder
     private func pencilShadowRay(angleDegrees: CGFloat) -> some View {
         let rad = angleDegrees * .pi / 180.0
-        let tipR = ArcPaletteStateMachine.midRadius + 4.0
+        let tipR = Self.visualArcRadius + 4.0
         let tipX = cos(rad) * tipR
         let tipY = sin(rad) * tipR
         Capsule()
             .fill(
                 LinearGradient(
                     colors: [
-                        Color.black.opacity(0.08),
-                        Color.black.opacity(0.02),
+                        Color.black.opacity(0.07),
+                        Color.black.opacity(0.015),
                         Color.clear
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
             )
-            .frame(width: 96, height: 14)
+            .frame(width: 84, height: 12)
             .rotationEffect(.degrees(Double(angleDegrees)))
             .offset(
-                x: tipX + cos(rad) * 48.0,
-                y: tipY + sin(rad) * 48.0
+                x: tipX + cos(rad) * 42.0,
+                y: tipY + sin(rad) * 42.0
             )
             .blur(radius: 3)
             .allowsHitTesting(false)

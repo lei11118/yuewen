@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// 全局全文检索聚光灯面板（第 16 章）：
-/// 统一检索资料库、个人词典与术语、自主知识节点、记忆卡片以及 OCR 人工纠错记录，点击结果直接定位原始出处。
+/// 全文极速检索面板（§16 搜索系统：直达资料、个人词典、智库节点、记忆卡与 OCR/批注）。
 struct GlobalSearchSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     @Environment(\.dismiss) private var dismiss
@@ -17,13 +16,12 @@ struct GlobalSearchSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(YuewenTheme.Colors.sumiInk)
-                    TextField("搜索 PDF/EPUB 资料、生词笔记、知识节点、记忆卡片...", text: $query)
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    TextField("搜索 PDF/EPUB、词典、知识节点、记忆卡与批注...", text: $query)
                         .textFieldStyle(.plain)
-                        .font(.body)
-                        .submitLabel(.search)
+                        .accessibilityIdentifier("search.inputField")
                         .onChange(of: query) { _, newValue in
                             Task { await model.performGlobalSearch(newValue) }
                         }
@@ -33,15 +31,16 @@ struct GlobalSearchSheet: View {
                             model.searchResults = []
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(12)
-                .background(YuewenTheme.Colors.deskBackground, in: RoundedRectangle(cornerRadius: 12))
+                .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75))
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -52,22 +51,22 @@ struct GlobalSearchSheet: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                    .padding(.vertical, 10)
                 }
 
                 Divider().overlay(YuewenTheme.Colors.hairlineBorder)
 
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView(
-                        "全域跨模块统一检索",
-                        systemImage: "text.magnifyingglass",
-                        description: Text("输入任意外文生词、中文释义、笔记标签、书名或记忆卡片关键字。")
+                    YuewenEmptyState(
+                        icon: "text.magnifyingglass",
+                        title: "输入关键词全域定位",
+                        subtitle: "点选结果可直接跳回资料对应页码、知识节点或复习卡片。"
                     )
                 } else if filteredHits.isEmpty {
-                    ContentUnavailableView(
-                        "未找到相关内容",
-                        systemImage: "magnifyingglass",
-                        description: Text("尝试缩短关键词或切换到「全部」作用域。")
+                    YuewenEmptyState(
+                        icon: "magnifyingglass",
+                        title: "暂无匹配结果",
+                        subtitle: "尝试换用英文词干、中文笔记或页内 OCR 关键词。"
                     )
                 } else {
                     List(filteredHits) { hit in
@@ -75,30 +74,32 @@ struct GlobalSearchSheet: View {
                             model.openSearchHit(hit)
                             dismiss()
                         } label: {
-                            HStack(spacing: 12) {
-                                YuewenBadge(hit.domain.title, tint: badgeTint(for: hit.domain))
-                                VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    YuewenBadge(hit.domain.title, tint: domainColor(hit.domain))
                                     Text(hit.title)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                    if !hit.snippet.isEmpty {
-                                        Text(hit.snippet)
-                                            .font(.caption)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if let p = hit.pageIndex {
+                                        Text("第 \(p + 1) 页")
+                                            .font(.caption2)
                                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                            .lineLimit(2)
                                     }
                                 }
-                                Spacer()
-                                Image(systemName: "arrow.up.right.circle")
-                                    .foregroundStyle(YuewenTheme.Colors.sumiInk)
+                                Text(hit.snippet)
+                                    .font(.caption)
+                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    .lineLimit(2)
                             }
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 3)
                         }
-                        .buttonStyle(.plain)
                     }
                     .listStyle(.plain)
                 }
             }
+            .background(YuewenTheme.Colors.deskBackground)
             .navigationTitle("全局检索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -107,28 +108,32 @@ struct GlobalSearchSheet: View {
                 }
             }
         }
+        .accessibilityIdentifier("search.sheet")
     }
 
     private func domainChip(title: String, domain: GlobalSearchDomain?) -> some View {
-        let selected = selectedDomainFilter == domain
-        return Button(title) {
+        let active = selectedDomainFilter == domain
+        return Button {
             selectedDomainFilter = domain
+        } label: {
+            Text(title)
+                .font(.caption.weight(active ? .semibold : .regular))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(active ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.paperSurface, in: Capsule())
+                .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                .foregroundStyle(active ? Color.white : YuewenTheme.Colors.primaryText)
         }
-        .font(.caption.weight(selected ? .semibold : .regular))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(selected ? YuewenTheme.Colors.sumiInk : YuewenTheme.Colors.deskBackground, in: Capsule())
-        .foregroundStyle(selected ? Color.white : YuewenTheme.Colors.primaryText)
         .buttonStyle(.plain)
     }
 
-    private func badgeTint(for domain: GlobalSearchDomain) -> Color {
+    private func domainColor(_ domain: GlobalSearchDomain) -> Color {
         switch domain {
         case .library: return YuewenTheme.Colors.sumiInk
         case .dictionary: return YuewenTheme.Colors.scholarAmber
-        case .knowledge: return YuewenTheme.Colors.sageVerified
+        case .knowledge: return YuewenTheme.Colors.inkJade
         case .memory: return YuewenTheme.Colors.vermilionSeal
-        case .ocrAnnotation: return YuewenTheme.Colors.secondaryText
+        case .ocrAnnotation: return YuewenTheme.Colors.sageVerified
         }
     }
 }

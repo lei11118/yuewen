@@ -1,518 +1,529 @@
 import SwiftUI
 
-/// 自主知识殿堂（第 12 章 P1 核心平台）：
-/// - 三栏工作台：文件夹与标签导航 | 富结构块编辑器（标题/正文/来源快照/公式文本/手写草图/链接）| 人类自主知识关系与交互知识图谱；
-/// - 严格执行第 12.1 节：所有节点与关系完全由用户手动创建和关联，AI 绝不擅自改动图谱；
-/// - 源文档移除后，引用快照内容依然完整可查，并可一键回跳原文献具体页码。
+/// 智库工作台（§12 知识管理系统）：
+/// - 100% 用户自主节点体系与人工有向/无向关系，防抖缓冲保存与显式/段落级版本快照；
+/// - 宽屏支持清晰三栏并置与一键聚焦正文；窄屏/分屏自动切换「目录 / 正文 / 关系图谱」单栏视图。
 public struct KnowledgeStudioView: View {
     @Bindable var model: PrototypeWorkspaceModel
 
     @State private var selectedFolder: String = "全部"
-    @State private var searchText: String = ""
-    @State private var graphScopeGlobal: Bool = false
-    @State private var newRelationTargetID: UUID?
-    @State private var newRelationLabel: String = "前置依赖"
-    @State private var newRelationDirected: Bool = true
+    @State private var showDirectoryPane: Bool = true
+    @State private var showGraphPane: Bool = true
+    @State private var compactSubPane: CompactKnowledgeSubPane = .editor
 
-    @State private var draftParagraphText: String = ""
-    @State private var draftFormulaText: String = ""
-    @State private var sketchCanvasEditor = StrokeEditor()
+    @State private var activeSketchBlockID: UUID?
     @State private var sketchRevision: Int = 0
-    @State private var newTagInput: String = ""
+    @State private var showFormulaEditorSheet = false
+    @State private var draftFormulaText: String = ""
+    @State private var newRelationTargetID: UUID?
+    @State private var newRelationLabel: String = "推导"
+    @State private var newRelationDirected: Bool = true
+    @State private var graphScopeGlobal: Bool = false
+
+    // 本地防抖草稿，避免逐字持久化与快照爆炸
+    @State private var draftTitle: String = ""
+    @State private var draftFolder: String = ""
+    @State private var draftParagraphs: [UUID: String] = [:]
+    @State private var saveDebounceTask: Task<Void, Never>?
+
+    private enum CompactKnowledgeSubPane: String, CaseIterable, Identifiable {
+        case directory = "目录"
+        case editor = "正文"
+        case graph = "关系图谱"
+        var id: String { rawValue }
+    }
 
     public init(model: PrototypeWorkspaceModel) {
         self.model = model
     }
 
     private var filteredNodes: [KnowledgeNodeRecord] {
-        model.knowledgeManager.nodes.filter { node in
-            let folderOK = (selectedFolder == "全部") || (node.folderName == selectedFolder)
-            let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let queryOK = q.isEmpty
-                || node.title.localizedCaseInsensitiveContains(q)
-                || node.plainTextSummary.localizedCaseInsensitiveContains(q)
-                || node.tags.contains { $0.localizedCaseInsensitiveContains(q) }
-            return folderOK && queryOK
-        }
+        let all = model.knowledgeManager.nodes
+        if selectedFolder == "全部" { return all }
+        return all.filter { $0.folderName == selectedFolder }
+    }
+
+    private var folderList: [String] {
+        let set = Set(model.knowledgeManager.nodes.map(\.folderName))
+        return ["全部"] + set.sorted()
     }
 
     private var activeNode: KnowledgeNodeRecord? {
         if let id = model.selectedKnowledgeNodeID,
-           let found = model.knowledgeManager.nodes.first(where: { $0.id == id }) {
-            return found
+           let match = model.knowledgeManager.nodes.first(where: { $0.id == id }) {
+            return match
         }
         return filteredNodes.first ?? model.knowledgeManager.nodes.first
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            nodeSidebar
-                .frame(width: 270)
-                .background(YuewenTheme.Colors.paperSurface)
+        GeometryReader { geo in
+            let isWide = geo.size.width >= 980
+            VStack(spacing: 0) {
+                headerBar(isWide: isWide)
+                Divider().overlay(YuewenTheme.Colors.hairlineBorder)
 
-            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                if isWide {
+                    HStack(spacing: 0) {
+                        if showDirectoryPane {
+                            leftSidebar
+                                .frame(width: 242)
+                                .background(YuewenTheme.Colors.paperSurface)
+                            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                        }
 
-            nodeEditorPane
-                .frame(maxWidth: .infinity)
-                .background(YuewenTheme.Colors.deskBackground)
+                        centerBlockEditor
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(YuewenTheme.Colors.deskBackground)
 
-            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                        if showGraphPane {
+                            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                            rightGraphAndRelations
+                                .frame(width: 316)
+                                .background(YuewenTheme.Colors.paperSurface)
+                        }
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        Picker("视图", selection: $compactSubPane) {
+                            ForEach(CompactKnowledgeSubPane.allCases) { pane in
+                                Text(pane.rawValue).tag(pane)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(YuewenTheme.Colors.paperSurface)
 
-            relationAndGraphPane
-                .frame(width: 340)
-                .background(YuewenTheme.Colors.paperSurface)
+                        Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+
+                        switch compactSubPane {
+                        case .directory:
+                            leftSidebar.background(YuewenTheme.Colors.paperSurface)
+                        case .editor:
+                            centerBlockEditor.background(YuewenTheme.Colors.deskBackground)
+                        case .graph:
+                            rightGraphAndRelations.background(YuewenTheme.Colors.paperSurface)
+                        }
+                    }
+                }
+            }
         }
-        .onAppear {
-            if model.selectedKnowledgeNodeID == nil {
-                model.selectedKnowledgeNodeID = model.knowledgeManager.nodes.first?.id
+        .accessibilityIdentifier("knowledge.studio")
+        .onAppear { loadDrafts(from: activeNode) }
+        .onChange(of: activeNode?.id) { oldID, newID in
+            if let oldID { flushPendingDrafts(for: oldID, createSnapshot: true) }
+            loadDrafts(from: model.knowledgeManager.nodes.first(where: { $0.id == newID }))
+        }
+        .sheet(isPresented: $showFormulaEditorSheet) {
+            NavigationStack {
+                Form {
+                    Section("手动录入公式（纯用户书写，不经 AI 转译）") {
+                        TextEditor(text: $draftFormulaText)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(minHeight: 120)
+                    }
+                }
+                .navigationTitle("插入公式文本块")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showFormulaEditorSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("插入") {
+                            if var node = activeNode, !draftFormulaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                node.blocks.append(KnowledgeContentBlock(payload: .formulaText(expression: draftFormulaText)))
+                                model.persistKnowledgeNode(node, createSnapshot: true)
+                            }
+                            draftFormulaText = ""
+                            showFormulaEditorSheet = false
+                        }
+                    }
+                }
             }
         }
     }
 
-    // MARK: - Left Column: Folders & Nodes
+    // MARK: - 极简头部
 
-    private var nodeSidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("自主知识殿堂")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    Text("仅人类手工创建与关联 · \(model.knowledgeManager.nodes.count) 节点")
-                        .font(.caption2)
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                }
-                Spacer()
+    private func headerBar(isWide: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text("智库")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+
+            YuewenBadge("\(model.knowledgeManager.nodes.count) 节点", tint: YuewenTheme.Colors.inkJade)
+
+            Spacer()
+
+            if isWide {
                 Button {
-                    let created = model.createNewBlankKnowledgeNode(
-                        title: "知识笔记 \(model.knowledgeManager.nodes.count + 1)",
-                        folderName: selectedFolder == "全部" ? "研究随笔" : selectedFolder
-                    )
-                    model.selectedKnowledgeNodeID = created.id
+                    withAnimation(.easeInOut(duration: 0.16)) { showDirectoryPane.toggle() }
                 } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.callout.weight(.semibold))
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 14))
+                        .foregroundStyle(showDirectoryPane ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.secondaryText)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(YuewenTheme.Colors.sumiInk)
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
 
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                TextField("过滤节点与标签...", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .font(.callout)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showGraphPane.toggle() }
+                } label: {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 14))
+                        .foregroundStyle(showGraphPane ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.secondaryText)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(YuewenTheme.Colors.deskBackground, in: RoundedRectangle(cornerRadius: 9))
-            .padding(.horizontal, 12)
 
+            if let node = activeNode {
+                Button("存版本") {
+                    flushPendingDrafts(for: node.id, createSnapshot: true)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("knowledge.saveSnapshot")
+            }
+
+            Button {
+                let created = model.createNewBlankKnowledgeNode(
+                    title: "新笔记 \(model.knowledgeManager.nodes.count + 1)",
+                    folderName: selectedFolder == "全部" ? "研究随笔" : selectedFolder
+                )
+                model.selectedKnowledgeNodeID = created.id
+                compactSubPane = .editor
+            } label: {
+                Label("新建节点", systemImage: "plus")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(YuewenTheme.Colors.inkJade)
+            .controlSize(.small)
+            .accessibilityIdentifier("knowledge.newNode")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(YuewenTheme.Colors.paperSurface)
+    }
+
+    // MARK: - 左侧目录树
+
+    private var leftSidebar: some View {
+        VStack(alignment: .leading, spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    let folders = ["全部"] + model.knowledgeManager.allFolders
-                    ForEach(folders, id: \.self) { folder in
+                    ForEach(folderList, id: \.self) { folder in
                         let selected = selectedFolder == folder
-                        Button(folder) {
+                        Button {
                             selectedFolder = folder
+                        } label: {
+                            Text(folder)
+                                .font(.caption.weight(selected ? .semibold : .regular))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    selected ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.deskBackground,
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(selected ? Color.white : YuewenTheme.Colors.primaryText)
                         }
-                        .font(.caption.weight(selected ? .semibold : .regular))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            selected ? YuewenTheme.Colors.sumiInk : YuewenTheme.Colors.deskBackground,
-                            in: Capsule()
-                        )
-                        .foregroundStyle(selected ? Color.white : YuewenTheme.Colors.primaryText)
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 12)
             }
+            .padding(.top, 10)
 
-            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
-
-            if filteredNodes.isEmpty {
-                ContentUnavailableView(
-                    "暂无知识节点",
-                    systemImage: "point.3.connected.trianglepath.dotted",
-                    description: Text("点击右上角新建，或在阅览室中选中词句「摘录至知识节点」。")
-                )
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredNodes) { node in
-                            let selected = activeNode?.id == node.id
-                            Button {
-                                model.selectedKnowledgeNodeID = node.id
-                            } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    HStack {
-                                        Text(node.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(selected ? YuewenTheme.Colors.sumiInk : YuewenTheme.Colors.primaryText)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Text("v\(node.revision)")
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                    }
-
-                                    if !node.plainTextSummary.isEmpty {
-                                        Text(node.plainTextSummary)
-                                            .font(.caption)
-                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                            .lineLimit(2)
-                                    }
-
-                                    HStack(spacing: 6) {
-                                        YuewenBadge(node.folderName, tint: YuewenTheme.Colors.sumiInk)
-                                        if !node.linkedSnapshots.isEmpty {
-                                            YuewenBadge("引用 \(node.linkedSnapshots.count)", tint: YuewenTheme.Colors.scholarAmber)
-                                        }
-                                        Spacer()
-                                    }
-                                }
-                                .padding(10)
-                                .background(
-                                    selected ? YuewenTheme.Colors.sumiInk.opacity(0.08) : YuewenTheme.Colors.elevatedCard,
-                                    in: RoundedRectangle(cornerRadius: 11)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 11)
-                                        .strokeBorder(
-                                            selected ? YuewenTheme.Colors.sumiInk : YuewenTheme.Colors.hairlineBorder,
-                                            lineWidth: selected ? 1.2 : 0.7
-                                        )
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(12)
-                }
-            }
-        }
-    }
-
-    // MARK: - Center Column: Block Knowledge Editor
-
-    @ViewBuilder
-    private var nodeEditorPane: some View {
-        if let node = activeNode {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // 节点元信息与快捷操作卡
-                    YuewenPaperCard {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 10) {
-                                TextField("节点标题", text: bindingTitle(for: node))
-                                    .font(.title3.weight(.bold))
-                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-
-                                Spacer()
-
-                                Button("撤回上一版") {
-                                    if model.knowledgeManager.restorePreviousRevision(for: node.id),
-                                       let updated = model.knowledgeManager.nodes.first(where: { $0.id == node.id }) {
-                                        Task { await model.databaseStore.upsertKnowledgeNode(updated) }
-                                    }
-                                }
-                                .font(.caption)
-                                .buttonStyle(.bordered)
-                                .disabled((model.knowledgeManager.nodeRevisionSnapshots[node.id] ?? []).isEmpty)
-
-                                Button(role: .destructive) {
-                                    model.deleteKnowledgeNode(id: node.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.bordered)
-                            }
-
-                            HStack(spacing: 8) {
-                                Label("文件夹:", systemImage: "folder")
-                                    .font(.caption)
-                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                TextField("文件夹", text: bindingFolder(for: node))
-                                    .font(.caption.weight(.medium))
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 130)
-
-                                Divider().frame(height: 16)
-
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 5) {
-                                        ForEach(node.tags, id: \.self) { tag in
-                                            YuewenBadge("#\(tag)", tint: YuewenTheme.Colors.sageVerified)
-                                        }
-                                        TextField("+ 标签", text: $newTagInput)
-                                            .font(.caption)
-                                            .textFieldStyle(.roundedBorder)
-                                            .frame(width: 84)
-                                            .onSubmit {
-                                                let clean = newTagInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                                guard !clean.isEmpty else { return }
-                                                var copy = node
-                                                if !copy.tags.contains(clean) {
-                                                    copy.tags.append(clean)
-                                                    model.persistKnowledgeNode(copy)
-                                                }
-                                                newTagInput = ""
-                                            }
-                                    }
-                                }
-                            }
-
-                            HStack(spacing: 10) {
-                                Button {
-                                    _ = model.addCustomMemoryCard(
-                                        title: node.title,
-                                        promptText: "请独立阐述知识节点「\(node.title)」的核心内容与来源要点",
-                                        hints: node.tags.isEmpty ? [] : ["标签线索：\(node.tags.joined(separator: "、"))"],
-                                        answerText: node.plainTextSummary.isEmpty ? node.title : node.plainTextSummary,
-                                        materialKind: .concept,
-                                        dimension: .conceptUnderstanding,
-                                        linkedNodeID: node.id
-                                    )
-                                    model.activeSpace = .memory
-                                } label: {
-                                    Label("生成概念记忆卡", systemImage: "brain.head.profile")
-                                }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.borderedProminent)
-                                .tint(YuewenTheme.Colors.vermilionSeal)
-                            }
-                        }
-                    }
-
-                    // 块列表（标题、正文、引用快照、公式文本、手写草图、网页链接）
-                    ForEach(node.blocks) { block in
-                        renderBlockCard(block: block, in: node)
-                    }
-
-                    // 新增块工具条（无 Markdown 强制编辑，模块化直觉添加）
-                    YuewenPaperCard {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("添加知识内容块")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-
-                            HStack(spacing: 8) {
-                                TextField("输入新段落想法、概念推导或总结...", text: $draftParagraphText, axis: .vertical)
-                                    .textFieldStyle(.roundedBorder)
-                                Button("加入段落") {
-                                    let txt = draftParagraphText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !txt.isEmpty else { return }
-                                    var copy = node
-                                    copy.blocks.append(KnowledgeContentBlock(payload: .paragraph(text: txt)))
-                                    model.persistKnowledgeNode(copy)
-                                    draftParagraphText = ""
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(YuewenTheme.Colors.sumiInk)
-                            }
-
-                            HStack(spacing: 8) {
-                                TextField("手动输入公式表达式（如 E = mc^2）...", text: $draftFormulaText)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textFieldStyle(.roundedBorder)
-                                Button("加入公式块") {
-                                    let f = draftFormulaText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !f.isEmpty else { return }
-                                    var copy = node
-                                    copy.blocks.append(KnowledgeContentBlock(payload: .formulaText(expression: f)))
-                                    model.persistKnowledgeNode(copy)
-                                    draftFormulaText = ""
-                                }
-                                .buttonStyle(.bordered)
-                            }
-
-                            // 嵌入式 Apple Pencil 手写块创作区
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text("附加手写草图块（Pencil / 手指）")
-                                        .font(.caption)
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                    Spacer()
-                                    Button("清空草稿") {
-                                        sketchCanvasEditor.clearAll()
-                                        sketchRevision += 1
-                                    }
-                                    .font(.caption2)
-                                    .buttonStyle(.bordered)
-
-                                    Button("嵌入手写块") {
-                                        guard !sketchCanvasEditor.strokes.isEmpty else { return }
-                                        let data = (try? JSONEncoder().encode(sketchCanvasEditor.strokes)) ?? Data()
-                                        var copy = node
-                                        copy.blocks.append(
-                                            KnowledgeContentBlock(
-                                                payload: .handwritingSketch(
-                                                    strokesJSONData: data,
-                                                    strokeCount: sketchCanvasEditor.strokes.count
-                                                )
-                                            )
-                                        )
-                                        model.persistKnowledgeNode(copy)
-                                        sketchCanvasEditor.clearAll()
-                                        sketchRevision += 1
-                                    }
-                                    .font(.caption.weight(.medium))
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(YuewenTheme.Colors.sumiInk)
-                                    .disabled(sketchCanvasEditor.strokes.isEmpty)
-                                }
-
-                                KnowledgeSketchPadView(
-                                    editor: sketchCanvasEditor,
-                                    revision: sketchRevision,
-                                    isReadOnly: false
-                                )
-                                .frame(height: 140)
-                                .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8)
-                                )
-                            }
-                        }
-                    }
-                }
-                .padding(20)
-            }
-        } else {
-            ContentUnavailableView(
-                "选择或创建一个知识节点",
-                systemImage: "doc.text.magnifyingglass",
-                description: Text("知识完全由你自主组织，不受固定模板与 AI 自动生成限制。")
-            )
-        }
-    }
-
-    @ViewBuilder
-    private func renderBlockCard(block: KnowledgeContentBlock, in node: KnowledgeNodeRecord) -> some View {
-        YuewenPaperCard(cornerRadius: 12, padding: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    switch block.payload {
-                    case .heading(let text, let level):
-                        Text(text)
-                            .font(level <= 1 ? .title3.weight(.bold) : .headline)
-                            .foregroundStyle(YuewenTheme.Colors.sumiInk)
-                    case .paragraph(let text):
-                        TextEditor(text: bindingParagraph(blockID: block.id, initial: text, in: node))
-                            .font(.body)
-                            .frame(minHeight: 56)
-                            .scrollContentBackground(.hidden)
-                    case .sourceQuote(let snap):
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Label("来源快照 · \(snap.sourceCitationLabel)", systemImage: "quote.opening")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(YuewenTheme.Colors.vermilionSeal)
-                                Spacer()
-                                Button("定位原文") {
-                                    model.navigateToSourceCitation(
-                                        documentFingerprint: snap.documentFingerprint,
-                                        pageIndex: snap.pageIndex
-                                    )
-                                }
-                                .font(.caption2.weight(.semibold))
-                                .buttonStyle(.bordered)
-                                .tint(YuewenTheme.Colors.sumiInk)
-                            }
-                            Text("“\(snap.quotedText)”")
-                                .font(.callout)
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            if !snap.contextSentence.isEmpty {
-                                Text("上下文：\(snap.contextSentence)")
-                                    .font(.caption)
-                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                            }
-                        }
-                        .padding(10)
-                        .background(YuewenTheme.Colors.vermilionSeal.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                    case .formulaText(let expr):
-                        Text(expr)
-                            .font(.system(.callout, design: .monospaced))
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(YuewenTheme.Colors.deskBackground, in: RoundedRectangle(cornerRadius: 8))
-                    case .handwritingSketch(let data, let count):
-                        let strokes = (try? JSONDecoder().decode([StrokeRecord].self, from: data)) ?? []
-                        let previewEditor = makePreviewEditor(strokes: strokes)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("手写笔迹块 · \(count) 笔")
-                                .font(.caption2)
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                            KnowledgeSketchPadView(editor: previewEditor, revision: count, isReadOnly: true)
-                                .frame(height: 120)
-                                .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    case .webLink(let title, let urlString):
-                        HStack {
-                            Label(title, systemImage: "link")
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(YuewenTheme.Colors.sumiInk)
-                            Spacer()
-                            Text(urlString)
-                                .font(.caption2)
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                .lineLimit(1)
-                        }
-                    }
-
+            List {
+                ForEach(filteredNodes) { node in
+                    let isSelected = activeNode?.id == node.id
                     Button {
-                        var copy = node
-                        copy.blocks.removeAll { $0.id == block.id }
-                        model.persistKnowledgeNode(copy)
+                        model.selectedKnowledgeNodeID = node.id
+                        compactSubPane = .editor
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.6))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(node.title)
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(node.folderName)
+                                Text("· v\(node.revision)")
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        }
+                        .padding(.vertical, 3)
                     }
-                    .buttonStyle(.plain)
+                    .listRowBackground(isSelected ? YuewenTheme.Colors.inkJade.opacity(0.10) : Color.clear)
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            model.deleteKnowledgeNode(id: node.id)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
                 }
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    // MARK: - 中栏：专注编辑舞台（防抖保存 + 块式编辑器）
+
+    private var centerBlockEditor: some View {
+        Group {
+            if let node = activeNode {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            TextField("输入节点标题", text: $draftTitle)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                .onChange(of: draftTitle) { _, _ in
+                                    scheduleDebouncedDraftCommit(for: node.id)
+                                }
+
+                            TextField("分类", text: $draftFolder)
+                                .font(.caption.weight(.medium))
+                                .multilineTextAlignment(.center)
+                                .frame(width: 90)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(YuewenTheme.Colors.paperSurface, in: Capsule())
+                                .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                                .onChange(of: draftFolder) { _, _ in
+                                    scheduleDebouncedDraftCommit(for: node.id)
+                                }
+                        }
+
+                        let historyCount = model.knowledgeManager.nodeRevisionSnapshots[node.id]?.count ?? 0
+                        HStack(spacing: 10) {
+                            Text("版本 v\(node.revision) · 快照 \(historyCount)")
+                                .font(.caption2)
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                            if historyCount > 0 {
+                                Button("回退上一版本") {
+                                    if model.knowledgeManager.restorePreviousRevision(for: node.id),
+                                       let restored = model.knowledgeManager.nodes.first(where: { $0.id == node.id }) {
+                                        loadDrafts(from: restored)
+                                        Task { await model.databaseStore.upsertKnowledgeNode(restored) }
+                                    }
+                                }
+                                .font(.caption2.weight(.medium))
+                            }
+
+                            Spacer()
+                        }
+
+                        Divider()
+
+                        ForEach(node.blocks) { block in
+                            blockCard(block: block, in: node)
+                        }
+
+                        // 块插入栏
+                        HStack(spacing: 8) {
+                            Button {
+                                var updated = node
+                                flushDraftFields(into: &updated)
+                                updated.blocks.append(KnowledgeContentBlock(payload: .paragraph(text: "")))
+                                model.persistKnowledgeNode(updated, createSnapshot: true)
+                                loadDrafts(from: model.knowledgeManager.nodes.first(where: { $0.id == node.id }))
+                            } label: {
+                                Label("段落", systemImage: "text.alignleft")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                draftFormulaText = ""
+                                showFormulaEditorSheet = true
+                            } label: {
+                                Label("公式", systemImage: "function")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                var updated = node
+                                flushDraftFields(into: &updated)
+                                let newBlk = KnowledgeContentBlock(payload: .handwritingSketch(strokesJSONData: Data(), strokeCount: 0))
+                                updated.blocks.append(newBlk)
+                                model.persistKnowledgeNode(updated, createSnapshot: true)
+                                activeSketchBlockID = newBlk.id
+                                loadDrafts(from: model.knowledgeManager.nodes.first(where: { $0.id == node.id }))
+                            } label: {
+                                Label("手写草图", systemImage: "scribble.variable")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.top, 4)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 740, alignment: .leading)
+                    .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75))
+                    .shadow(color: Color.black.opacity(0.03), radius: 10, y: 3)
+                    .padding(18)
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                YuewenEmptyState(
+                    icon: "point.3.connected.trianglepath.dotted",
+                    title: "尚无知识节点",
+                    subtitle: "点右上角「新建节点」，或阅读时选中原文摘录创建。"
+                )
             }
         }
     }
 
-    // MARK: - Right Column: Relations & Knowledge Graph
+    @ViewBuilder
+    private func blockCard(block: KnowledgeContentBlock, in node: KnowledgeNodeRecord) -> some View {
+        switch block.payload {
+        case .heading(let text, _):
+            Text(text)
+                .font(.headline)
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
 
-    private var relationAndGraphPane: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        case .paragraph(let initial):
+            let binding = Binding<String>(
+                get: { draftParagraphs[block.id] ?? initial },
+                set: { newValue in
+                    draftParagraphs[block.id] = newValue
+                    scheduleDebouncedDraftCommit(for: node.id)
+                }
+            )
+            TextEditor(text: binding)
+                .font(.body)
+                .lineSpacing(5)
+                .frame(minHeight: 74)
+                .padding(8)
+                .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.6))
+
+        case .sourceQuote(let snapshot):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: "doc.text")
+                        .font(.caption)
+                        .foregroundStyle(YuewenTheme.Colors.inkJade)
+                    Text(snapshot.sourceCitationLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(YuewenTheme.Colors.inkJade)
+                    Spacer()
+                    Button("跳转原文 →") {
+                        model.navigateToSourceCitation(
+                            documentFingerprint: snapshot.documentFingerprint,
+                            pageIndex: snapshot.pageIndex
+                        )
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .tint(YuewenTheme.Colors.inkJade)
+                }
+                Text("“\(snapshot.quotedText)”")
+                    .font(.callout.italic())
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                if !snapshot.contextSentence.isEmpty && snapshot.contextSentence != snapshot.quotedText {
+                    Text(snapshot.contextSentence)
+                        .font(.caption2)
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .lineLimit(2)
+                }
+            }
+            .padding(12)
+            .background(YuewenTheme.Colors.inkJade.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.inkJade.opacity(0.22), lineWidth: 0.7))
+
+        case .formulaText(let expression):
             HStack {
-                Text("人工关系图谱")
-                    .font(.headline.weight(.semibold))
+                Text(expression)
+                    .font(.system(.callout, design: .monospaced))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
                 Spacer()
-                Picker("视图范围", selection: $graphScopeGlobal) {
-                    Text("局部邻域").tag(false)
-                    Text("全局图谱").tag(true)
+                YuewenBadge("公式", tint: YuewenTheme.Colors.scholarAmber)
+            }
+            .padding(10)
+            .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
+
+        case .handwritingSketch(let data, let strokeCount):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("手写草图 (\(strokeCount) 笔)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    Spacer()
+                    Button(activeSketchBlockID == block.id ? "完成书写" : "编辑") {
+                        if activeSketchBlockID == block.id {
+                            activeSketchBlockID = nil
+                        } else {
+                            activeSketchBlockID = block.id
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                }
+                let sketchEditor = makePreviewEditor(strokes: (try? JSONDecoder().decode([StrokeRecord].self, from: data)) ?? [])
+                KnowledgeSketchPadView(
+                    editor: sketchEditor,
+                    revision: sketchRevision,
+                    isReadOnly: activeSketchBlockID != block.id
+                )
+                .frame(height: 150)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+            }
+
+        case .webLink(let title, let urlString):
+            HStack {
+                Image(systemName: "link")
+                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+                VStack(alignment: .leading) {
+                    Text(title).font(.caption.weight(.semibold))
+                    Text(urlString).font(.caption2).foregroundStyle(YuewenTheme.Colors.secondaryText)
+                }
+            }
+            .padding(10)
+            .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    // MARK: - 右栏：轻量关系图谱与人工连线
+
+    private var rightGraphAndRelations: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("知识网络")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Picker("范围", selection: $graphScopeGlobal) {
+                    Text("局部").tag(false)
+                    Text("全局").tag(true)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 156)
+                .frame(width: 110)
             }
             .padding(.horizontal, 14)
-            .padding(.top, 14)
+            .padding(.top, 12)
 
             let layout = model.knowledgeManager.buildGraphLayout(
                 focusNodeID: graphScopeGlobal ? nil : activeNode?.id,
                 folderFilter: selectedFolder,
-                canvasSize: CGSize(width: 312, height: 280)
+                canvasSize: CGSize(width: 288, height: 240)
             )
 
-            // 矢量交互式图谱画布
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
                     .fill(YuewenTheme.Colors.deskBackground)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8)
-                    )
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75))
 
                 Canvas { context, _ in
                     let lookup = Dictionary(uniqueKeysWithValues: layout.vertices.map { ($0.id, $0.position) })
@@ -521,21 +532,10 @@ public struct KnowledgeStudioView: View {
                         var line = Path()
                         line.move(to: from)
                         line.addLine(to: to)
-                        context.stroke(line, with: .color(YuewenTheme.Colors.sumiInk.opacity(0.35)), lineWidth: 1.5)
-
-                        if edge.isDirected {
-                            let angle = atan2(to.y - from.y, to.x - from.x)
-                            let tip = CGPoint(x: to.x - cos(angle) * 20, y: to.y - sin(angle) * 20)
-                            var arrow = Path()
-                            arrow.move(to: tip)
-                            arrow.addLine(to: CGPoint(x: tip.x - cos(angle - 0.45) * 8, y: tip.y - sin(angle - 0.45) * 8))
-                            arrow.move(to: tip)
-                            arrow.addLine(to: CGPoint(x: tip.x - cos(angle + 0.45) * 8, y: tip.y - sin(angle + 0.45) * 8))
-                            context.stroke(arrow, with: .color(YuewenTheme.Colors.sumiInk.opacity(0.65)), lineWidth: 1.6)
-                        }
+                        context.stroke(line, with: .color(YuewenTheme.Colors.inkJade.opacity(0.36)), lineWidth: 1.4)
                     }
                 }
-                .frame(width: 312, height: 280)
+                .frame(width: 288, height: 240)
 
                 ForEach(layout.vertices) { vertex in
                     let selected = vertex.id == activeNode?.id
@@ -543,56 +543,49 @@ public struct KnowledgeStudioView: View {
                         model.selectedKnowledgeNodeID = vertex.id
                     } label: {
                         Text(vertex.title)
-                            .font(.system(size: 10.5, weight: selected ? .bold : .medium))
+                            .font(.system(size: 10, weight: selected ? .bold : .medium))
                             .foregroundStyle(selected ? Color.white : YuewenTheme.Colors.primaryText)
                             .lineLimit(1)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
                             .background(
-                                selected ? YuewenTheme.Colors.sumiInk : YuewenTheme.Colors.elevatedCard,
+                                selected ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.elevatedCard,
                                 in: Capsule()
                             )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    selected ? YuewenTheme.Colors.sumiInk : YuewenTheme.Colors.hairlineBorder,
-                                    lineWidth: 1.0
-                                )
-                            )
-                            .shadow(color: Color.black.opacity(0.06), radius: 4, y: 2)
+                            .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
                     }
                     .buttonStyle(.plain)
                     .position(vertex.position)
                 }
             }
-            .frame(width: 312, height: 280)
+            .frame(width: 288, height: 240)
             .padding(.horizontal, 14)
 
             if let node = activeNode {
-                // 手工建立关联关系面板
                 YuewenPaperCard(cornerRadius: 12, padding: 12) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("建立手工关联（\(node.title) → ...）")
+                        Text("关联节点")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
-                        let otherNodes = model.knowledgeManager.nodes.filter { $0.id != node.id }
-                        if otherNodes.isEmpty {
-                            Text("创建第 2 个知识节点后可在此连线建立关系。")
+                        let others = model.knowledgeManager.nodes.filter { $0.id != node.id }
+                        if others.isEmpty {
+                            Text("创建第 2 个节点后可手动关联。")
                                 .font(.caption2)
                                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                         } else {
-                            Picker("目标节点", selection: Binding(
-                                get: { newRelationTargetID ?? otherNodes[0].id },
+                            Picker("目标", selection: Binding(
+                                get: { newRelationTargetID ?? others[0].id },
                                 set: { newRelationTargetID = $0 }
                             )) {
-                                ForEach(otherNodes) { other in
+                                ForEach(others) { other in
                                     Text(other.title).tag(other.id)
                                 }
                             }
                             .pickerStyle(.menu)
 
                             HStack(spacing: 6) {
-                                TextField("关系动词（如：推导/对比/前置）", text: $newRelationLabel)
+                                TextField("关系词（推导/对比/前置）", text: $newRelationLabel)
                                     .font(.caption)
                                     .textFieldStyle(.roundedBorder)
                                 Toggle("有向", isOn: $newRelationDirected)
@@ -600,8 +593,8 @@ public struct KnowledgeStudioView: View {
                                     .toggleStyle(.button)
                             }
 
-                            Button("添加人工关联边") {
-                                let targetID = newRelationTargetID ?? otherNodes[0].id
+                            Button("添加人工关联") {
+                                let targetID = newRelationTargetID ?? others[0].id
                                 model.createManualKnowledgeRelation(
                                     from: node.id,
                                     to: targetID,
@@ -611,13 +604,12 @@ public struct KnowledgeStudioView: View {
                             }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.borderedProminent)
-                            .tint(YuewenTheme.Colors.sumiInk)
+                            .tint(YuewenTheme.Colors.inkJade)
                         }
                     }
                 }
                 .padding(.horizontal, 14)
 
-                // 已建立的邻接关系列表
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         let pairs = model.knowledgeManager.relatedNodes(for: node.id)
@@ -625,7 +617,7 @@ public struct KnowledgeStudioView: View {
                             HStack {
                                 Text(pair.relation.predicateLabel)
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(YuewenTheme.Colors.vermilionSeal)
+                                    .foregroundStyle(YuewenTheme.Colors.inkJade)
                                 Text(pair.relation.isDirected ? "→" : "↔")
                                     .font(.caption2)
                                 Button(pair.other.title) {
@@ -638,6 +630,7 @@ public struct KnowledgeStudioView: View {
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.caption2)
+                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -653,47 +646,64 @@ public struct KnowledgeStudioView: View {
         }
     }
 
-    // MARK: - Bindings & Helpers
+    // MARK: - 防抖草稿同步
 
-    private func bindingTitle(for node: KnowledgeNodeRecord) -> Binding<String> {
-        Binding(
-            get: { model.knowledgeManager.nodes.first(where: { $0.id == node.id })?.title ?? node.title },
-            set: { newTitle in
-                guard var current = model.knowledgeManager.nodes.first(where: { $0.id == node.id }) else { return }
-                current.title = newTitle
-                model.persistKnowledgeNode(current)
+    private func loadDrafts(from node: KnowledgeNodeRecord?) {
+        guard let node else {
+            draftTitle = ""
+            draftFolder = ""
+            draftParagraphs = [:]
+            return
+        }
+        draftTitle = node.title
+        draftFolder = node.folderName
+        var paras: [UUID: String] = [:]
+        for blk in node.blocks {
+            if case .paragraph(let txt) = blk.payload {
+                paras[blk.id] = txt
             }
-        )
+        }
+        draftParagraphs = paras
     }
 
-    private func bindingFolder(for node: KnowledgeNodeRecord) -> Binding<String> {
-        Binding(
-            get: { model.knowledgeManager.nodes.first(where: { $0.id == node.id })?.folderName ?? node.folderName },
-            set: { newFolder in
-                guard var current = model.knowledgeManager.nodes.first(where: { $0.id == node.id }) else { return }
-                current.folderName = newFolder
-                model.persistKnowledgeNode(current)
-            }
-        )
+    private func scheduleDebouncedDraftCommit(for nodeID: UUID) {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            flushPendingDrafts(for: nodeID, createSnapshot: false)
+        }
     }
 
-    private func bindingParagraph(blockID: UUID, initial: String, in node: KnowledgeNodeRecord) -> Binding<String> {
-        Binding(
-            get: {
-                guard let latest = model.knowledgeManager.nodes.first(where: { $0.id == node.id }),
-                      let blk = latest.blocks.first(where: { $0.id == blockID }),
-                      case .paragraph(let txt) = blk.payload else {
-                    return initial
-                }
-                return txt
-            },
-            set: { updatedText in
-                guard var latest = model.knowledgeManager.nodes.first(where: { $0.id == node.id }),
-                      let idx = latest.blocks.firstIndex(where: { $0.id == blockID }) else { return }
-                latest.blocks[idx].payload = .paragraph(text: updatedText)
-                model.persistKnowledgeNode(latest)
+    private func flushPendingDrafts(for nodeID: UUID, createSnapshot: Bool) {
+        saveDebounceTask?.cancel()
+        guard var current = model.knowledgeManager.nodes.first(where: { $0.id == nodeID }) else { return }
+        var changed = flushDraftFields(into: &current)
+        if createSnapshot { changed = true }
+        guard changed else { return }
+        model.persistKnowledgeNode(current, createSnapshot: createSnapshot)
+    }
+
+    @discardableResult
+    private func flushDraftFields(into node: inout KnowledgeNodeRecord) -> Bool {
+        var changed = false
+        if !draftTitle.isEmpty && node.title != draftTitle {
+            node.title = draftTitle
+            changed = true
+        }
+        if !draftFolder.isEmpty && node.folderName != draftFolder {
+            node.folderName = draftFolder
+            changed = true
+        }
+        for i in node.blocks.indices {
+            if case .paragraph(let oldText) = node.blocks[i].payload,
+               let edited = draftParagraphs[node.blocks[i].id],
+               edited != oldText {
+                node.blocks[i].payload = .paragraph(text: edited)
+                changed = true
             }
-        )
+        }
+        return changed
     }
 
     private func makePreviewEditor(strokes: [StrokeRecord]) -> StrokeEditor {
@@ -723,7 +733,7 @@ public struct KnowledgeSketchPadView: UIViewRepresentable {
         )
         canvas.toolMode = .neutralPen
         canvas.inputPolicy = isReadOnly ? .passThroughToReader : .pencilOrFinger
-        canvas.brushHexColor = "#1D3557"
+        canvas.brushHexColor = "#1B232E"
         canvas.baseStrokeWidth = 2.2
         canvas.syncFromEditor(forceInvalidate: true)
         return canvas

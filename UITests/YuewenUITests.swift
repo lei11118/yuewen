@@ -2,76 +2,142 @@ import XCTest
 
 final class YuewenUITests: XCTestCase {
     override func setUpWithError() throws {
-        continueAfterFailure = true
+        continueAfterFailure = false
     }
 
     @MainActor
-    func testCaptureBaselineScreensAndBasicNavigation() throws {
+    func testFullProductWorkflowAndScreenshots() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. 阅览室初始启动界面
-        Thread.sleep(forTimeInterval: 1.0)
-        attachScreenshot(named: "01_reader_launch")
+        // 1. 阅览室启动默认书写状态（单源顶栏 + 底部极简书写微坞，无上方遮挡浮条）
+        let writeModeBtn = app.buttons["reader.mode.write"]
+        XCTAssertTrue(writeModeBtn.waitForExistence(timeout: 5.0), "Top mode switch should exist")
+        Thread.sleep(forTimeInterval: 0.9)
+        attachScreenshot(named: "01_reader_write_mode")
 
-        // 2. 点开弧形工具盘
-        let arcBtn = app.buttons["弧盘"]
-        if arcBtn.waitForExistence(timeout: 3.0) {
-            arcBtn.tap()
-            Thread.sleep(forTimeInterval: 0.5)
-            attachScreenshot(named: "02_reader_arc_palette")
-            // 点空白区域收起弧盘
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25)).tap()
-            Thread.sleep(forTimeInterval: 0.4)
+        // 2. 唤起极简弧形工具盘（初始 4 槽紧凑排布，无笨重轨道管与多余小灰点）
+        let arcBtn = app.buttons["reader.arcToggle"]
+        XCTAssertTrue(arcBtn.waitForExistence(timeout: 3.0), "Bottom dock arc toggle should exist")
+        arcBtn.tap()
+        XCTAssertTrue(app.buttons["arc.slot.neutralPen"].waitForExistence(timeout: 2.0), "Arc slots should appear")
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "02_reader_arc_compact")
+
+        // 3. 延展弧盘至全 8 工具
+        let expandEdgeBtn = app.buttons["arc.expandEdge"]
+        if expandEdgeBtn.waitForExistence(timeout: 2.0) {
+            expandEdgeBtn.tap()
+            Thread.sleep(forTimeInterval: 0.45)
+            attachScreenshot(named: "03_reader_arc_expanded")
         }
 
-        // 3. 切换右侧抽屉 & 书签
-        let drawerBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'sidebar' OR label CONTAINS '批注'")).firstMatch
-        if drawerBtn.exists {
-            drawerBtn.tap()
-            Thread.sleep(forTimeInterval: 0.5)
-            attachScreenshot(named: "03_reader_inspector_drawer")
-            drawerBtn.tap()
+        // 收起弧盘
+        let arcBackdropBtn = app.buttons["arc.backdropDismiss"]
+        if arcBackdropBtn.exists {
+            arcBackdropBtn.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25)).tap()
+        }
+        Thread.sleep(forTimeInterval: 0.35)
+
+        // 4. 切至阅读取词模式并真实点击正文单词，保存至智库与记忆队列
+        let readModeBtn = app.buttons["reader.mode.read"]
+        XCTAssertTrue(readModeBtn.waitForExistence(timeout: 2.0))
+        readModeBtn.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+
+        // 命中 PDF 首页第 1 行正文（river / bank）
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.185)).tap()
+        let dismissCardBtn = app.buttons["translation.dismiss"]
+        if !dismissCardBtn.waitForExistence(timeout: 2.0) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.185)).tap()
+        }
+        if dismissCardBtn.waitForExistence(timeout: 2.0) {
+            let expandToggle = app.buttons["translation.expandToggle"]
+            if expandToggle.exists { expandToggle.tap() }
+            let saveKnowledge = app.buttons["translation.saveKnowledge"]
+            if saveKnowledge.exists { saveKnowledge.tap() }
+            let saveMemory = app.buttons["translation.saveMemory"]
+            if saveMemory.exists { saveMemory.tap() }
+            Thread.sleep(forTimeInterval: 0.45)
+        }
+        attachScreenshot(named: "04_reader_read_and_translate")
+
+        if dismissCardBtn.exists {
+            dismissCardBtn.tap()
             Thread.sleep(forTimeInterval: 0.3)
         }
 
-        // 4. 切换至「文库」并打开 EPUB 示范书籍
-        let libBtn = app.buttons["文库"]
-        if libBtn.waitForExistence(timeout: 3.0) {
-            libBtn.tap()
-            Thread.sleep(forTimeInterval: 0.6)
-            attachScreenshot(named: "04_library_studio")
+        // 5. 展开右侧多功能抽屉（译注 + 批注遮挡 + 同屏 OCR 校对）
+        let inspectorBtn = app.buttons["reader.inspectorToggle"]
+        XCTAssertTrue(inspectorBtn.waitForExistence(timeout: 2.0))
+        inspectorBtn.tap()
+        let ocrTab = app.buttons["OCR 校对"]
+        XCTAssertTrue(ocrTab.waitForExistence(timeout: 2.0), "Inspector tabs should appear")
+        ocrTab.tap()
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "05_reader_inspector_ocr")
+        inspectorBtn.tap()
+        Thread.sleep(forTimeInterval: 0.3)
 
-            let epubSample = app.buttons.matching(NSPredicate(format: "label CONTAINS 'EPUB'")).firstMatch
-            if epubSample.exists {
-                epubSample.tap()
-                Thread.sleep(forTimeInterval: 0.8)
-                attachScreenshot(named: "05_epub_reader")
-            }
+        // 6. 切换至「文库」并加载 EPUB 书籍示范页
+        let libBtn = app.buttons["space.library"]
+        XCTAssertTrue(libBtn.waitForExistence(timeout: 3.0))
+        libBtn.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        attachScreenshot(named: "06_library_studio")
+
+        let epubSampleBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'EPUB'")).firstMatch
+        if epubSampleBtn.waitForExistence(timeout: 2.5) {
+            epubSampleBtn.tap()
+            Thread.sleep(forTimeInterval: 0.7)
+            attachScreenshot(named: "07_epub_reader")
         }
 
-        // 5. 切换至「智库」与「记忆」
-        let knowBtn = app.buttons["智库"]
-        if knowBtn.waitForExistence(timeout: 3.0) {
-            knowBtn.tap()
-            Thread.sleep(forTimeInterval: 0.6)
-            attachScreenshot(named: "06_knowledge_studio")
+        // 7. 切换至「智库」验证摘录与纯净编辑台
+        let knowBtn = app.buttons["space.knowledge"]
+        XCTAssertTrue(knowBtn.waitForExistence(timeout: 3.0))
+        knowBtn.tap()
+        let newNodeBtn = app.buttons["knowledge.newNode"]
+        if newNodeBtn.waitForExistence(timeout: 2.5) {
+            newNodeBtn.tap()
         }
+        Thread.sleep(forTimeInterval: 0.55)
+        attachScreenshot(named: "08_knowledge_studio")
 
-        let memBtn = app.buttons["记忆"]
-        if memBtn.waitForExistence(timeout: 3.0) {
-            memBtn.tap()
-            Thread.sleep(forTimeInterval: 0.6)
-            attachScreenshot(named: "07_memory_studio")
+        // 8. 切换至「记忆」并揭示答案检查 FSRS 四档复习按钮
+        let memBtn = app.buttons["space.memory"]
+        XCTAssertTrue(memBtn.waitForExistence(timeout: 3.0))
+        memBtn.tap()
+        let revealBtn = app.buttons["memory.revealAnswer"]
+        if revealBtn.waitForExistence(timeout: 2.0) {
+            revealBtn.tap()
         }
+        Thread.sleep(forTimeInterval: 0.55)
+        attachScreenshot(named: "09_memory_studio")
 
-        // 6. 设置面板
-        let settingsBtn = app.buttons["设置"]
-        if settingsBtn.waitForExistence(timeout: 3.0) {
-            settingsBtn.tap()
-            Thread.sleep(forTimeInterval: 0.6)
-            attachScreenshot(named: "08_settings_sheet")
+        // 9. 全局检索面板
+        let searchBtn = app.buttons["space.search"]
+        XCTAssertTrue(searchBtn.waitForExistence(timeout: 2.0))
+        searchBtn.tap()
+        let searchInput = app.textFields["search.inputField"]
+        if searchInput.waitForExistence(timeout: 2.0) {
+            searchInput.tap()
+            searchInput.typeText("bank")
         }
+        Thread.sleep(forTimeInterval: 0.5)
+        attachScreenshot(named: "10_global_search")
+        let closeSearchBtn = app.buttons["关闭"]
+        if closeSearchBtn.exists { closeSearchBtn.tap() }
+        Thread.sleep(forTimeInterval: 0.3)
+
+        // 10. 设置与数据安全
+        let settingsBtn = app.buttons["space.settings"]
+        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 2.0))
+        settingsBtn.tap()
+        Thread.sleep(forTimeInterval: 0.55)
+        attachScreenshot(named: "11_settings_sheet")
     }
 
     @MainActor

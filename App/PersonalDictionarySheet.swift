@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// 个人词典与术语查看编辑页（第 9.10 节）：
-/// 数据持久化保存于独立 SQLite 表，不受临时翻译缓存清理影响；支持搜索、发音、备注编辑与删除。
 struct PersonalDictionarySheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     @Environment(\.dismiss) private var dismiss
@@ -24,86 +22,87 @@ struct PersonalDictionarySheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            Group {
                 if filteredEntries.isEmpty {
-                    ContentUnavailableView(
-                        "个人词典暂无匹配词条",
-                        systemImage: "book.closed",
-                        description: Text("在阅读界面选中词句并点击「保存词典」，即可连同原文例句与语境长期保存。")
+                    YuewenEmptyState(
+                        icon: "character.book.closed",
+                        title: "个人词典暂无条目",
+                        subtitle: "阅读时选中生词并在译卡点击「词典」，即可将词条连同所在原句长久收藏。"
                     )
                 } else {
-                    ForEach(filteredEntries) { entry in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(entry.wordOrPhrase)
-                                    .font(.headline)
-                                Text("→ \(entry.translation)")
-                                    .font(.headline)
-                                    .foregroundStyle(Color.accentColor)
-                                Spacer()
-                                Button {
-                                    model.speakSelectionText(entry.wordOrPhrase, languageCode: entry.sourceLanguage)
-                                } label: {
-                                    Image(systemName: "speaker.wave.2.fill")
+                    List {
+                        ForEach(filteredEntries) { entry in
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(entry.wordOrPhrase)
+                                        .font(.headline)
+                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                    Text(entry.translation)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                    Spacer()
+                                    Button {
+                                        model.speakSelectionText(entry.wordOrPhrase, languageCode: entry.sourceLanguage)
+                                    } label: {
+                                        Image(systemName: "speaker.wave.2")
+                                            .font(.caption)
+                                            .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.borderless)
-                            }
 
-                            if !entry.contextSentence.isEmpty {
-                                Text(entry.contextSentence)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(3)
-                            }
+                                if !entry.contextSentence.isEmpty {
+                                    Text(entry.contextSentence)
+                                        .font(.caption)
+                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                        .lineLimit(2)
+                                }
 
-                            if let note = entry.note, !note.isEmpty {
-                                Text("个人笔记：\(note)")
-                                    .font(.caption)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                                if let note = entry.note, !note.isEmpty {
+                                    Text(note)
+                                        .font(.caption2)
+                                        .foregroundStyle(YuewenTheme.Colors.scholarAmber)
+                                }
                             }
-
-                            HStack {
-                                Text("\(entry.sourceLanguage) → \(entry.targetLanguage) · 第 \(entry.pageIndex + 1) 页")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                                Spacer()
-                                Button("编辑译文/笔记") {
+                            .padding(.vertical, 4)
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    model.translationEngine.deleteEntry(id: entry.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                Button("编辑") {
                                     editingEntry = entry
                                     editedTranslation = entry.translation
                                     editedNote = entry.note ?? ""
                                 }
-                                .font(.caption)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .swipeActions(edge: .trailing) {
-                            Button("删除", role: .destructive) {
-                                model.translationEngine.deleteEntry(id: entry.id)
+                                .tint(YuewenTheme.Colors.inkJade)
                             }
                         }
                     }
+                    .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .searchable(text: $searchText, prompt: "搜索单词、译义或例句")
+            .background(YuewenTheme.Colors.deskBackground)
+            .searchable(text: $searchText, prompt: "搜索生词、译文或例句")
             .navigationTitle("个人词典（\(model.translationEngine.savedEntries.count)）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
             }
             .sheet(item: $editingEntry) { entry in
                 NavigationStack {
                     Form {
-                        Section("词汇与原句") {
-                            Text(entry.wordOrPhrase).font(.headline)
-                            Text(entry.contextSentence).font(.caption).foregroundStyle(.secondary)
+                        Section("词汇") {
+                            Text(entry.wordOrPhrase)
+                                .font(.headline)
                         }
-                        Section("自定义译文与理解笔记（第 9.10 节）") {
-                            TextField("主译义", text: $editedTranslation)
-                            TextField("笔记 / 语境备注", text: $editedNote, axis: .vertical)
+                        Section("译文与注记") {
+                            TextField("译文", text: $editedTranslation)
+                            TextField("补充注记（可选）", text: $editedNote, axis: .vertical)
                         }
                     }
                     .navigationTitle("编辑词条")
@@ -114,9 +113,8 @@ struct PersonalDictionarySheet: View {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("保存") {
                                 var updated = entry
-                                updated.translation = editedTranslation.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let trimmedNote = editedNote.trimmingCharacters(in: .whitespacesAndNewlines)
-                                updated.note = trimmedNote.isEmpty ? nil : trimmedNote
+                                updated.translation = editedTranslation
+                                updated.note = editedNote.isEmpty ? nil : editedNote
                                 model.translationEngine.upsertEntry(updated)
                                 editingEntry = nil
                             }

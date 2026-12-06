@@ -1,497 +1,489 @@
 import SwiftUI
 
-/// 科学记忆工坊（第 13 章 P1 核心平台）：
-/// - 正式 FSRS-5 调度今日待复习队列；
-/// - 主动提取（不可跳过至评分）+ 三级渐进式提示（第 13.8 节）+ 独立自研手写回答草稿区（第 13.12 节）；
-/// - 严格 4 档评分语义（Again / Hard / Good / Easy，第 13.13 节）与不可变原始训练记录（第 13.14 节）；
-/// - 循证多维能力评价：无训练维度严禁虚构，真实显示“尚未评估”（第 13.16 节）。
+/// 科学记忆工作室（§13 科学记忆系统）：
+/// - 沉浸式「今日待学」卡片舞台，默认折叠手写草稿区并支持 3 阶渐进提示；
+/// - 清晰分拆「今日待学 / 卡片库 / 学习档案」，消除杂乱工程声明与拥挤堆叠。
 public struct MemoryStudioView: View {
     @Bindable var model: PrototypeWorkspaceModel
 
-    @State private var selectedSectionTab: MemoryStudioSection = .reviewSession
-    @State private var currentHintLevel: HintDisclosureLevel = .none
-    @State private var answerRevealed: Bool = false
-    @State private var answerEditor = StrokeEditor()
-    @State private var answerRevision: Int = 0
-    @State private var showingNewCardSheet: Bool = false
+    @State private var selectedTab: MemoryStudioTab = .reviewStage
+    @State private var selectedCardID: UUID?
+    @State private var hintLevel: HintDisclosureLevel = .none
+    @State private var showFullAnswer: Bool = false
+    @State private var showScratchpad: Bool = false
+    @State private var answerSketchEditor = StrokeEditor()
+    @State private var sketchRevision: Int = 0
+    @State private var reviewMode: ReviewTrainingMode = .dueReview
 
-    @State private var draftTitle: String = ""
-    @State private var draftPrompt: String = ""
-    @State private var draftHint1: String = ""
-    @State private var draftAnswer: String = ""
-    @State private var draftKind: MemoryMaterialKind = .concept
-    @State private var draftDim: MemoryAbilityDimension = .activeRecall
+    @State private var showAddCardSheet: Bool = false
+    @State private var newTitle: String = ""
+    @State private var newPrompt: String = ""
+    @State private var newAnswer: String = ""
+    @State private var newKind: MemoryMaterialKind = .concept
+    @State private var newDimension: MemoryAbilityDimension = .activeRecall
+    @State private var cardSearchText: String = ""
 
-    public enum MemoryStudioSection: String, CaseIterable, Identifiable {
-        case reviewSession = "今日提取训练"
-        case allCards = "卡片与遮挡库"
-        case abilityMetrics = "循证能力矩阵"
-        public var id: String { rawValue }
+    private enum MemoryStudioTab: String, CaseIterable, Identifiable {
+        case reviewStage = "今日待学"
+        case deckLibrary = "卡片库"
+        case analytics = "学习档案"
+        var id: String { rawValue }
+    }
+
+    private enum ReviewTrainingMode: String, CaseIterable, Identifiable {
+        case dueReview = "到期提取"
+        case continuousRelearn = "连续巩固"
+        var id: String { rawValue }
     }
 
     public init(model: PrototypeWorkspaceModel) {
         self.model = model
     }
 
+    private var dueCards: [MemoryCardRecord] {
+        model.memoryManager.dueCards()
+    }
+
+    private var activeQueue: [MemoryCardRecord] {
+        reviewMode == .dueReview ? dueCards : model.memoryManager.cards
+    }
+
+    private var currentCard: MemoryCardRecord? {
+        if let id = selectedCardID, let match = model.memoryManager.cards.first(where: { $0.id == id }) {
+            return match
+        }
+        return activeQueue.first ?? model.memoryManager.cards.first
+    }
+
     public var body: some View {
-        let dueCards = model.memoryManager.dueCards()
-
         VStack(spacing: 0) {
-            // 顶部科学记忆指标横幅
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("科学记忆工坊")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    Text("FSRS-5.0 · 渐进提示分离 · 不可变训练日志")
-                        .font(.caption2)
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                }
-
-                Picker("子页签", selection: $selectedSectionTab) {
-                    ForEach(MemoryStudioSection.allCases) { sec in
-                        Text(sec.rawValue).tag(sec)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 380)
-
-                Spacer()
-
-                YuewenBadge("今日待练 \(dueCards.count)", tint: dueCards.isEmpty ? YuewenTheme.Colors.sageVerified : YuewenTheme.Colors.vermilionSeal)
-                YuewenBadge("总材料 \(model.memoryManager.cards.count)", tint: YuewenTheme.Colors.sumiInk)
-
-                Button {
-                    showingNewCardSheet = true
-                } label: {
-                    Label("新建记忆卡", systemImage: "plus")
-                }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.borderedProminent)
-                .tint(YuewenTheme.Colors.sumiInk)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(YuewenTheme.Colors.paperSurface)
-
+            headerBar
             Divider().overlay(YuewenTheme.Colors.hairlineBorder)
 
-            switch selectedSectionTab {
-            case .reviewSession:
-                activeRecallSessionPane(dueCards: dueCards)
-            case .allCards:
-                cardsAndOcclusionsBrowser
-            case .abilityMetrics:
-                abilityAssessmentPane
+            switch selectedTab {
+            case .reviewStage:
+                focusedReviewStage
+            case .deckLibrary:
+                deckLibraryPane
+            case .analytics:
+                learningAnalyticsPane
             }
         }
         .background(YuewenTheme.Colors.deskBackground)
-        .sheet(isPresented: $showingNewCardSheet) {
+        .accessibilityIdentifier("memory.studio")
+        .sheet(isPresented: $showAddCardSheet) {
             NavigationStack {
                 Form {
-                    Section("记忆材料基础信息（第 13.9 节）") {
-                        TextField("卡片标题（如：泰勒公式余项）", text: $draftTitle)
-                        Picker("材料类型", selection: $draftKind) {
+                    Section("卡片信息") {
+                        TextField("标题", text: $newTitle)
+                        Picker("类型", selection: $newKind) {
                             ForEach(MemoryMaterialKind.allCases) { k in
                                 Text(k.title).tag(k)
                             }
                         }
-                        Picker("核心评估能力维度", selection: $draftDim) {
+                        Picker("训练维度", selection: $newDimension) {
                             ForEach(MemoryAbilityDimension.allCases) { d in
                                 Text(d.title).tag(d)
                             }
                         }
                     }
-                    Section("提取问题与渐进线索") {
-                        TextField("主动提取题目（不含直接答案）", text: $draftPrompt, axis: .vertical)
-                        TextField("可选 1 级提示线索", text: $draftHint1)
+                    Section("正面提问") {
+                        TextEditor(text: $newPrompt)
+                            .frame(minHeight: 72)
                     }
-                    Section("参考答案") {
-                        TextField("标准答案与要点", text: $draftAnswer, axis: .vertical)
+                    Section("参考答案 / 推导") {
+                        TextEditor(text: $newAnswer)
+                            .frame(minHeight: 92)
                     }
                 }
-                .navigationTitle("新建主动提取卡片")
+                .navigationTitle("新建记忆卡")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showingNewCardSheet = false }
+                        Button("取消") { showAddCardSheet = false }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存卡片") {
-                            _ = model.addCustomMemoryCard(
-                                title: draftTitle,
-                                promptText: draftPrompt.isEmpty ? draftTitle : draftPrompt,
-                                hints: draftHint1.isEmpty ? [] : [draftHint1],
-                                answerText: draftAnswer,
-                                materialKind: draftKind,
-                                dimension: draftDim
+                        Button("保存") {
+                            let created = model.addCustomMemoryCard(
+                                title: newTitle.isEmpty ? "新记忆卡" : newTitle,
+                                prompt: newPrompt,
+                                hints: [],
+                                answer: newAnswer,
+                                kind: newKind,
+                                dimension: newDimension
                             )
-                            draftTitle = ""
-                            draftPrompt = ""
-                            draftHint1 = ""
-                            draftAnswer = ""
-                            showingNewCardSheet = false
+                            selectedCardID = created.id
+                            newTitle = ""
+                            newPrompt = ""
+                            newAnswer = ""
+                            showAddCardSheet = false
                         }
-                        .disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(newPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
         }
     }
 
-    // MARK: - 主动提取练习会话
+    // MARK: - 顶部栏
 
-    @ViewBuilder
-    private func activeRecallSessionPane(dueCards: [MemoryCardRecord]) -> some View {
-        if let card = dueCards.first {
-            let relatedPrereqs = model.memoryManager.relatedPrerequisiteContext(for: card, knowledge: model.knowledgeManager)
-            let intervalPreview = FSRSScheduler.previewIntervalDays(state: card.fsrsState)
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            Text("记忆")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // 题目主卡片
-                    YuewenPaperCard {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.sumiInk)
-                                YuewenBadge(card.targetDimension.title, tint: YuewenTheme.Colors.scholarAmber)
+            YuewenBadge(
+                "待学 \(dueCards.count) / 共 \(model.memoryManager.cards.count)",
+                tint: dueCards.isEmpty ? YuewenTheme.Colors.sageVerified : YuewenTheme.Colors.vermilionSeal
+            )
+
+            Spacer()
+
+            Picker("记忆分页", selection: $selectedTab) {
+                ForEach(MemoryStudioTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 320)
+
+            Button {
+                showAddCardSheet = true
+            } label: {
+                Label("制卡", systemImage: "plus")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(YuewenTheme.Colors.inkJade)
+            .controlSize(.small)
+            .accessibilityIdentifier("memory.newCard")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(YuewenTheme.Colors.paperSurface)
+    }
+
+    // MARK: - 沉浸式提取练习舞台
+
+    private var focusedReviewStage: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                HStack {
+                    Picker("练习模式", selection: $reviewMode) {
+                        ForEach(ReviewTrainingMode.allCases) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
+                    Spacer()
+                }
+                .frame(maxWidth: 660)
+
+                if let card = currentCard {
+                    let previewDays = FSRSScheduler.previewIntervalDays(
+                        state: card.fsrsState,
+                        parameters: model.memoryManager.parameters
+                    )
+
+                    YuewenPaperCard(cornerRadius: 18, padding: 22) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            // 来源与类型标签
+                            HStack(spacing: 8) {
+                                YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.inkJade)
+                                YuewenBadge(card.targetDimension.title, tint: YuewenTheme.Colors.sumiInk)
                                 Spacer()
-                                Text(String(format: "S=%.1fd · D=%.1f · 历史 %d 次", card.fsrsState.stability, card.fsrsState.difficulty, card.fsrsState.reps))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                            }
-
-                            Text(card.title)
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-
-                            Text(card.promptText)
-                                .font(.body)
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(YuewenTheme.Colors.deskBackground, in: RoundedRectangle(cornerRadius: 10))
-
-                            // 只读图谱协同先修提示（第 13.17 节）
-                            if !relatedPrereqs.isEmpty {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "link.circle")
-                                        .foregroundStyle(YuewenTheme.Colors.sumiInk)
-                                    Text("相关知识上下文：")
-                                        .font(.caption.weight(.semibold))
-                                    ForEach(Array(relatedPrereqs.prefix(3).enumerated()), id: \.offset) { _, item in
-                                        Text("[\(item.relationLabel)] \(item.nodeTitle)")
-                                            .font(.caption2)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(YuewenTheme.Colors.sumiInk.opacity(0.08), in: Capsule())
-                                    }
-                                }
-                            }
-
-                            // 渐进式提示阶梯（第 13.8 节）
-                            if currentHintLevel >= .keywords && !card.hints.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("已开启 \(currentHintLevel.title)：")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(YuewenTheme.Colors.scholarAmber)
-                                    Text(card.hints[0])
-                                        .font(.callout)
-                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                    if currentHintLevel >= .partialStructure && card.hints.count > 1 {
-                                        Text(card.hints[1])
-                                            .font(.callout)
-                                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                    }
-                                }
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(YuewenTheme.Colors.scholarAmber.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                            }
-
-                            HStack(spacing: 10) {
-                                if currentHintLevel < .partialStructure && !card.hints.isEmpty && !answerRevealed {
-                                    Button(currentHintLevel == .none ? "需要 1 级关键词提示" : "进一步查看结构提示") {
-                                        currentHintLevel = currentHintLevel == .none ? .keywords : .partialStructure
-                                    }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                                    .tint(YuewenTheme.Colors.scholarAmber)
-                                }
-
-                                Spacer()
-
                                 if let snap = card.sourceSnapshot {
-                                    Button("回看原文 (P\(snap.pageIndex + 1))") {
+                                    Button("查看原文 · 第\(snap.pageIndex + 1)页 →") {
                                         model.navigateToSourceCitation(
                                             documentFingerprint: snap.documentFingerprint,
                                             pageIndex: snap.pageIndex
                                         )
                                     }
-                                    .font(.caption)
+                                    .font(.caption2.weight(.semibold))
                                     .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .tint(YuewenTheme.Colors.inkJade)
                                 }
                             }
-                        }
-                    }
 
-                    // 独立手写回忆演算区（第 13.12 节：复用 Metal 书写引擎）
-                    YuewenPaperCard {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Label("手写主动推导区（Pencil 或单指先写再核对）", systemImage: "pencil.and.outline")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(YuewenTheme.Colors.sumiInk)
-                                Spacer()
-                                Button("清空笔迹") {
-                                    answerEditor.clearAll()
-                                    answerRevision += 1
-                                }
-                                .font(.caption2)
-                                .buttonStyle(.bordered)
+                            Text(card.title)
+                                .font(.headline)
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                            Text(card.promptText)
+                                .font(.title3.weight(.medium))
+                                .lineSpacing(5)
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+
+                            // 关联前置概念（仅人工知识网）
+                            let prereqs = model.memoryManager.relatedPrerequisiteContext(
+                                for: card,
+                                knowledge: model.knowledgeManager
+                            )
+                            if !prereqs.isEmpty {
+                                Text("前置概念：\(prereqs.map(\.title).joined(separator: "、"))")
+                                    .font(.caption)
+                                    .foregroundStyle(YuewenTheme.Colors.scholarAmber)
                             }
-                            KnowledgeSketchPadView(editor: answerEditor, revision: answerRevision, isReadOnly: false)
-                                .frame(height: 170)
-                                .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8)
-                                )
-                        }
-                    }
 
-                    // 核对参考答案 -> FSRS 4 档反馈门控（第 13.6 / 13.13 节）
-                    if !answerRevealed {
-                        Button {
-                            answerRevealed = true
-                        } label: {
-                            Text("完成思考 · 核对标准答案")
-                                .font(.callout.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(YuewenTheme.Colors.sumiInk)
-                    } else {
-                        YuewenPaperCard {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Label("标准参考答案（提示状态：\(currentHintLevel.title)）", systemImage: "checkmark.seal")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(YuewenTheme.Colors.sageVerified)
-
-                                Text(card.answerText)
-                                    .font(.body)
-                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-
-                                Divider().overlay(YuewenTheme.Colors.hairlineBorder)
-
-                                HStack(spacing: 10) {
-                                    ForEach(MemoryReviewRating.allCases) { rating in
-                                        let nextDays = intervalPreview[rating] ?? 0
-                                        let dayLabel = nextDays < 1 ? "立即重练" : "\(Int(nextDays)) 天后"
-                                        Button {
-                                            _ = model.submitMemoryReview(
-                                                cardID: card.id,
-                                                rating: rating,
-                                                hintLevelUsed: currentHintLevel,
-                                                hadHandwrittenAttempt: !answerEditor.strokes.isEmpty
-                                            )
-                                            answerRevealed = false
-                                            currentHintLevel = .none
-                                            answerEditor.clearAll()
-                                            answerRevision += 1
-                                        } label: {
-                                            VStack(spacing: 3) {
-                                                Text(rating.shortLabel)
-                                                    .font(.callout.weight(.semibold))
-                                                Text(dayLabel)
-                                                    .font(.caption2.monospacedDigit())
-                                                    .opacity(0.85)
+                            // 3 阶渐进提示条
+                            if !card.hints.isEmpty {
+                                HStack(spacing: 8) {
+                                    ForEach([HintDisclosureLevel.keywords, .partialStructure], id: \.rawValue) { level in
+                                        let active = hintLevel >= level
+                                        Button(level == .keywords ? "1阶提示" : "2阶结构") {
+                                            withAnimation(.easeInOut(duration: 0.15)) {
+                                                hintLevel = active ? .none : level
                                             }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
                                         }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(colorForRating(rating))
+                                        .font(.caption2.weight(.medium))
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .tint(active ? YuewenTheme.Colors.scholarAmber : .secondary)
+                                    }
+                                }
+                                if hintLevel >= .keywords, let h1 = card.hints.first {
+                                    Text("提示：\(h1)")
+                                        .font(.caption)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(YuewenTheme.Colors.scholarAmber.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+
+                            // 按需展开手写草稿板（默写或推导时才占用高度）
+                            HStack {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        showScratchpad.toggle()
+                                    }
+                                } label: {
+                                    Label(showScratchpad ? "收起草稿区" : "手写草稿", systemImage: "pencil.and.outline")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                if showScratchpad && answerSketchEditor.canUndo {
+                                    Button("清空笔迹") {
+                                        answerSketchEditor.clearAll()
+                                        sketchRevision += 1
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                }
+                                Spacer()
+                            }
+
+                            if showScratchpad {
+                                KnowledgeSketchPadView(
+                                    editor: answerSketchEditor,
+                                    revision: sketchRevision,
+                                    isReadOnly: false
+                                )
+                                .frame(height: 150)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                            }
+
+                            Divider()
+
+                            // 翻转揭示 / FSRS 四档评分
+                            if !showFullAnswer {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        showFullAnswer = true
+                                        hintLevel = .fullAnswer
+                                    }
+                                } label: {
+                                    Text("显示参考答案")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(YuewenTheme.Colors.inkJade)
+                                .accessibilityIdentifier("memory.revealAnswer")
+                            } else {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("参考答案")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                    Text(card.answerText)
+                                        .font(.body)
+                                        .lineSpacing(4)
+                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                        .padding(12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 10))
+
+                                    HStack(spacing: 8) {
+                                        ForEach(MemoryReviewRating.allCases) { rating in
+                                            let days = previewDays[rating] ?? 1
+                                            let dayLabel = days < 1 ? "< 1 天" : "\(Int(round(days))) 天"
+                                            Button {
+                                                let hadSketch = !answerSketchEditor.allStrokes().isEmpty
+                                                _ = model.submitMemoryReview(
+                                                    cardID: card.id,
+                                                    rating: rating,
+                                                    hintLevel: hintLevel,
+                                                    hadHandwrittenAttempt: hadSketch,
+                                                    trainingMode: reviewMode == .dueReview ? "due" : "continuous"
+                                                )
+                                                resetCardInteractionState()
+                                                advanceToNextCard(after: card.id)
+                                            } label: {
+                                                VStack(spacing: 2) {
+                                                    Text(rating.shortLabel)
+                                                        .font(.caption.weight(.semibold))
+                                                    Text(dayLabel)
+                                                        .font(.caption2)
+                                                        .opacity(0.85)
+                                                }
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 8)
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .tint(ratingColor(rating))
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    .frame(maxWidth: 660)
+                } else {
+                    YuewenEmptyState(
+                        icon: "checkmark.seal",
+                        title: "今日待复习已全部完成",
+                        subtitle: "切换至「连续巩固」或点右上角「制卡」新增记忆内容。"
+                    )
+                    .frame(maxWidth: 520)
                 }
-                .padding(24)
-                .frame(maxWidth: 820)
-                .frame(maxWidth: .infinity)
             }
-        } else {
-            ContentUnavailableView(
-                "今日到期复习已完成",
-                systemImage: "sparkles",
-                description: Text("你可切换到「卡片与遮挡库」查看全部材料，或在阅读文章时把生词、概念与自由遮挡区域加入训练队列。")
-            )
+            .padding(22)
+            .frame(maxWidth: .infinity)
         }
     }
 
-    // MARK: - 卡片库与自由遮挡浏览
+    // MARK: - 卡片库
 
-    private var cardsAndOcclusionsBrowser: some View {
+    private var deckLibraryPane: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                TextField("筛选记忆卡片...", text: $cardSearchText)
+                    .textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+            .padding(14)
+
+            let cards = model.memoryManager.cards.filter { card in
+                let q = cardSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !q.isEmpty else { return true }
+                return card.title.localizedCaseInsensitiveContains(q)
+                    || card.promptText.localizedCaseInsensitiveContains(q)
+                    || card.answerText.localizedCaseInsensitiveContains(q)
+            }
+
+            if cards.isEmpty {
+                YuewenEmptyState(icon: "rectangle.stack", title: "暂无记忆卡片", subtitle: "阅读取词后点「记忆」，或使用自由遮挡制卡。")
+            } else {
+                List {
+                    ForEach(cards) { card in
+                        Button {
+                            selectedCardID = card.id
+                            resetCardInteractionState()
+                            selectedTab = .reviewStage
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(card.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                    Spacer()
+                                    YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.inkJade)
+                                    Text("间隔 \(card.fsrsState.scheduledDays) 天")
+                                        .font(.caption2)
+                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                }
+                                Text(card.promptText)
+                                    .font(.caption)
+                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                model.deleteMemoryCard(id: card.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+            }
+        }
+    }
+
+    // MARK: - 学习档案（循证真实记录统计）
+
+    private var learningAnalyticsPane: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("全部记忆材料（\(model.memoryManager.cards.count)）")
+            VStack(alignment: .leading, spacing: 14) {
+                let evals = model.memoryManager.evaluateAbilityDimensions()
+                Text("学习能力维度的训练记录（共 \(model.memoryManager.reviewLogs.count) 次练习）")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
 
-                if model.memoryManager.cards.isEmpty {
-                    YuewenPaperCard {
-                        Text("暂无记忆卡片。可在阅读选词卡片点「加入记忆」，或在知识节点中一键生成，也可导入「个人词典」词条。")
-                            .font(.callout)
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                    }
-                } else {
-                    ForEach(model.memoryManager.cards) { card in
-                        YuewenPaperCard(cornerRadius: 12, padding: 12) {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text(card.title).font(.headline)
-                                        YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.sumiInk)
-                                        YuewenBadge(card.targetDimension.title, tint: YuewenTheme.Colors.scholarAmber)
-                                    }
-                                    Text(card.promptText)
-                                        .font(.caption)
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                        .lineLimit(2)
-                                    Text(String(format: "稳定性 S=%.1fd · 难度 D=%.1f · 下次：%@", card.fsrsState.stability, card.fsrsState.difficulty, card.fsrsState.dueAt.formatted(date: .abbreviated, time: .shortened)))
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                }
-                                Spacer()
-                                Button(role: .destructive) {
-                                    model.deleteMemoryCard(id: card.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                    }
-                }
-
-                if !model.memoryManager.occlusions.isEmpty {
-                    Text("自由遮挡区域（\(model.memoryManager.occlusions.count)）")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.top, 8)
-                    ForEach(model.memoryManager.occlusions) { mask in
-                        YuewenPaperCard(cornerRadius: 12, padding: 12) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("\(mask.label) · P\(mask.pageIndex + 1)")
-                                        .font(.callout.weight(.semibold))
-                                    if !mask.answerNote.isEmpty {
-                                        Text("背诵要点：\(mask.answerNote)")
-                                            .font(.caption)
-                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                    }
-                                }
-                                Spacer()
-                                Button("定位该页") {
-                                    model.navigateToSourceCitation(
-                                        documentFingerprint: mask.documentFingerprint,
-                                        pageIndex: mask.pageIndex
-                                    )
-                                }
-                                .buttonStyle(.bordered)
-                                Button(role: .destructive) {
-                                    model.removeOcclusionMask(id: mask.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(22)
-        }
-    }
-
-    // MARK: - 循证多维能力评价（第 13.16 节）
-
-    private var abilityAssessmentPane: some View {
-        let eval = model.memoryManager.evaluateAbilityDimensions()
-
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("循证能力评估矩阵（无真实训练证据维度严禁虚构，始终如实标明「尚未评估」）")
-                    .font(.caption)
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
                     ForEach(MemoryAbilityDimension.allCases) { dim in
-                        let status = eval[dim] ?? .unassessed
-                        YuewenPaperCard {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text(dim.title)
-                                        .font(.headline)
-                                    Spacer()
-                                    if case .unassessed = status {
-                                        YuewenBadge("尚未评估", tint: YuewenTheme.Colors.secondaryText)
-                                    } else {
-                                        YuewenBadge("有实证记录", tint: YuewenTheme.Colors.sageVerified)
-                                    }
-                                }
-
+                        let status = evals[dim] ?? .unassessed
+                        YuewenPaperCard(cornerRadius: 12, padding: 14) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(dim.title)
+                                    .font(.subheadline.weight(.semibold))
                                 Text(status.displaySummary)
-                                    .font(.title3.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(YuewenTheme.Colors.sumiInk)
-
-                                if case .assessed(let count, let indepRate, let assistedRate) = status {
-                                    Text(String(format: "总练习 %d 次 · 无提示独立 %.0f%% · 借助提示 %.0f%%", count, indepRate * 100, assistedRate * 100))
-                                        .font(.caption)
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                } else {
-                                    Text("完成对应能力类型的记忆提取练习后自动建立评估证据。")
-                                        .font(.caption)
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !model.memoryManager.reviewLogs.isEmpty {
-                    Text("最近不可变训练日志（\(min(20, model.memoryManager.reviewLogs.count)) / \(model.memoryManager.reviewLogs.count)）")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.top, 8)
-                    ForEach(model.memoryManager.reviewLogs.prefix(20)) { log in
-                        YuewenPaperCard(cornerRadius: 10, padding: 10) {
-                            HStack {
-                                YuewenBadge(log.userRating.shortLabel, tint: colorForRating(log.userRating))
-                                Text("\(log.evaluatedDimension.title) · \(log.hintLevelUsed.title)")
                                     .font(.caption)
-                                Spacer()
-                                Text(log.hadHandwrittenAttempt ? "含手写" : "纯思考")
-                                    .font(.caption2)
                                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                Text(String(format: "→ %.0fd (%@)", log.scheduledNextDays, log.algorithmVersion))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(YuewenTheme.Colors.sumiInk)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
             }
-            .padding(22)
+            .padding(18)
         }
     }
 
-    private func colorForRating(_ rating: MemoryReviewRating) -> Color {
+    private func resetCardInteractionState() {
+        hintLevel = .none
+        showFullAnswer = false
+        showScratchpad = false
+        answerSketchEditor.clearAll()
+        sketchRevision += 1
+    }
+
+    private func advanceToNextCard(after reviewedID: UUID) {
+        let next = activeQueue.first(where: { $0.id != reviewedID })
+        selectedCardID = next?.id
+    }
+
+    private func ratingColor(_ rating: MemoryReviewRating) -> Color {
         switch rating {
         case .again: return YuewenTheme.Colors.vermilionSeal
         case .hard: return YuewenTheme.Colors.scholarAmber
-        case .good: return YuewenTheme.Colors.sageVerified
-        case .easy: return YuewenTheme.Colors.sumiInk
+        case .good: return YuewenTheme.Colors.inkJade
+        case .easy: return YuewenTheme.Colors.sageVerified
         }
     }
 }
