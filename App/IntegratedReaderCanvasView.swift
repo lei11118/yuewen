@@ -622,10 +622,10 @@ private final class ArcPalettePassthroughView: UIView {
 /// 统一承接 UIPencilInteraction（双击/Pro挤压）、UIHoverGestureRecognizer（悬停预览与弧盘边缘滑延）、
 /// 双指撤销/三指重做及 UIScribbleInteraction，确保悬停穿过工具盘按钮时也绝不丢帧。
 @MainActor
-final class WorkspaceStageViewController: UIViewController, UIPencilInteractionDelegate, UIScribbleInteractionDelegate {
+public final class WorkspaceStageViewController: UIViewController, UIPencilInteractionDelegate, UIScribbleInteractionDelegate {
     let pdfCoordinator: IntegratedPDFWorkspaceView.Coordinator
-    let pdfView: PDFView
-    let arcController: ArcPaletteController
+    public let pdfView: PDFView
+    public let arcController: ArcPaletteController
 
     var gesturePreferences = PencilGesturePreferences()
     var activeBrushHex: String = "#1E293B"
@@ -666,7 +666,7 @@ final class WorkspaceStageViewController: UIViewController, UIPencilInteractionD
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func viewDidLoad() {
+    public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
@@ -711,7 +711,7 @@ final class WorkspaceStageViewController: UIViewController, UIPencilInteractionD
         setupInteractionsAndGestures()
     }
 
-    override func viewDidLayoutSubviews() {
+    public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         arcController.containerBounds = view.bounds
     }
@@ -811,14 +811,14 @@ final class WorkspaceStageViewController: UIViewController, UIPencilInteractionD
 
     // MARK: - UIPencilInteractionDelegate (Double-Tap & Apple Pencil Pro Squeeze)
 
-    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+    public func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
         let loc = tap.hoverPose?.location ?? lastHoverPoint ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         lastHoverPoint = loc
         let resolved = resolveAction(userPref: gesturePreferences.doubleTapAction, systemPreferred: UIPencilInteraction.preferredTapAction)
         onExecutePencilShortcut(resolved, loc, view.bounds)
     }
 
-    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+    public func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
         let loc = squeeze.hoverPose?.location ?? lastHoverPoint ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         lastHoverPoint = loc
         let resolved = resolveAction(userPref: gesturePreferences.squeezeAction, systemPreferred: UIPencilInteraction.preferredSqueezeAction)
@@ -864,7 +864,7 @@ final class WorkspaceStageViewController: UIViewController, UIPencilInteractionD
 
     // MARK: - UIScribbleInteractionDelegate
 
-    nonisolated func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
+    public nonisolated func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
         false
     }
 
