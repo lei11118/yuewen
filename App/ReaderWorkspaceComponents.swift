@@ -1,5 +1,6 @@
 import PDFKit
 import SwiftUI
+import UIKit
 
 enum ReaderInspectorTab: String, CaseIterable, Identifiable {
     case translateAndDict = "译注"
@@ -415,9 +416,17 @@ struct ReaderTopStrip: View {
 
 // MARK: - 页码与书签内联弹出面板（零阻断页面阅读）
 
+private enum NavPopoverTab: String, CaseIterable, Identifiable {
+    case pageAndZoom = "页码缩放"
+    case outline = "目录"
+    case bookmarks = "书签"
+    var id: String { rawValue }
+}
+
 private struct PageJumpAndBookmarksPopover: View {
     @Bindable var model: PrototypeWorkspaceModel
     @Binding var isPresented: Bool
+    @State private var selectedTab: NavPopoverTab = .pageAndZoom
     @State private var sliderValue: Double = 1
 
     private var totalPages: Int {
@@ -426,87 +435,205 @@ private struct PageJumpAndBookmarksPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("页面跳转与书签")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("第 \(Int(sliderValue)) / \(totalPages) 页")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+            Picker("导航分页", selection: $selectedTab) {
+                ForEach(NavPopoverTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
             }
+            .pickerStyle(.segmented)
 
-            if totalPages > 1 {
-                Slider(
-                    value: $sliderValue,
-                    in: 1...Double(totalPages),
-                    step: 1
-                ) { editing in
-                    if !editing {
-                        model.jumpToPage(Int(sliderValue) - 1)
+            switch selectedTab {
+            case .pageAndZoom:
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("第 \(Int(sliderValue)) / \(totalPages) 页")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                        Spacer()
+                        Text("缩放 \(Int(round(model.currentZoomScale * 100)))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(YuewenTheme.Colors.inkJade)
                     }
-                }
-                .tint(YuewenTheme.Colors.inkJade)
-            }
 
-            HStack(spacing: 8) {
-                Button("首页") {
-                    model.jumpToPage(0)
-                    isPresented = false
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                    if totalPages > 1 {
+                        Slider(value: $sliderValue, in: 1...Double(totalPages), step: 1) { editing in
+                            if !editing { model.jumpToPage(Int(sliderValue) - 1) }
+                        }
+                        .tint(YuewenTheme.Colors.inkJade)
+                    }
 
-                Button("末页") {
-                    model.jumpToPage(totalPages - 1)
-                    isPresented = false
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Spacer()
-
-                Button {
-                    model.jumpToPage(Int(sliderValue) - 1)
-                    isPresented = false
-                } label: {
-                    Text("前往")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(YuewenTheme.Colors.inkJade)
-                .controlSize(.small)
-            }
-
-            Divider()
-
-            let marks = model.currentBookmarks.sorted()
-            if marks.isEmpty {
-                Text("暂无书签，点顶栏书签图标即可收藏当前页")
-                    .font(.caption)
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-            } else {
-                Text("已标记页码")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(marks, id: \.self) { p in
-                            Button("第 \(p + 1) 页") {
-                                model.jumpToPage(p)
-                                isPresented = false
-                            }
+                        Button("首页") {
+                            model.jumpToPage(0)
+                            isPresented = false
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("末页") {
+                            model.jumpToPage(totalPages - 1)
+                            isPresented = false
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+
+                        Button("前往") {
+                            model.jumpToPage(Int(sliderValue) - 1)
+                            isPresented = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(YuewenTheme.Colors.inkJade)
+                        .controlSize(.small)
+                    }
+
+                    if model.currentMediaFormat == .pdf {
+                        Divider()
+                        Text("页面视图比例")
                             .font(.caption.weight(.medium))
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                        HStack(spacing: 6) {
+                            zoomPresetButton("适应", scale: nil)
+                            zoomPresetButton("100%", scale: 1.0)
+                            zoomPresetButton("125%", scale: 1.25)
+                            zoomPresetButton("150%", scale: 1.5)
                         }
                     }
+                }
+
+            case .outline:
+                if model.currentMediaFormat == .epub, let book = model.currentEPUBBook {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(book.chapters) { ch in
+                                Button {
+                                    model.updateEPUBChapterLayer(chapterIndex: ch.index)
+                                    isPresented = false
+                                } label: {
+                                    HStack {
+                                        Text(ch.title)
+                                            .font(.caption.weight(ch.index == model.activePageIndex ? .semibold : .regular))
+                                            .foregroundStyle(ch.index == model.activePageIndex ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.primaryText)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 8)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                } else if model.pdfOutlineItems.isEmpty {
+                    YuewenEmptyState(
+                        icon: "list.bullet.indent",
+                        title: "无内嵌目录大纲",
+                        subtitle: "该 PDF 未包含书签目录树，可使用页码滑块与书签定位。"
+                    )
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(model.pdfOutlineItems) { item in
+                                Button {
+                                    model.jumpToPage(item.pageIndex)
+                                    isPresented = false
+                                } label: {
+                                    HStack {
+                                        Text(item.title)
+                                            .font(.caption.weight(item.pageIndex == model.activePageIndex ? .semibold : .regular))
+                                            .foregroundStyle(item.pageIndex == model.activePageIndex ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.primaryText)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text("P\(item.pageIndex + 1)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    }
+                                    .padding(.leading, CGFloat(item.level) * 12)
+                                    .padding(.vertical, 5)
+                                    .padding(.horizontal, 6)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                }
+
+            case .bookmarks:
+                let marks = model.currentBookmarks.sorted()
+                HStack {
+                    Text("已收藏页码 (\(marks.count))")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    Spacer()
+                    Button(model.currentBookmarks.contains(model.activePageIndex) ? "取消本页" : "收藏本页") {
+                        model.toggleCurrentPageBookmark()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .tint(YuewenTheme.Colors.vermilionSeal)
+                }
+
+                if marks.isEmpty {
+                    YuewenEmptyState(icon: "bookmark", title: "暂无书签", subtitle: "点击上方「收藏本页」或顶栏书签图标标记重点页面。")
+                } else {
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            ForEach(marks, id: \.self) { p in
+                                Button {
+                                    model.jumpToPage(p)
+                                    isPresented = false
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "bookmark.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(YuewenTheme.Colors.vermilionSeal)
+                                        Text("第 \(p + 1) 页")
+                                            .font(.caption.weight(.medium))
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                            .font(.caption2)
+                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 190)
                 }
             }
         }
         .padding(14)
-        .frame(width: 280)
+        .frame(width: 310)
         .onAppear {
             sliderValue = Double(model.activePageIndex + 1)
         }
+    }
+
+    private func zoomPresetButton(_ title: String, scale: CGFloat?) -> some View {
+        let isActive: Bool = if let scale {
+            abs(model.currentZoomScale - scale) < 0.08
+        } else {
+            model.requestedZoomScale == nil
+        }
+        return Button(title) {
+            model.setPDFZoomPreset(scale)
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(isActive ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.paperSurface, in: Capsule())
+        .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+        .foregroundStyle(isActive ? Color.white : YuewenTheme.Colors.primaryText)
+        .buttonStyle(.plain)
     }
 }
 
@@ -610,6 +737,23 @@ struct BottomInkDock: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("框选自由遮挡")
                 .accessibilityIdentifier("reader.occlusionToggle")
+
+                // 几何图形规整开关
+                Button {
+                    model.geometryAssistEnabled.toggle()
+                } label: {
+                    Image(systemName: "ruler")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(model.geometryAssistEnabled ? Color.white : YuewenTheme.Colors.primaryText)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            model.geometryAssistEnabled ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.railSurface,
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("几何规整")
+                .accessibilityIdentifier("reader.geometryToggle")
 
                 // 防误触 / 仅 Pencil 开关
                 Button {
@@ -904,9 +1048,47 @@ struct ReaderInspectorDrawerView: View {
                 }
             }
 
-            Text("对照左侧原页修订识别文本，仅修正当前页输出。")
-                .font(.caption2)
-                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+            HStack(spacing: 6) {
+                Button {
+                    Task {
+                        await model.rerunOCRForCurrentPage()
+                        syncOCRDraft()
+                        ocrSavedNotice = false
+                    }
+                } label: {
+                    Label("重新识别", systemImage: "viewfinder")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button {
+                    model.clearOCRCorrectionForCurrentPage()
+                    syncOCRDraft()
+                    ocrSavedNotice = false
+                } label: {
+                    Text("还原原文")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button {
+                    UIPasteboard.general.string = ocrDraftText
+                    ocrSavedNotice = true
+                } label: {
+                    Text("复制")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Spacer()
+
+                Text("\(ocrDraftText.count) 字符")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+            }
 
             TextEditor(text: $ocrDraftText)
                 .font(.callout)
@@ -916,7 +1098,7 @@ struct ReaderInspectorDrawerView: View {
 
             HStack {
                 if ocrSavedNotice {
-                    Text("已保存修订")
+                    Text("已生效")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(YuewenTheme.Colors.sageVerified)
                 }

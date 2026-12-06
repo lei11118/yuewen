@@ -19,6 +19,8 @@ public struct KnowledgeStudioView: View {
     @State private var newRelationLabel: String = "推导"
     @State private var newRelationDirected: Bool = true
     @State private var graphScopeGlobal: Bool = false
+    @State private var nodeSearchText: String = ""
+    @State private var newTagText: String = ""
 
     // 本地防抖草稿，避免逐字持久化与快照爆炸
     @State private var draftTitle: String = ""
@@ -38,9 +40,30 @@ public struct KnowledgeStudioView: View {
     }
 
     private var filteredNodes: [KnowledgeNodeRecord] {
-        let all = model.knowledgeManager.nodes
-        if selectedFolder == "全部" { return all }
-        return all.filter { $0.folderName == selectedFolder }
+        let byFolder = selectedFolder == "全部"
+            ? model.knowledgeManager.nodes
+            : model.knowledgeManager.nodes.filter { $0.folderName == selectedFolder }
+        let query = nodeSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return byFolder }
+        return byFolder.filter { node in
+            if node.title.localizedCaseInsensitiveContains(query)
+                || node.folderName.localizedCaseInsensitiveContains(query)
+                || node.tags.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
+                return true
+            }
+            return node.blocks.contains { block in
+                switch block.payload {
+                case .paragraph(let text):
+                    return text.localizedCaseInsensitiveContains(query)
+                case .sourceQuote(let snapshot):
+                    return snapshot.quotedText.localizedCaseInsensitiveContains(query)
+                case .formulaText(let expr):
+                    return expr.localizedCaseInsensitiveContains(query)
+                case .handwritingSketch:
+                    return false
+                }
+            }
+        }
     }
 
     private var folderList: [String] {
@@ -61,7 +84,7 @@ public struct KnowledgeStudioView: View {
             let isWide = geo.size.width >= 820
             let canShowThreePanes = geo.size.width >= 1060
             VStack(spacing: 0) {
-                headerBar(isWide: isWide)
+                headerBar(isWide: isWide, canShowThreePanes: canShowThreePanes)
                 Divider().overlay(YuewenTheme.Colors.hairlineBorder)
 
                 if isWide {
@@ -148,7 +171,7 @@ public struct KnowledgeStudioView: View {
 
     // MARK: - 极简头部
 
-    private func headerBar(isWide: Bool) -> some View {
+    private func headerBar(isWide: Bool, canShowThreePanes: Bool) -> some View {
         HStack(spacing: 12) {
             Text("智库")
                 .font(.title3.weight(.bold))
@@ -159,8 +182,14 @@ public struct KnowledgeStudioView: View {
             Spacer()
 
             if isWide {
+                let graphVisible = showGraphPane && (canShowThreePanes || !showDirectoryPane)
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) { showDirectoryPane.toggle() }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showDirectoryPane.toggle()
+                        if showDirectoryPane && !canShowThreePanes {
+                            showGraphPane = false
+                        }
+                    }
                 } label: {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 14))
@@ -170,14 +199,24 @@ public struct KnowledgeStudioView: View {
                 .controlSize(.small)
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) { showGraphPane.toggle() }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        if graphVisible {
+                            showGraphPane = false
+                        } else {
+                            showGraphPane = true
+                            if !canShowThreePanes {
+                                showDirectoryPane = false
+                            }
+                        }
+                    }
                 } label: {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 14))
-                        .foregroundStyle(showGraphPane ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.secondaryText)
+                    Label("图谱", systemImage: "point.3.connected.trianglepath.dotted")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(graphVisible ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.secondaryText)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityIdentifier("knowledge.graphToggle")
             }
 
             if let node = activeNode {
@@ -214,6 +253,29 @@ public struct KnowledgeStudioView: View {
 
     private var leftSidebar: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                TextField("搜索标题或标签...", text: $nodeSearchText)
+                    .font(.caption)
+                    .textFieldStyle(.plain)
+                if !nodeSearchText.isEmpty {
+                    Button { nodeSearchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(YuewenTheme.Colors.deskBackground, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(folderList, id: \.self) { folder in
@@ -236,7 +298,6 @@ public struct KnowledgeStudioView: View {
                 }
                 .padding(.horizontal, 12)
             }
-            .padding(.top, 10)
 
             List {
                 ForEach(filteredNodes) { node in
@@ -321,6 +382,51 @@ public struct KnowledgeStudioView: View {
                             Spacer()
                         }
 
+                        // #标签 栏
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(node.tags, id: \.self) { tag in
+                                    HStack(spacing: 4) {
+                                        Text("#\(tag)")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                        Button {
+                                            var updated = node
+                                            updated.tags.removeAll { $0 == tag }
+                                            model.persistKnowledgeNode(updated, createSnapshot: false)
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 8, weight: .bold))
+                                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(YuewenTheme.Colors.inkJade.opacity(0.09), in: Capsule())
+                                }
+
+                                HStack(spacing: 4) {
+                                    TextField("+ 标签", text: $newTagText)
+                                        .font(.caption2)
+                                        .frame(width: 74)
+                                        .accessibilityIdentifier("knowledge.tagField")
+                                        .onSubmit { appendTag(to: node) }
+                                    if !newTagText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Button("添加") { appendTag(to: node) }
+                                            .font(.caption2.weight(.semibold))
+                                            .buttonStyle(.plain)
+                                            .foregroundStyle(YuewenTheme.Colors.inkJade)
+                                            .accessibilityIdentifier("knowledge.addTagBtn")
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(YuewenTheme.Colors.paperSurface, in: Capsule())
+                                .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                            }
+                        }
+
                         Divider()
 
                         ForEach(node.blocks) { block in
@@ -368,6 +474,16 @@ public struct KnowledgeStudioView: View {
                             .controlSize(.small)
                         }
                         .padding(.top, 4)
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("关联节点")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            relationLinkerCard(for: node)
+                            relatedPairsList(for: node)
+                        }
                     }
                     .padding(24)
                     .frame(maxWidth: 740, alignment: .leading)
@@ -581,81 +697,113 @@ public struct KnowledgeStudioView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
-                        let others = model.knowledgeManager.nodes.filter { $0.id != node.id }
-                        if others.isEmpty {
-                            Text("创建第 2 个节点后可手动关联。")
-                                .font(.caption2)
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        } else {
-                            Picker("目标", selection: Binding(
-                                get: { newRelationTargetID ?? others[0].id },
-                                set: { newRelationTargetID = $0 }
-                            )) {
-                                ForEach(others) { other in
-                                    Text(other.title).tag(other.id)
-                                }
-                            }
-                            .pickerStyle(.menu)
-
-                            HStack(spacing: 6) {
-                                TextField("关系词（推导/对比/前置）", text: $newRelationLabel)
-                                    .font(.caption)
-                                    .textFieldStyle(.roundedBorder)
-                                Toggle("有向", isOn: $newRelationDirected)
-                                    .font(.caption2)
-                                    .toggleStyle(.button)
-                            }
-
-                            Button("添加人工关联") {
-                                let targetID = newRelationTargetID ?? others[0].id
-                                model.createManualKnowledgeRelation(
-                                    from: node.id,
-                                    to: targetID,
-                                    label: newRelationLabel,
-                                    isDirected: newRelationDirected
-                                )
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.borderedProminent)
-                            .tint(YuewenTheme.Colors.inkJade)
-                        }
+                        relationLinkerCard(for: node)
                     }
                 }
                 .padding(.horizontal, 14)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        let pairs = model.knowledgeManager.relatedNodes(for: node.id)
-                        ForEach(pairs, id: \.relation.id) { pair in
-                            HStack {
-                                Text(pair.relation.predicateLabel)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(YuewenTheme.Colors.inkJade)
-                                Text(pair.relation.isDirected ? "→" : "↔")
-                                    .font(.caption2)
-                                Button(pair.other.title) {
-                                    model.selectedKnowledgeNodeID = pair.other.id
-                                }
-                                .font(.caption.weight(.medium))
-                                Spacer()
-                                Button {
-                                    model.deleteKnowledgeRelation(id: pair.relation.id)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.caption2)
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(YuewenTheme.Colors.deskBackground, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                    .padding(.horizontal, 14)
+                    relatedPairsList(for: node)
+                        .padding(.horizontal, 14)
                 }
             }
             Spacer(minLength: 0)
+        }
+    }
+
+    private func appendTag(to node: KnowledgeNodeRecord) {
+        let clean = newTagText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        newTagText = ""
+        guard !node.tags.contains(clean) else { return }
+        var updated = node
+        updated.tags.append(clean)
+        model.persistKnowledgeNode(updated, createSnapshot: false)
+    }
+
+    @ViewBuilder
+    private func relationLinkerCard(for node: KnowledgeNodeRecord) -> some View {
+        let others = model.knowledgeManager.nodes.filter { $0.id != node.id }
+        if others.isEmpty {
+            Text("创建第 2 个节点后可手动关联。")
+                .font(.caption2)
+                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Picker("目标", selection: Binding(
+                        get: { newRelationTargetID ?? others[0].id },
+                        set: { newRelationTargetID = $0 }
+                    )) {
+                        ForEach(others) { other in
+                            Text(other.title).tag(other.id)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Spacer(minLength: 4)
+
+                    Toggle("有向", isOn: $newRelationDirected)
+                        .font(.caption2)
+                        .toggleStyle(.button)
+                        .controlSize(.small)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("关系词（推导/对比/前置）", text: $newRelationLabel)
+                        .font(.caption)
+                        .textFieldStyle(.roundedBorder)
+
+                    Button("添加关联") {
+                        let targetID = newRelationTargetID ?? others[0].id
+                        model.createManualKnowledgeRelation(
+                            from: node.id,
+                            to: targetID,
+                            label: newRelationLabel,
+                            isDirected: newRelationDirected
+                        )
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(YuewenTheme.Colors.inkJade)
+                    .accessibilityIdentifier("knowledge.addRelationBtn")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relatedPairsList(for node: KnowledgeNodeRecord) -> some View {
+        let pairs = model.knowledgeManager.relatedNodes(for: node.id)
+        if !pairs.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(pairs, id: \.relation.id) { pair in
+                    HStack {
+                        Text(pair.relation.predicateLabel)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(YuewenTheme.Colors.inkJade)
+                        Text(pair.relation.isDirected ? "→" : "↔")
+                            .font(.caption2)
+                        Button(pair.other.title) {
+                            model.selectedKnowledgeNodeID = pair.other.id
+                        }
+                        .font(.caption.weight(.medium))
+                        Spacer()
+                        Button {
+                            model.deleteKnowledgeRelation(id: pair.relation.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(YuewenTheme.Colors.deskBackground, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
     }
 

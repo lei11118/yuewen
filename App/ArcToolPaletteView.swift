@@ -321,7 +321,11 @@ public struct ArcToolPaletteOverlayView: View {
                 } else {
                     Image(systemName: slot.kind.iconName)
                         .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.white : YuewenTheme.Colors.primaryText)
+                        .foregroundStyle(
+                            isSelected
+                                ? Color.white
+                                : YuewenTheme.Colors.primaryText.opacity(disabledAction ? 0.30 : 1.0)
+                        )
                 }
             }
             .frame(width: d + 8, height: d + 8)
@@ -332,7 +336,7 @@ public struct ArcToolPaletteOverlayView: View {
         .accessibilityIdentifier("arc.slot.\(slot.kind.rawValue)")
         .disabled(!revealed || disabledAction)
         .scaleEffect(revealed ? (isHovered ? 1.15 : (isSelected ? 1.07 : 1.0)) : 0.35)
-        .opacity(revealed ? (disabledAction ? 0.34 : 1.0) : 0.0)
+        .opacity(revealed ? 1.0 : 0.0)
         .animation(.spring(response: 0.21, dampingFraction: 0.72), value: revealed)
         .animation(.easeOut(duration: 0.11), value: isHovered)
         .animation(.easeOut(duration: 0.14), value: isSelected)

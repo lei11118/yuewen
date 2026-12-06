@@ -22,6 +22,13 @@ public struct MemoryStudioView: View {
     @State private var newKind: MemoryMaterialKind = .concept
     @State private var newDimension: MemoryAbilityDimension = .activeRecall
     @State private var cardSearchText: String = ""
+    @State private var editingCard: MemoryCardRecord?
+    @State private var editTitle: String = ""
+    @State private var editPrompt: String = ""
+    @State private var editHint: String = ""
+    @State private var editAnswer: String = ""
+    @State private var editKind: MemoryMaterialKind = .concept
+    @State private var editDimension: MemoryAbilityDimension = .activeRecall
 
     private enum MemoryStudioTab: String, CaseIterable, Identifiable {
         case reviewStage = "今日待学"
@@ -123,6 +130,62 @@ public struct MemoryStudioView: View {
                 }
             }
         }
+        .sheet(item: $editingCard) { card in
+            NavigationStack {
+                Form {
+                    Section("卡片信息") {
+                        LabeledContent("标题") {
+                            TextField("标题", text: $editTitle)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        Picker("类型", selection: $editKind) {
+                            ForEach(MemoryMaterialKind.allCases) { k in
+                                Text(k.title).tag(k)
+                            }
+                        }
+                        Picker("训练维度", selection: $editDimension) {
+                            ForEach(MemoryAbilityDimension.allCases) { d in
+                                Text(d.title).tag(d)
+                            }
+                        }
+                    }
+                    Section("正面提问") {
+                        TextEditor(text: $editPrompt)
+                            .frame(minHeight: 72)
+                    }
+                    Section("一阶提示（可选）") {
+                        TextField("关键词或语境提示", text: $editHint)
+                    }
+                    Section("参考答案 / 推导") {
+                        TextEditor(text: $editAnswer)
+                            .frame(minHeight: 92)
+                    }
+                }
+                .navigationTitle("编辑记忆卡")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { editingCard = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            var updated = card
+                            updated.title = editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? card.title
+                                : editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            updated.promptText = editPrompt
+                            let cleanHint = editHint.trimmingCharacters(in: .whitespacesAndNewlines)
+                            updated.hints = cleanHint.isEmpty ? [] : [cleanHint]
+                            updated.answerText = editAnswer
+                            updated.materialKind = editKind
+                            updated.targetDimension = editDimension
+                            model.saveMemoryCard(updated)
+                            editingCard = nil
+                        }
+                        .disabled(editPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - 顶部栏
@@ -194,6 +257,22 @@ public struct MemoryStudioView: View {
                                 YuewenBadge(card.materialKind.title, tint: YuewenTheme.Colors.inkJade)
                                 YuewenBadge(card.targetDimension.title, tint: YuewenTheme.Colors.sumiInk)
                                 Spacer()
+                                Button {
+                                    editTitle = card.title
+                                    editPrompt = card.promptText
+                                    editHint = card.hints.first ?? ""
+                                    editAnswer = card.answerText
+                                    editKind = card.materialKind
+                                    editDimension = card.targetDimension
+                                    editingCard = card
+                                } label: {
+                                    Label("编辑", systemImage: "pencil")
+                                        .font(.caption2.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .accessibilityIdentifier("memory.editCard")
+
                                 if let snap = card.sourceSnapshot {
                                     Button("查看原文 · 第\(snap.pageIndex + 1)页 →") {
                                         model.navigateToSourceCitation(

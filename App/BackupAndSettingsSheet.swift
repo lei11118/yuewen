@@ -127,12 +127,18 @@ struct BackupAndSettingsSheet: View {
                 .controlSize(.small)
             }
 
-            TextField("API Base URL", text: $model.openAIConfig.baseURLString)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            TextField("模型名称", text: $model.openAIConfig.modelName)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            LabeledContent("接口地址") {
+                TextField("https://api.openai.com/v1", text: $model.openAIConfig.baseURLString)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .multilineTextAlignment(.trailing)
+            }
+            LabeledContent("模型名称") {
+                TextField("gpt-4o-mini", text: $model.openAIConfig.modelName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .multilineTextAlignment(.trailing)
+            }
             SecureField("API Key（安全保存在本机 Keychain）", text: $apiKeyInput)
 
             HStack {

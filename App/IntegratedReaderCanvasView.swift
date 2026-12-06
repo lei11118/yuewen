@@ -534,6 +534,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let restoreZoomScale: Double?
     public let jumpToPageToken: Int
     public let requestedPageIndex: Int
+    public let zoomRequestToken: Int
+    public let requestedZoomScale: CGFloat?
     public let onSelectTextAtPoint: @MainActor (Int, PDFPagePoint) -> Void
     public let onSelectTextRange: @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void
     public let onCanvasMutated: @MainActor () -> Void
@@ -562,6 +564,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         restoreZoomScale: Double? = nil,
         jumpToPageToken: Int = 0,
         requestedPageIndex: Int = 0,
+        zoomRequestToken: Int = 0,
+        requestedZoomScale: CGFloat? = nil,
         onSelectTextAtPoint: @escaping @MainActor (Int, PDFPagePoint) -> Void,
         onSelectTextRange: @escaping @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void,
         onCanvasMutated: @escaping @MainActor () -> Void,
@@ -589,6 +593,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.restoreZoomScale = restoreZoomScale
         self.jumpToPageToken = jumpToPageToken
         self.requestedPageIndex = requestedPageIndex
+        self.zoomRequestToken = zoomRequestToken
+        self.requestedZoomScale = requestedZoomScale
         self.onSelectTextAtPoint = onSelectTextAtPoint
         self.onSelectTextRange = onSelectTextRange
         self.onCanvasMutated = onCanvasMutated
@@ -634,6 +640,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private var lastIsAddingOcclusionMask: Bool = false
         private var lastRevisionToken: Int = -1
         private var lastJumpToken: Int = -1
+        private var lastZoomToken: Int = -1
         private var hasAppliedScrollRoutingOnce = false
         private var scaleDebounceTask: Task<Void, Never>?
         private var isProgrammaticNavigation = false
@@ -735,6 +742,12 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 jumpToPage(index: newParent.requestedPageIndex, in: pdfView)
             }
 
+            let zoomChanged = !urlChanged && (newParent.zoomRequestToken != lastZoomToken)
+            if zoomChanged {
+                lastZoomToken = newParent.zoomRequestToken
+                applyZoomPreset(newParent.requestedZoomScale, in: pdfView)
+            }
+
             let policyChanged = isInitialSetup || (lastInputPolicy != newParent.inputPolicy)
             let toolChanged = isInitialSetup || (lastToolMode != newParent.toolMode)
             let brushChanged = isInitialSetup
@@ -745,7 +758,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             let occlusionsChanged = isInitialSetup || (lastOcclusionMasks != newParent.occlusionMasks) || (lastIsAddingOcclusionMask != newParent.isAddingOcclusionMask)
             let revisionChanged = isInitialSetup || (lastRevisionToken != newParent.revisionToken)
 
-            guard urlChanged || jumpChanged || policyChanged || toolChanged || brushChanged || highlightsChanged || occlusionsChanged || revisionChanged || !hasAppliedScrollRoutingOnce else {
+            guard urlChanged || jumpChanged || zoomChanged || policyChanged || toolChanged || brushChanged || highlightsChanged || occlusionsChanged || revisionChanged || !hasAppliedScrollRoutingOnce else {
                 return
             }
 
@@ -800,6 +813,26 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
             if isInitialSetup {
                 lastJumpToken = newParent.jumpToPageToken
+                lastZoomToken = newParent.zoomRequestToken
+            }
+        }
+
+        private func applyZoomPreset(_ scale: CGFloat?, in pdfView: PDFView) {
+            isProgrammaticNavigation = true
+            if let scale, scale > 0.1 {
+                pdfView.autoScales = false
+                pdfView.scaleFactor = scale
+            } else {
+                pdfView.autoScales = true
+                pdfView.scaleFactor = max(0.5, pdfView.scaleFactorForSizeToFit)
+            }
+            overlayProvider.syncVisibleStrokes(forceInvalidate: true)
+            if let doc = pdfView.document, let currentPage = pdfView.currentPage {
+                parent.onReadingStateChanged(doc.index(for: currentPage), pdfView.scaleFactor)
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                self?.isProgrammaticNavigation = false
             }
         }
 

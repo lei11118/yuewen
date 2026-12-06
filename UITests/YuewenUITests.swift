@@ -16,9 +16,53 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.9)
         attachScreenshot(named: "01_reader_write_mode")
 
-        // 2. 唤起极简弧形工具盘（初始 4 槽紧凑排布，无笨重轨道管与多余小灰点）
+        // 1b. 解锁手指书写绘制真实 Metal 墨迹，验证撤销启用，再框选生成真实自由遮挡蒙版
+        let pencilOnlyBtn = app.buttons["reader.pencilOnlyToggle"]
+        if pencilOnlyBtn.waitForExistence(timeout: 2.0), pencilOnlyBtn.label == "仅 Pencil 书写" {
+            pencilOnlyBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let strokeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.56))
+        let strokeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.55))
+        strokeStart.press(forDuration: 0.05, thenDragTo: strokeEnd)
+        let stroke2Start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.62))
+        let stroke2End = app.coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.60))
+        stroke2Start.press(forDuration: 0.05, thenDragTo: stroke2End)
+        Thread.sleep(forTimeInterval: 0.35)
+
+        let undoBtn = app.buttons["reader.undoBtn"]
+        XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0) && undoBtn.isEnabled, "Undo button should enable after Metal stroke")
+
+        let occlusionBtn = app.buttons["reader.occlusionToggle"]
+        if occlusionBtn.waitForExistence(timeout: 2.0) {
+            occlusionBtn.tap()
+            Thread.sleep(forTimeInterval: 0.2)
+            let occStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.34))
+            let occEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.42))
+            occStart.press(forDuration: 0.06, thenDragTo: occEnd)
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        attachScreenshot(named: "01b_reader_ink_and_occlusion")
+
+        // 1c. 展开页码/缩放/目录/书签三标签导航浮窗并验证缩放预设
+        let pageJumpBtn = app.buttons["reader.pageJump"]
+        if pageJumpBtn.waitForExistence(timeout: 2.0) {
+            pageJumpBtn.tap()
+            Thread.sleep(forTimeInterval: 0.45)
+            attachScreenshot(named: "01c_reader_nav_popover")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.50)).tap()
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+
+        // 收起导航浮窗后验证底栏可见
         let arcBtn = app.buttons["reader.arcToggle"]
         XCTAssertTrue(arcBtn.waitForExistence(timeout: 3.0), "Bottom dock arc toggle should exist")
+        if !arcBtn.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.25)).tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+
+        // 2. 唤起极简弧形工具盘（初始 4 槽紧凑排布，无笨重轨道管与多余小灰点）
         arcBtn.tap()
         XCTAssertTrue(app.buttons["arc.slot.neutralPen"].waitForExistence(timeout: 2.0), "Arc slots should appear")
         Thread.sleep(forTimeInterval: 0.45)
@@ -106,23 +150,73 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "07_epub_reader")
 
-        // 7. 切换至「智库」验证摘录与多栏编辑台
+        // 7. 切换至「智库」验证摘录、标签编辑、人工关联与知识图谱
         let knowBtn = app.buttons["space.knowledge"]
         XCTAssertTrue(knowBtn.waitForExistence(timeout: 3.0))
         knowBtn.tap()
-        Thread.sleep(forTimeInterval: 0.55)
+        let newNodeBtn = app.buttons["knowledge.newNode"]
+        if newNodeBtn.waitForExistence(timeout: 2.5) {
+            newNodeBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let addRelBtn = app.buttons["knowledge.addRelationBtn"]
+        if addRelBtn.waitForExistence(timeout: 2.0) {
+            addRelBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let tagField = app.textFields["knowledge.tagField"]
+        if tagField.waitForExistence(timeout: 2.0) {
+            tagField.tap()
+            tagField.typeText("核心概念")
+            let addTagBtn = app.buttons["knowledge.addTagBtn"]
+            if addTagBtn.waitForExistence(timeout: 1.5) { addTagBtn.tap() }
+            if app.keyboards.buttons["Hide keyboard"].exists {
+                app.keyboards.buttons["Hide keyboard"].tap()
+            } else {
+                let saveSnap = app.buttons["knowledge.saveSnapshot"]
+                if saveSnap.exists { saveSnap.tap() }
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "08_knowledge_studio")
 
-        // 8. 切换至「记忆」并揭示答案检查 FSRS 四档复习按钮与参考译义
+        let graphToggleBtn = app.buttons["knowledge.graphToggle"]
+        if graphToggleBtn.waitForExistence(timeout: 2.0) {
+            graphToggleBtn.tap()
+            Thread.sleep(forTimeInterval: 0.45)
+            attachScreenshot(named: "08b_knowledge_graph")
+        }
+
+        // 8. 切换至「记忆」检查卡片编辑、FSRS 四档复习与 6 维度学习档案
         let memBtn = app.buttons["space.memory"]
         XCTAssertTrue(memBtn.waitForExistence(timeout: 3.0))
         memBtn.tap()
+        let editCardBtn = app.buttons["memory.editCard"]
+        if editCardBtn.waitForExistence(timeout: 2.0) {
+            editCardBtn.tap()
+            if app.navigationBars["编辑记忆卡"].waitForExistence(timeout: 2.0),
+               app.buttons["取消"].exists {
+                app.buttons["取消"].tap()
+            }
+        }
         let revealBtn = app.buttons["memory.revealAnswer"]
         if revealBtn.waitForExistence(timeout: 2.0) {
             revealBtn.tap()
         }
-        Thread.sleep(forTimeInterval: 0.55)
+        Thread.sleep(forTimeInterval: 0.5)
         attachScreenshot(named: "09_memory_studio")
+
+        let goodRatingBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '良好'")).firstMatch
+        if goodRatingBtn.waitForExistence(timeout: 1.5) {
+            goodRatingBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let analyticsTab = app.buttons["学习档案"]
+        if analyticsTab.waitForExistence(timeout: 2.0) {
+            analyticsTab.tap()
+            Thread.sleep(forTimeInterval: 0.45)
+            attachScreenshot(named: "09b_memory_analytics")
+        }
 
         // 9. 全局检索面板（搜索已采集词条 engineer，验证顶部对齐与实时命中）
         let searchBtn = app.buttons["space.search"]

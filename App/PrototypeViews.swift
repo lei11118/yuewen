@@ -30,7 +30,7 @@ public enum WorkspaceTool: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .readSelect: return "text.cursor"
         case .neutralPen: return "pencil.tip"
-        case .fountainPen: return "pencil.and.outline"
+        case .fountainPen: return "paintbrush.pointed"
         case .graphitePencil: return "pencil"
         case .highlighter: return "highlighter"
         case .eraser: return "eraser"
@@ -281,6 +281,8 @@ public struct PrototypeRootView: View {
                                 restoreZoomScale: model.restoreZoomScale,
                                 jumpToPageToken: model.jumpToPageToken,
                                 requestedPageIndex: model.requestedPageIndex,
+                                zoomRequestToken: model.zoomRequestToken,
+                                requestedZoomScale: model.requestedZoomScale,
                                 onSelectTextAtPoint: { pageIndex, pagePoint in
                                     model.handleTapSelection(pageIndex: pageIndex, pagePoint: pagePoint)
                                 },

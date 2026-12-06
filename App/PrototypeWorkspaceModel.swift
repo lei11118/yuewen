@@ -31,6 +31,13 @@ public enum YuewenAppSpace: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct PDFOutlineNode: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let pageIndex: Int
+    public let level: Int
+}
+
 public struct OpenDocumentTab: Identifiable, Hashable, Sendable {
     public let id: String
     public var title: String
@@ -82,10 +89,13 @@ public final class PrototypeWorkspaceModel {
     public var currentDocumentFingerprint: String = ""
     public var currentDocumentPageCount: Int = 1
     public var currentBookmarks: Set<Int> = []
+    public var pdfOutlineItems: [PDFOutlineNode] = []
     public var restorePageIndex: Int?
     public var restoreZoomScale: Double?
     public var jumpToPageToken: Int = 0
     public var requestedPageIndex: Int = 0
+    public var zoomRequestToken: Int = 0
+    public var requestedZoomScale: CGFloat?
     public var importErrorMessage: String?
 
     // 阅读与选区状态
@@ -423,7 +433,6 @@ public final class PrototypeWorkspaceModel {
             surroundingParagraph: contextSentence,
             sourceKind: .nativePDF
         )
-        showingInspectorDrawer = true
         Task { await translateCurrentSelection() }
     }
 
@@ -447,6 +456,7 @@ public final class PrototypeWorkspaceModel {
         currentDocumentFingerprint = fingerprint
         cachedPDFDocument = doc
         currentDocumentPageCount = max(1, doc?.pageCount ?? 1)
+        pdfOutlineItems = Self.extractPDFOutline(from: doc)
         currentBookmarks = bookmarks
         restorePageIndex = restorePage
         restoreZoomScale = restoreZoom
@@ -644,6 +654,57 @@ public final class PrototypeWorkspaceModel {
         jumpToPageToken += 1
     }
 
+    public func setPDFZoomPreset(_ scale: CGFloat?) {
+        requestedZoomScale = scale
+        if let scale {
+            currentZoomScale = scale
+        }
+        zoomRequestToken += 1
+    }
+
+    public func rerunOCRForCurrentPage() async {
+        guard currentMediaFormat == .pdf,
+              let doc = cachedPDFDocument ?? currentPDFURL.flatMap({ PDFDocument(url: $0) }) else {
+            return
+        }
+        cachedPDFDocument = doc
+        textExtractor.invalidateCache(documentFingerprint: currentDocumentFingerprint, pageIndex: activePageIndex)
+        ocrCorrectionsByPage.removeValue(forKey: activePageIndex)
+        await loadPageLayer(pageIndex: activePageIndex)
+    }
+
+    public func clearOCRCorrectionForCurrentPage() {
+        ocrCorrectionsByPage.removeValue(forKey: activePageIndex)
+    }
+
+    private static func extractPDFOutline(from document: PDFDocument?) -> [PDFOutlineNode] {
+        guard let doc = document, let root = doc.outlineRoot else { return [] }
+        var nodes: [PDFOutlineNode] = []
+        func walk(_ item: PDFOutline, level: Int) {
+            for i in 0..<item.numberOfChildren {
+                guard let child = item.child(at: i) else { continue }
+                let label = child.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !label.isEmpty, let page = child.destination?.page {
+                    let pageIdx = doc.index(for: page)
+                    if pageIdx >= 0 && pageIdx < doc.pageCount {
+                        nodes.append(
+                            PDFOutlineNode(
+                                id: "\(nodes.count)_\(pageIdx)_\(label)",
+                                title: label,
+                                pageIndex: pageIdx,
+                                level: level
+                            )
+                        )
+                    }
+                }
+                walk(child, level: min(3, level + 1))
+                if nodes.count >= 250 { return }
+            }
+        }
+        walk(root, level: 0)
+        return nodes
+    }
+
     // MARK: - 文字提取、OCR 纠错与选词翻译
 
     public func loadPageLayer(pageIndex: Int) async {
@@ -800,7 +861,14 @@ public final class PrototypeWorkspaceModel {
             "electrical": ("电的，电气的", "adj.", "/ɪˈlektrɪkl/", "物理学常见定语"),
             "charge": ("电荷；充电；费用", "n.", "/tʃɑːrdʒ/", "物理语境 electrical charge 指电荷"),
             "calibration": ("校准，标定", "n.", "/ˌkælɪˈbreɪʃn/", "测量与工程实验常用词"),
-            "retrieval": ("提取，检索", "n.", "/rɪˈtriːvl/", "学习科学：active retrieval 主动提取")
+            "retrieval": ("提取，检索", "n.", "/rɪˈtriːvl/", "学习科学：active retrieval 主动提取"),
+            "synaptic": ("突触的", "adj.", "/sɪˈnæptɪk/", "神经科学：synaptic pathways 突触通路"),
+            "polysemous": ("多义的", "adj.", "/pəˈlɪsɪməs/", "语言学：一词多义现象"),
+            "inference": ("推断，推理", "n.", "/ˈɪnfərəns/", "结合上下文语境语义推理"),
+            "passive": ("被动的，消极的", "adj.", "/ˈpæsɪv/", "对比：active retrieval 主动提取"),
+            "isolated": ("孤立的，单一的", "adj.", "/ˈaɪsəleɪtɪd/", "孤立词典释义往往忽略具体语境"),
+            "learners": ("学习者", "n.", "/ˈlɜːrnərz/", "复数名词"),
+            "consolidation": ("巩固，固化", "n.", "/kənˌsɒlɪˈdeɪʃn/", "记忆心理学：长时记忆巩固")
         ]
         guard let hit = glossary[key] else { return nil }
         return ContextTranslationResult(
@@ -1008,7 +1076,7 @@ public final class PrototypeWorkspaceModel {
         let card = memoryManager.createCard(
             title: String(sel.selectedNormalizedText.prefix(40)),
             promptText: "请独立回忆「\(sel.selectedNormalizedText)」的释义或核心要点",
-            hints: [sel.contextSentence.isEmpty ? "" : "语境句：\(sel.contextSentence)"].filter { !$0.isEmpty },
+            hints: [sel.contextSentence].filter { !$0.isEmpty },
             answerText: answer,
             materialKind: materialKind,
             targetDimension: dimension,
