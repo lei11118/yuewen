@@ -190,75 +190,59 @@ final class B3StrokeEngineTests: XCTestCase {
 
     func testArcPaletteGeometryInitialFourToolsAndEdgeOnlyHoverExtensionToFullCircle() {
         var palette = ArcPaletteStateMachine()
-        XCTAssertEqual(ArcPaletteStateMachine.innerRadius, 70.0)
-        XCTAssertEqual(ArcPaletteStateMachine.outerRadius, 128.0)
-        XCTAssertEqual(ArcPaletteStateMachine.allSlots.count, 8)
+        XCTAssertEqual(ArcPaletteStateMachine.innerRadius, 90.0)
+        XCTAssertEqual(ArcPaletteStateMachine.outerRadius, 146.0)
+        XCTAssertEqual(ArcPaletteStateMachine.allSlots.count, 9)
+        XCTAssertEqual(ArcPaletteStateMachine.outerSlots.count, 5)
 
         let bounds = CGRect(x: 0, y: 0, width: 1024, height: 1024)
         let center = CGPoint(x: 500, y: 500)
         palette.open(at: center, within: bounds)
 
-        // 1. 初始 180° 弧盘（[-215°, -35°]，右下持笔留白开口）只显示前 4 个核心工具，隐藏其余 4 个工具，且隐藏区不能误触发
+        // 1. 初始居中显示 4 枚工具 [2, 3, 4, 5]（覆盖 [-198°, -90°]），左右外翼默认隐藏不可误触
         XCTAssertTrue(palette.isPresented)
-        XCTAssertEqual(palette.totalSpanDegrees, 180.0, accuracy: 0.01)
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3])
-        XCTAssertNil(palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: -12.5)), "未展开区域的隐藏工具禁止误触命中")
+        XCTAssertEqual(palette.totalSpanDegrees, 108.0, accuracy: 0.01)
+        XCTAssertEqual(palette.revealedSlotIndices, [2, 3, 4, 5])
+        XCTAssertNil(palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: -76.5)), "未展开区域的隐藏工具禁止误触命中")
+        XCTAssertEqual(palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -127.0, radius: ArcPaletteStateMachine.outerRadius))?.kind, .readSelect)
 
-        // 2. 非 Pencil 悬浮、或 Pencil 悬浮在圆心空白/环外/初始工具图标中心（-102.5°、-57.5°）时绝不能展开
+        // 2. 非 Pencil 悬浮、或 Pencil 悬浮在圆心空白/环内中间槽位时绝不能展开
         _ = palette.updatePencilHover(at: center, isPencilHover: true)
-        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -102.5), isPencilHover: true)
-        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -57.5), isPencilHover: true)
-        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -35.0), isPencilHover: false)
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3], "未触摸到边缘或非 Pencil 悬浮时不得展开隐藏工具")
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -130.5), isPencilHover: true)
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -157.5), isPencilHover: true)
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -90.0), isPencilHover: false)
+        XCTAssertEqual(palette.revealedSlotIndices, [2, 3, 4, 5], "未触摸到边缘或非 Pencil 悬浮时不得展开隐藏工具")
 
-        // 3. Pencil 悬浮触摸右上边缘 (-35°) 并顺时针滑延，逐步一个个显露第 5、6、7、8 个工具直到组成完美 360° 圆盘
-        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -35.0), isPencilHover: true)
+        // 3. Pencil 沿顺时针触摸 -90° 边缘并扫掠，依次显露 6 (几何规整), 7 (聚焦), 8 (橡皮)
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -90.0), isPencilHover: true)
         XCTAssertTrue(palette.isHoveringEdgeZone)
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3], "刚触摸末端边缘时给出弹性预览但尚未跳到下一槽")
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -76.5), isPencilHover: true)
+        XCTAssertTrue(palette.isSlotRevealed(6))
+        XCTAssertFalse(palette.isSlotRevealed(8))
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -22.5), isPencilHover: true)
+        XCTAssertEqual(palette.revealedSlotIndices, [2, 3, 4, 5, 6, 7, 8])
 
-        let revealed5 = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -15.0), isPencilHover: true)
-        XCTAssertTrue(revealed5)
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4], "越过 -35° 边缘仅应渐进显露出第 5 个工具")
+        let hitEraser = palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: -22.5))
+        XCTAssertEqual(hitEraser?.kind, .eraser)
 
-        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 30.0), isPencilHover: true)
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4, 5])
-
-        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 75.0), isPencilHover: true)
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4, 5, 6])
-
-        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 135.0), isPencilHover: true)
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4, 5, 6, 7])
-        XCTAssertTrue(palette.isFullCircleCompleted)
-        XCTAssertEqual(palette.totalSpanDegrees, 360.0, accuracy: 0.01)
-
-        let hitUndo = palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: 77.5))
-        XCTAssertEqual(hitUndo?.kind, .undo)
-
-        // 验证视频同款柔和回缩（离开后可弹性收回初始 4 工具弧）
+        // 验证柔和回缩回初始 4 槽
         palette.retractTemporaryWings()
-        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3])
-        XCTAssertEqual(palette.totalSpanDegrees, 180.0, accuracy: 0.01)
+        XCTAssertEqual(palette.revealedSlotIndices, [2, 3, 4, 5])
+        XCTAssertEqual(palette.totalSpanDegrees, 108.0, accuracy: 0.01)
 
-        // 4. 验证左下边缘逆时针 (+145° / -215°) 同样能渐进展开剩余圆盘（依次解锁 7 -> 6 -> 5 -> 4）
+        // 4. 验证逆时针下缘 (-198°) 扫掠可依次展开 1 (铅笔/笔刷) -> 0 (墨玉钢笔)
         var ccwPalette = ArcPaletteStateMachine()
         ccwPalette.open(at: center, within: bounds)
-        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 145.0), isPencilHover: true)
-        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 120.0), isPencilHover: true)
-        XCTAssertTrue(ccwPalette.isSlotRevealed(7))
-        XCTAssertFalse(ccwPalette.isSlotRevealed(6))
-        XCTAssertFalse(ccwPalette.isSlotRevealed(4))
-        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 75.0), isPencilHover: true)
-        XCTAssertTrue(ccwPalette.isSlotRevealed(6))
-        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 30.0), isPencilHover: true)
-        XCTAssertTrue(ccwPalette.isSlotRevealed(5))
-        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -20.0), isPencilHover: true)
-        XCTAssertTrue(ccwPalette.isSlotRevealed(4))
-        XCTAssertTrue(ccwPalette.isFullCircleCompleted)
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -198.0), isPencilHover: true)
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -211.5), isPencilHover: true)
+        XCTAssertTrue(ccwPalette.isSlotRevealed(1))
+        XCTAssertFalse(ccwPalette.isSlotRevealed(0))
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -238.5), isPencilHover: true)
+        XCTAssertTrue(ccwPalette.isSlotRevealed(0))
     }
 
-    private func pointOnRing(center: CGPoint, angleDeg: CGFloat) -> CGPoint {
+    private func pointOnRing(center: CGPoint, angleDeg: CGFloat, radius: CGFloat = ArcPaletteStateMachine.innerRadius) -> CGPoint {
         let rad = angleDeg * .pi / 180.0
-        let r = ArcPaletteStateMachine.midRadius
-        return CGPoint(x: center.x + cos(rad) * r, y: center.y + sin(rad) * r)
+        return CGPoint(x: center.x + cos(rad) * radius, y: center.y + sin(rad) * radius)
     }
 }

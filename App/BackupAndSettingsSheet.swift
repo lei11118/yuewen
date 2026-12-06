@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 struct BackupAndSettingsSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     let onOpenLabB2: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void = {}
 
     @State private var apiKeyInput: String = KeychainStore.readSecret(account: ContextTranslationEngine.apiKeyAccount) ?? ""
     @State private var testStatus: String = ""
@@ -15,25 +15,16 @@ struct BackupAndSettingsSheet: View {
     @State private var showDeveloperTools = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                pencilSection
-                translationSection
-                backupSection
-                privacySection
-            }
-            .navigationTitle("设置与数据安全")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        model.persistPreferences()
-                        dismiss()
-                    }
-                }
-            }
-            .accessibilityIdentifier("settings.sheet")
+        Form {
+            pencilSection
+            translationSection
+            backupSection
+            privacySection
         }
+        .scrollContentBackground(.hidden)
+        .background(YuewenTheme.Colors.deskBackground)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.sheet")
         .sheet(isPresented: $showingFolderPicker) {
             SystemDocumentPicker(
                 mode: .folderAuthorization,
@@ -84,9 +75,9 @@ struct BackupAndSettingsSheet: View {
             Toggle("双指轻点撤销 / 三指轻点重做", isOn: $model.gesturePreferences.enableTwoFingerUndoThreeFingerRedo)
 
             Button("预览弧形工具盘") {
-                dismiss()
+                onClose()
                 Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    try? await Task.sleep(nanoseconds: 180_000_000)
                     let b = model.arcController.containerBounds
                     model.arcController.open(
                         at: CGPoint(x: max(180, b.width * 0.68), y: max(220, b.height - 175)),
@@ -139,7 +130,10 @@ struct BackupAndSettingsSheet: View {
                     .autocorrectionDisabled()
                     .multilineTextAlignment(.trailing)
             }
-            SecureField("API Key（安全保存在本机 Keychain）", text: $apiKeyInput)
+            LabeledContent("API Key") {
+                SecureField("安全保存在 Keychain", text: $apiKeyInput)
+                    .multilineTextAlignment(.trailing)
+            }
 
             HStack {
                 Button("保存设置", action: saveTranslationConfig)
@@ -258,9 +252,4 @@ struct BackupAndSettingsSheet: View {
             }
         }
     }
-}
-
-private struct ShareableURLItem: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
 }

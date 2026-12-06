@@ -116,6 +116,8 @@ public final class PrototypeWorkspaceModel {
     public var translationResult: ContextTranslationResult?
     public var translationErrorMessage: String?
     public var isTranslating: Bool = false
+    public var isFloatingTranslatorOpen: Bool = false
+    public var isQuickInkPaletteOpen: Bool = false
 
     // 书写、手势与弧形工具盘状态
     public var activePenSubBrush: WorkspaceTool = .neutralPen
@@ -128,15 +130,17 @@ public final class PrototypeWorkspaceModel {
                 }
                 if let slot = ArcPaletteSlotKind(rawValue: workspaceTool.rawValue) {
                     arcController.selectedSlot = slot
-                } else if workspaceTool == .fountainPen || workspaceTool == .graphitePencil {
-                    arcController.selectedSlot = .neutralPen
+                } else if workspaceTool == .graphitePencil {
+                    arcController.selectedSlot = .brushPen
                 }
             }
         }
     }
     public var previousNonEraserOrOtherTool: WorkspaceTool = .neutralPen
     public var allowFingerWriting: Bool = false
-    public var geometryAssistEnabled: Bool = false
+    public var geometryAssistEnabled: Bool = false {
+        didSet { arcController.geometryAssistActive = geometryAssistEnabled }
+    }
     public var brushHexColor: String = "#1B232E" {
         didSet { arcController.currentInkHex = brushHexColor }
     }
@@ -433,6 +437,43 @@ public final class PrototypeWorkspaceModel {
             surroundingParagraph: contextSentence,
             sourceKind: .nativePDF
         )
+        isFloatingTranslatorOpen = true
+        Task { await translateCurrentSelection() }
+    }
+
+    /// 跨文档与跨面板通用文本选择翻译（适用于 EPUB 原生选字、译卡例句、OCR 文本、智库笔记与记忆卡片）
+    public func selectCustomTextSnippet(
+        _ rawText: String,
+        context: String? = nil,
+        pageIndex: Int? = nil
+    ) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let wordsCount = trimmed.split(whereSeparator: { $0.isWhitespace }).count
+        let autoGranularity: SelectionGranularity = wordsCount <= 1 ? .word : (wordsCount <= 4 ? .phrase : .sentence)
+        selectionGranularity = autoGranularity
+
+        let targetPage = pageIndex ?? activePageIndex
+        let nextRev = (activeSelection?.selectionRevision ?? 0) + 1
+        let range = UTF16Range(location: 0, length: (trimmed as NSString).length)
+        let ctx = (context?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? (context ?? trimmed)
+            : trimmed
+        activeSelection = PrototypeTextSelection(
+            selectionRevision: nextRev,
+            documentFingerprint: currentDocumentFingerprint.isEmpty ? "snippet://manual" : currentDocumentFingerprint,
+            pageIndex: targetPage,
+            granularity: autoGranularity,
+            selectedNormalizedText: trimmed,
+            selectedReadingText: trimmed,
+            normalizedRange: range,
+            readingRanges: [range],
+            pageBounds: [],
+            contextSentence: ctx,
+            surroundingParagraph: ctx,
+            sourceKind: .nativePDF
+        )
+        isFloatingTranslatorOpen = true
         Task { await translateCurrentSelection() }
     }
 
@@ -747,15 +788,17 @@ public final class PrototypeWorkspaceModel {
             ) else {
                 activeSelection = nil
                 translationResult = nil
+                canvasRevisionToken += 1
                 return
             }
             activeSelection = selection
+            isFloatingTranslatorOpen = true
             canvasRevisionToken += 1
             await translateCurrentSelection()
         }
     }
 
-    public func handleRangeSelection(pageIndex: Int, from startPoint: PDFPagePoint, to endPoint: PDFPagePoint) {
+    public func handleRangeSelection(pageIndex: Int, from startPoint: PDFPagePoint, to endPoint: PDFPagePoint, isFinal: Bool = true) {
         Task {
             activePageIndex = pageIndex
             if currentPageLayer?.pageIndex != pageIndex {
@@ -773,7 +816,41 @@ public final class PrototypeWorkspaceModel {
             }
             activeSelection = selection
             canvasRevisionToken += 1
-            await translateCurrentSelection()
+            if isFinal {
+                isFloatingTranslatorOpen = true
+                await translateCurrentSelection()
+            }
+        }
+    }
+
+    public func adjustSelectionEdge(pageIndex: Int, isStartEdge: Bool, to point: PDFPagePoint, isFinal: Bool) {
+        guard let current = activeSelection, current.pageIndex == pageIndex, let layer = currentPageLayer else { return }
+        guard let edgeSel = selectionEngine.select(
+            at: point,
+            granularity: .character,
+            in: layer,
+            documentFingerprint: currentDocumentFingerprint
+        ) else {
+            return
+        }
+        let anchorLoc = isStartEdge ? current.normalizedRange.upperBound : current.normalizedRange.location
+        let movingLoc = isStartEdge ? edgeSel.normalizedRange.location : edgeSel.normalizedRange.upperBound
+        let low = min(anchorLoc, movingLoc)
+        let high = max(anchorLoc, movingLoc)
+        guard high > low,
+              let updated = selectionEngine.selectNormalizedRange(
+                UTF16Range(location: low, length: high - low),
+                granularity: .customRange,
+                in: layer,
+                documentFingerprint: currentDocumentFingerprint
+              ) else {
+            return
+        }
+        activeSelection = updated
+        canvasRevisionToken += 1
+        if isFinal {
+            isFloatingTranslatorOpen = true
+            Task { await translateCurrentSelection() }
         }
     }
 
@@ -868,7 +945,15 @@ public final class PrototypeWorkspaceModel {
             "passive": ("被动的，消极的", "adj.", "/ˈpæsɪv/", "对比：active retrieval 主动提取"),
             "isolated": ("孤立的，单一的", "adj.", "/ˈaɪsəleɪtɪd/", "孤立词典释义往往忽略具体语境"),
             "learners": ("学习者", "n.", "/ˈlɜːrnərz/", "复数名词"),
-            "consolidation": ("巩固，固化", "n.", "/kənˌsɒlɪˈdeɪʃn/", "记忆心理学：长时记忆巩固")
+            "consolidation": ("巩固，固化", "n.", "/kənˌsɒlɪˈdeɪʃn/", "记忆心理学：长时记忆巩固"),
+            "river bank": ("河岸，河堤", "n.", "/ˈrɪvər bæŋk/", "固定搭配：沿着河岸步行"),
+            "central bank": ("中央银行，央行", "n.", "/ˈsentrəl bæŋk/", "宏观经济：central bank policy 央行政策"),
+            "monetary reserves": ("货币储备，外汇储备", "n.", "/ˈmʌnɪteri rɪˈzɜːrvz/", "金融学术短语"),
+            "cognitive load": ("认知负荷", "n.", "/ˈkɒɡnətɪv loʊd/", "认知科学核心术语"),
+            "coil spring": ("螺旋弹簧", "n.", "/kɔɪl sprɪŋ/", "工程力学：储存机械能"),
+            "electrical charge": ("电荷", "n.", "/ɪˈlektrɪkl tʃɑːrdʒ/", "物理学短语"),
+            "active retrieval": ("主动提取", "n.", "/ˈæktɪv rɪˈtriːvl/", "学习科学：与被动重读相对的高效提取"),
+            "synaptic pathways": ("突触通路", "n.", "/sɪˈnæptɪk ˈpæθweɪz/", "神经科学：重复提取强化神经连接")
         ]
         guard let hit = glossary[key] else { return nil }
         return ContextTranslationResult(
@@ -958,28 +1043,52 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func handleArcSlotSelection(_ slot: ArcPaletteSlotKind) {
-            switch slot {
+        switch slot {
+        case .fountainPen:
+            workspaceTool = .fountainPen
+            arcController.close()
+        case .brushPen:
+            workspaceTool = .graphitePencil
+            arcController.close()
         case .neutralPen:
-            workspaceTool = activePenSubBrush
+            workspaceTool = .neutralPen
             arcController.close()
         case .highlighter:
             workspaceTool = .highlighter
             arcController.close()
-        case .eraser:
-            workspaceTool = .eraser
-            arcController.close()
+        case .inkColor:
+            cycleInkColor()
         case .lasso:
             workspaceTool = .lasso
             arcController.close()
-        case .readSelect:
-            workspaceTool = .readSelect
+        case .geometryAssist:
+            geometryAssistEnabled.toggle()
             arcController.close()
-        case .cycleInkColor:
-            cycleInkColor()
+        case .precisionTarget:
+            let zoomIn = abs(currentZoomScale - 1.25) > 0.1
+            setPDFZoomPreset(zoomIn ? 1.25 : nil)
+            arcController.close()
+        case .eraser:
+            workspaceTool = .eraser
+            arcController.close()
+        }
+    }
+
+    public func handleOuterArcSlotSelection(_ slot: ArcPaletteOuterSlotKind) {
+        switch slot {
         case .undo:
             undoStroke()
         case .redo:
             redoStroke()
+        case .regionCapture:
+            isAddingOcclusionMask.toggle()
+            arcController.close()
+        case .readSelect:
+            workspaceTool = .readSelect
+            arcController.close()
+        case .paletteTune:
+            isQuickInkPaletteOpen.toggle()
+            cycleInkColor()
         }
     }
 
@@ -1020,10 +1129,12 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func dismissActiveTranslation() {
+        isFloatingTranslatorOpen = false
         translationResult = nil
         translationErrorMessage = nil
         activeSelection = nil
         isTranslating = false
+        canvasRevisionToken += 1
     }
 
     public func persistKnowledgeNode(_ node: KnowledgeNodeRecord, createSnapshot: Bool = true) {
@@ -1340,8 +1451,11 @@ public final class PrototypeWorkspaceModel {
         arcController.canUndo = strokeEditor.canUndo
         arcController.canRedo = strokeEditor.canRedo
         arcController.currentInkHex = brushHexColor
+        arcController.geometryAssistActive = geometryAssistEnabled
         if let slot = ArcPaletteSlotKind(rawValue: workspaceTool.rawValue) {
             arcController.selectedSlot = slot
+        } else if workspaceTool == .graphitePencil {
+            arcController.selectedSlot = .brushPen
         }
     }
 

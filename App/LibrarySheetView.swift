@@ -1,9 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 资料库工作区（§15 文件管理与资料库）：
-/// - 统一卡片式 PDF / EPUB 管理、分类筛选与阅读进度显示；
-/// - 文件校验详情与文件夹整理收纳进操作菜单，主界面零工程术语干扰。
+/// 藏书阁（Editorial Monograph Folio Archive）：
+/// - 摆脱空洞空白框，采用出版级刊头 + 案头在读书目主卡片 + 线装精装典藏封面陈列架；
+/// - 每册文献左侧配有实体装帧书脊线、手工纸面色相与阅读进度刻度，支持直接拖放导入与文件夹整理。
 public struct LibraryStudioView: View {
     @Bindable var model: PrototypeWorkspaceModel
     let onOpenImporter: () -> Void
@@ -56,63 +56,103 @@ public struct LibraryStudioView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                editorialMastheadBanner
+                YuewenDoubleHairline()
+                filterAndSearchRow
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    filterAndSearchRow
-
-                    if filteredAssets.isEmpty {
-                        YuewenPaperCard(cornerRadius: 16, padding: 26) {
-                            YuewenEmptyState(
-                                icon: "books.vertical",
-                                title: model.libraryAssets.isEmpty ? "资料库暂无藏书" : "无匹配资料",
-                                subtitle: "支持导入 PDF 与 EPUB 书籍，也可拖放文件至此处入库。"
-                            )
-                        }
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 340), spacing: 14)], spacing: 14) {
-                            ForEach(filteredAssets) { asset in
-                                assetCard(asset)
-                            }
-                        }
-                    }
-
-                    // 轻量内嵌快速示例书籍架
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("内置示例读物")
-                            .font(.subheadline.weight(.semibold))
+                // 案头正在研读 + 个人藏书书架
+                if !filteredAssets.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("个人书阁典藏 (\(filteredAssets.count))")
+                            .font(.system(size: 13, weight: .bold, design: .serif))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 260), spacing: 12)], spacing: 12) {
-                            sampleCard("单栏英文论文", subtitle: "语境查词与批注", tag: "PDF", id: "library.sample.pdf.single") {
-                                model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
-                                model.activeSpace = .reader
-                            }
-                            sampleCard("双栏学术论文", subtitle: "自动分栏阅读顺序", tag: "PDF", id: "library.sample.pdf.twoCol") {
-                                model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏论文")
-                                model.activeSpace = .reader
-                            }
-                            sampleCard("扫描版 OCR", subtitle: "原生图像文字识别", tag: "OCR", id: "library.sample.ocr") {
-                                model.loadFixturePDF(named: "scanned_image_only", title: "内置样本：扫描 OCR")
-                                model.activeSpace = .reader
-                            }
-                            sampleCard("跨语 EPUB 示范", subtitle: "纯净排版流与点按查词", tag: "EPUB", id: "library.sample.epub") {
-                                model.loadBuiltInDemoEPUB()
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 16)], spacing: 16) {
+                            ForEach(filteredAssets) { asset in
+                                monographAssetCard(asset)
                             }
                         }
                     }
-                    .padding(.top, 6)
+                } else {
+                    deskHeroAndDropBanner
                 }
-                .padding(20)
+
+                // 精装典范文献书架（真精装封面书脊比例）
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("内置精装典范读物")
+                            .font(.system(size: 14, weight: .bold, design: .serif))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        Spacer()
+                        Text("随点随读 · 离线即开")
+                            .font(.caption2)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 215, maximum: 290), spacing: 16)], spacing: 16) {
+                        monographSampleBook(
+                            title: "单栏英文论文",
+                            englishSubtitle: "Cross-Language Reading",
+                            detail: "语境精准查词与 Metal 批注",
+                            tag: "PDF",
+                            spineColor: YuewenTheme.Colors.sumiInk,
+                            coverTint: Color(red: 0.96, green: 0.97, blue: 0.99),
+                            id: "library.sample.pdf.single"
+                        ) {
+                            model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
+                            model.activeSpace = .reader
+                        }
+
+                        monographSampleBook(
+                            title: "双栏学术论文",
+                            englishSubtitle: "Layout Column Flow",
+                            detail: "自动识别学术双栏阅读流序",
+                            tag: "PDF",
+                            spineColor: Color(red: 0.24, green: 0.34, blue: 0.28),
+                            coverTint: Color(red: 0.96, green: 0.98, blue: 0.96),
+                            id: "library.sample.pdf.twoCol"
+                        ) {
+                            model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏论文")
+                            model.activeSpace = .reader
+                        }
+
+                        monographSampleBook(
+                            title: "扫描版文献 OCR",
+                            englishSubtitle: "Vision Layer Engine",
+                            detail: "原生版面图像 OCR 识别与同屏校对",
+                            tag: "OCR",
+                            spineColor: YuewenTheme.Colors.vermilionSeal,
+                            coverTint: Color(red: 0.99, green: 0.96, blue: 0.95),
+                            id: "library.sample.ocr"
+                        ) {
+                            model.loadFixturePDF(named: "scanned_image_only", title: "内置样本：扫描 OCR")
+                            model.activeSpace = .reader
+                        }
+
+                        monographSampleBook(
+                            title: "跨语 EPUB 示范",
+                            englishSubtitle: "Editorial Monograph",
+                            detail: "全文本拖选翻译与章回目录排版",
+                            tag: "EPUB",
+                            spineColor: YuewenTheme.Colors.inkJade,
+                            coverTint: Color(red: 0.95, green: 0.98, blue: 0.96),
+                            id: "library.sample.epub"
+                        ) {
+                            model.loadBuiltInDemoEPUB()
+                        }
+                    }
+                }
             }
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                handleDrop(providers: providers)
-            }
+            .padding(24)
+            .frame(maxWidth: 1180)
+            .frame(maxWidth: .infinity)
         }
         .background(YuewenTheme.Colors.deskBackground)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleDrop(providers: providers)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.studio")
         .alert("修改所属资料夹", isPresented: Binding(
@@ -141,36 +181,113 @@ public struct LibraryStudioView: View {
         }
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            Text("文库")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(YuewenTheme.Colors.primaryText)
-
-            YuewenBadge("\(model.libraryAssets.count) 份资料", tint: YuewenTheme.Colors.inkJade)
+    private var editorialMastheadBanner: some View {
+        HStack(alignment: .bottom, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("FOLIO ARCHIVE · 案头藏书阁")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .tracking(1.6)
+                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+                Text("典籍与个人文献目录")
+                    .font(.system(size: 28, weight: .bold, design: .serif))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                HStack(spacing: 14) {
+                    Label("馆藏 \(model.libraryAssets.count) 册", systemImage: "books.vertical")
+                    Label("智库 \(model.knowledgeManager.nodes.count) 篇", systemImage: "point.3.connected.trianglepath.dotted")
+                    Label("记忆 \(model.memoryManager.cards.count) 卡", systemImage: "brain.head.profile")
+                }
+                .font(.caption)
+                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+            }
 
             Spacer()
 
-            Button("备份与存储", action: onOpenBackupSettings)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            HStack(spacing: 10) {
+                Button("备份与存储", action: onOpenBackupSettings)
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
 
-            Button(action: onOpenImporter) {
-                Label("导入资料", systemImage: "plus")
-                    .font(.caption.weight(.semibold))
+                Button(action: onOpenImporter) {
+                    Label("导入 PDF / EPUB", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(YuewenTheme.Colors.inkJade)
+                .controlSize(.regular)
+                .accessibilityIdentifier("library.importBtn")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(YuewenTheme.Colors.inkJade)
-            .controlSize(.small)
-            .accessibilityIdentifier("library.importBtn")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(YuewenTheme.Colors.paperSurface)
+    }
+
+    private var deskHeroAndDropBanner: some View {
+        HStack(spacing: 16) {
+            // 正在案头卷宗主卡
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(YuewenTheme.Colors.inkJade)
+                    .frame(width: 8)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        YuewenBadge("当前案头在读", tint: YuewenTheme.Colors.inkJade)
+                        Spacer()
+                        Text("第 \(model.activePageIndex + 1) / \(max(1, model.currentDocumentPageCount)) 页")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+                    Text(model.currentDocumentTitle)
+                        .font(.system(size: 19, weight: .bold, design: .serif))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    Text("已采集词典 \(model.translationEngine.savedEntries.count) 条 · 遮挡蒙版 \(model.memoryManager.occlusions.count) 处")
+                        .font(.caption)
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    Spacer(minLength: 4)
+                    Button {
+                        model.activeSpace = .reader
+                    } label: {
+                        Label("回到正页继续研读", systemImage: "arrow.right")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(YuewenTheme.Colors.inkJade)
+                    .controlSize(.small)
+                }
+                .padding(18)
+            }
+            .frame(maxWidth: .infinity, minHeight: 146, alignment: .leading)
+            .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            // 紧凑型拖放收书卡
+            VStack(spacing: 8) {
+                Image(systemName: "arrow.down.doc")
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(YuewenTheme.Colors.inkJade)
+                Text("拖放 PDF / EPUB 入库")
+                    .font(.system(size: 14, weight: .semibold, design: .serif))
+                Text("本地副本加密留存，批注永不损坏原文件")
+                    .font(.caption2)
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    .multilineTextAlignment(.center)
+                Button("浏览文件导入", action: onOpenImporter)
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(18)
+            .frame(width: 280, minHeight: 146)
+            .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                    .foregroundStyle(YuewenTheme.Colors.brassRule)
+            )
+        }
     }
 
     private var filterAndSearchRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Picker("格式", selection: $selectedFilter) {
                 ForEach(LibraryFilter.allCases) { f in
                     Text(f.rawValue).tag(f)
@@ -188,8 +305,8 @@ public struct LibraryStudioView: View {
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(YuewenTheme.Colors.elevatedCard, in: Capsule())
-                    .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+                    .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75))
             }
 
             Spacer()
@@ -198,36 +315,40 @@ public struct LibraryStudioView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                TextField("搜索书名...", text: $searchText)
+                TextField("检索书名或资料夹...", text: $searchText)
                     .font(.caption)
                     .textFieldStyle(.plain)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .frame(maxWidth: 220)
-            .background(YuewenTheme.Colors.elevatedCard, in: Capsule())
-            .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.7))
+            .frame(maxWidth: 240)
+            .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75))
         }
     }
 
-    private func assetCard(_ asset: LibraryAssetRecord) -> some View {
+    private func monographAssetCard(_ asset: LibraryAssetRecord) -> some View {
         let isActive = asset.assetID == model.currentDocumentFingerprint
         let progressRatio = Double(asset.lastReadPage + 1) / Double(max(1, asset.pageCount))
-        let badgeTint = asset.mediaFormat == .epub ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.sumiInk
+        let spineTint = asset.mediaFormat == .epub ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.sumiInk
 
-        return YuewenPaperCard(cornerRadius: 14, padding: 14) {
+        return HStack(spacing: 0) {
+            Rectangle()
+                .fill(spineTint)
+                .frame(width: 9)
+
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center) {
-                    YuewenBadge(asset.mediaFormat.badgeText, tint: badgeTint)
+                    YuewenBadge(asset.mediaFormat.badgeText, tint: spineTint)
                     Text(asset.folderName)
                         .font(.caption2)
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                         .lineLimit(1)
                     Spacer()
                     if isActive {
-                        Image(systemName: "book.fill")
+                        Image(systemName: "bookmark.fill")
                             .font(.caption2)
-                            .foregroundStyle(YuewenTheme.Colors.inkJade)
+                            .foregroundStyle(YuewenTheme.Colors.vermilionSeal)
                     }
                     Menu {
                         Button("整理资料夹") {
@@ -256,13 +377,13 @@ public struct LibraryStudioView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(asset.displayName)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: 16, weight: .bold, design: .serif))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
 
                         ProgressView(value: min(1.0, progressRatio))
-                            .tint(badgeTint)
+                            .tint(spineTint)
 
                         HStack {
                             Text("第 \(asset.lastReadPage + 1) / \(max(1, asset.pageCount)) \(asset.mediaFormat == .epub ? "章" : "页")")
@@ -277,33 +398,76 @@ public struct LibraryStudioView: View {
                 }
                 .buttonStyle(.plain)
             }
+            .padding(14)
         }
+        .background(YuewenTheme.Colors.elevatedCard, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isActive ? YuewenTheme.Colors.inkJade.opacity(0.45) : Color.clear, lineWidth: 1.3)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isActive ? spineTint.opacity(0.6) : YuewenTheme.Colors.hairlineBorder, lineWidth: isActive ? 1.4 : 0.85)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .shadow(color: Color.black.opacity(0.04), radius: 8, y: 3)
     }
 
-    private func sampleCard(_ title: String, subtitle: String, tag: String, id: String, action: @escaping () -> Void) -> some View {
+    private func monographSampleBook(
+        title: String,
+        englishSubtitle: String,
+        detail: String,
+        tag: String,
+        spineColor: Color,
+        coverTint: Color,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            YuewenPaperCard(cornerRadius: 13, padding: 12) {
-                VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 0) {
+                // 书脊装订边
+                ZStack {
+                    spineColor
+                    Rectangle()
+                        .fill(Color.white.opacity(0.24))
+                        .frame(width: 1)
+                        .offset(x: 3)
+                }
+                .frame(width: 14)
+
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        YuewenBadge(tag, tint: tag == "EPUB" ? YuewenTheme.Colors.inkJade : YuewenTheme.Colors.sumiInk)
+                        YuewenBadge(tag, tint: spineColor)
                         Spacer()
                         Image(systemName: "arrow.up.right")
-                            .font(.caption2)
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(spineColor)
                     }
+
+                    Text(englishSubtitle.uppercased())
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .tracking(0.9)
+                        .foregroundStyle(spineColor.opacity(0.75))
+
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: 17, weight: .bold, design: .serif))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    Text(subtitle)
-                        .font(.caption2)
+
+                    Text(detail)
+                        .font(.caption)
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .lineLimit(2)
+
+                    Spacer(minLength: 4)
+
+                    YuewenDoubleHairline(accentColor: spineColor.opacity(0.45))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: 156, alignment: .topLeading)
+                .background(YuewenTheme.Colors.elevatedCard)
             }
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+            )
+            .shadow(color: Color.black.opacity(0.045), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
@@ -336,7 +500,6 @@ public struct LibraryStudioView: View {
     }
 }
 
-/// 兼容弹窗式文库入口（复用统一样式与状态）。
 struct LibrarySheetView: View {
     @Bindable var model: PrototypeWorkspaceModel
     let onOpenImporter: () -> Void

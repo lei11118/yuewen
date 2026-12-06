@@ -29,7 +29,7 @@ public enum WorkspaceTool: String, CaseIterable, Identifiable, Sendable {
     public var iconName: String {
         switch self {
         case .readSelect: return "text.cursor"
-        case .neutralPen: return "pencil.tip"
+        case .neutralPen: return "pencil.line"
         case .fountainPen: return "paintbrush.pointed"
         case .graphitePencil: return "pencil"
         case .highlighter: return "highlighter"
@@ -64,9 +64,10 @@ private struct WorkspaceShareURL: Identifiable {
     var id: String { url.absoluteString }
 }
 
-/// 跃文（Yuewen Paper-Atelier）商业级多空间核心工作台：
-/// - 自适应侧栏与窄屏底栏，阅读/资料/智库/记忆共用清晰单一主视觉；
-/// - 阅览空间内顶部单源控制，底部书写微坞（不挡正文首行）与边缘延展双弧盘联动。
+/// 跃文（Folio Atelier · 金石手稿）全景协同主工作台：
+/// - 摒弃常驻左导航条占用幅宽，以顶部 52pt 出版级刊头解放全部纸面宽度；
+/// - 屏幕内一切浮窗（语境翻译、导航缩放目录、词典、全域检索、设置）均基于可自由拖动与拉伸缩放的统一窗口容器；
+/// - 跨 PDF / EPUB / 笔记 / 记忆卡全文本均支持自由划选拖拽与快捷译注收藏闭环。
 public struct PrototypeRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -94,33 +95,180 @@ public struct PrototypeRootView: View {
     }
 
     public var body: some View {
-        Group {
-            if useCompactLayout {
-                VStack(spacing: 0) {
-                    workspaceStage
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if !model.isZenImmersionMode {
-                        Divider().overlay(YuewenTheme.Colors.hairlineBorder)
-                        YuewenCompactTabBar(
-                            model: model,
-                            onOpenSearch: { showingSearchSpotlight = true },
-                            onOpenSettings: { showingSettings = true }
-                        )
-                    }
+        ZStack {
+            VStack(spacing: 0) {
+                if !useCompactLayout && !model.isZenImmersionMode {
+                    YuewenTopMasthead(
+                        model: model,
+                        showingPagePopover: $showingPagePopover,
+                        onOpenImporter: { showingImporter = true },
+                        onOpenDictionary: { showingDictionary = true },
+                        onOpenOCRInDrawer: {
+                            inspectorTab = .ocrReview
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                model.showingInspectorDrawer = true
+                            }
+                        },
+                        onExportMergedPDF: {
+                            if let url = model.exportMergedAnnotatedPDF(), model.defaultExportFolderName == nil {
+                                pendingShareItem = WorkspaceShareURL(url: url)
+                            }
+                        },
+                        onExportAnnotationsJSON: {
+                            if let url = model.exportStandaloneAnnotationsJSON(), model.defaultExportFolderName == nil {
+                                pendingShareItem = WorkspaceShareURL(url: url)
+                            }
+                        },
+                        onOpenSearch: { showingSearchSpotlight = true },
+                        onOpenSettings: { showingSettings = true }
+                    )
                 }
-            } else {
-                HStack(spacing: 0) {
-                    if !model.isZenImmersionMode {
-                        YuewenAtelierRail(
-                            model: model,
-                            onOpenSearch: { showingSearchSpotlight = true },
-                            onOpenSettings: { showingSettings = true }
-                        )
-                        Divider().overlay(YuewenTheme.Colors.hairlineBorder)
-                    }
-                    workspaceStage
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                workspaceStage
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if useCompactLayout && !model.isZenImmersionMode {
+                    Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                    YuewenCompactTabBar(
+                        model: model,
+                        onOpenSearch: { showingSearchSpotlight = true },
+                        onOpenSettings: { showingSettings = true }
+                    )
                 }
+            }
+
+            // 1. 可自由移动与缩放的页码 · 视图比例 · 目录 · 书签导航浮窗（透传底层阅读交互）
+            if showingPagePopover {
+                FloatingResizableWindow(
+                    windowID: "navigator",
+                    title: "页码 · 缩放 · 目录",
+                    minSize: CGSize(width: 280, height: 240),
+                    defaultSize: CGSize(width: 340, height: 340),
+                    initialNormalizedOrigin: CGPoint(x: 0.72, y: 0.28),
+                    allowsBackgroundInteraction: true,
+                    onClose: { showingPagePopover = false }
+                ) {
+                    NavigatorWindowContentView(
+                        model: model,
+                        onClose: { showingPagePopover = false }
+                    )
+                }
+                .zIndex(20)
+            }
+
+            // 2. 可随时呼出、全屏自由移动与拉伸尺寸的悬浮语境翻译窗（不遮挡阅读滚屏）
+            if model.isFloatingTranslatorOpen {
+                FloatingResizableWindow(
+                    windowID: "translation",
+                    title: "语境译注 · 旁注词笺",
+                    subtitle: model.activeSelection.map { "第 \($0.pageIndex + 1) 页" },
+                    minSize: CGSize(width: 300, height: 220),
+                    defaultSize: CGSize(width: 400, height: 380),
+                    initialNormalizedOrigin: CGPoint(x: 0.76, y: 0.68),
+                    allowsBackgroundInteraction: true,
+                    closeIdentifier: "translation.dismiss",
+                    onClose: { model.dismissActiveTranslation() }
+                ) {
+                    FloatingTranslationCardView(
+                        model: model,
+                        embeddedInDrawer: false,
+                        onOpenEngineSettings: { showingSettings = true },
+                        onOpenOCRInDrawer: {
+                            inspectorTab = .ocrReview
+                            model.showingInspectorDrawer = true
+                        }
+                    )
+                }
+                .zIndex(25)
+            }
+
+            // 3. 可自由移动与拉伸大小的个人词典浮窗
+            if showingDictionary {
+                FloatingResizableWindow(
+                    windowID: "dictionary",
+                    title: "个人词典（\(model.translationEngine.savedEntries.count)）",
+                    minSize: CGSize(width: 340, height: 280),
+                    defaultSize: CGSize(width: 480, height: 480),
+                    initialNormalizedOrigin: CGPoint(x: 0.28, y: 0.52),
+                    allowsBackgroundInteraction: true,
+                    onClose: { showingDictionary = false }
+                ) {
+                    PersonalDictionarySheet(model: model)
+                }
+                .zIndex(30)
+            }
+
+            // 4. 可自由移动与拉伸大小的全域检索浮窗
+            if showingSearchSpotlight {
+                FloatingResizableWindow(
+                    windowID: "search",
+                    title: "全域检阅",
+                    minSize: CGSize(width: 380, height: 320),
+                    defaultSize: CGSize(width: 620, height: 500),
+                    allowsBackgroundInteraction: false,
+                    onClose: { showingSearchSpotlight = false }
+                ) {
+                    GlobalSearchSheet(model: model, onClose: { showingSearchSpotlight = false })
+                }
+                .zIndex(40)
+            }
+
+            // 5. 可自由移动与拉伸大小的偏好设置与数据安全窗
+            if showingSettings {
+                FloatingResizableWindow(
+                    windowID: "settings",
+                    title: "系统偏好与数据安全",
+                    minSize: CGSize(width: 420, height: 360),
+                    defaultSize: CGSize(width: 620, height: 560),
+                    allowsBackgroundInteraction: false,
+                    onClose: { showingSettings = false }
+                ) {
+                    BackupAndSettingsSheet(
+                        model: model,
+                        onOpenLabB2: {
+                            showingSettings = false
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 160_000_000)
+                                labTab = .b3Canvas
+                                showingLabSheet = true
+                            }
+                        },
+                        onClose: { showingSettings = false }
+                    )
+                }
+                .zIndex(45)
+            }
+
+            // 6. 可自由移动与拉伸大小的内核实验台窗
+            if showingLabSheet {
+                FloatingResizableWindow(
+                    windowID: "lab",
+                    title: "B1/B2/B3 内核工程验证台",
+                    minSize: CGSize(width: 440, height: 360),
+                    defaultSize: CGSize(width: 680, height: 560),
+                    allowsBackgroundInteraction: false,
+                    onClose: { showingLabSheet = false }
+                ) {
+                    PrototypeLabSheet(
+                        model: model,
+                        selectedTab: $labTab,
+                        onOpenImporter: {
+                            showingLabSheet = false
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 160_000_000)
+                                showingImporter = true
+                            }
+                        },
+                        onOpenSettings: {
+                            showingLabSheet = false
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 160_000_000)
+                                showingSettings = true
+                            }
+                        }
+                    )
+                }
+                .zIndex(50)
             }
         }
         .background(YuewenTheme.Colors.deskBackground)
@@ -133,37 +281,6 @@ public struct PrototypeRootView: View {
                 },
                 onCancel: { showingImporter = false }
             )
-        }
-        .sheet(isPresented: $showingSearchSpotlight) {
-            GlobalSearchSheet(model: model)
-        }
-        .sheet(isPresented: $showingSettings) {
-            BackupAndSettingsSheet(model: model, onOpenLabB2: {
-                showingSettings = false
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 240_000_000)
-                    labTab = .b3Canvas
-                    showingLabSheet = true
-                }
-            })
-        }
-        .sheet(isPresented: $showingDictionary) {
-            PersonalDictionarySheet(model: model)
-        }
-        .sheet(isPresented: $showingLabSheet) {
-            PrototypeLabSheet(model: model, selectedTab: $labTab, onOpenImporter: {
-                showingLabSheet = false
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 240_000_000)
-                    showingImporter = true
-                }
-            }, onOpenSettings: {
-                showingLabSheet = false
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 240_000_000)
-                    showingSettings = true
-                }
-            })
         }
         .sheet(item: $pendingShareItem) { item in
             ShareActivitySheet(urls: [item.url])
@@ -226,19 +343,165 @@ public struct PrototypeRootView: View {
     // MARK: - 阅览空间主体
 
     private var readerSpaceBody: some View {
-        VStack(spacing: 0) {
-            if !model.isZenImmersionMode {
-                ReaderTopStrip(
-                    model: model,
-                    showingPagePopover: $showingPagePopover,
-                    onOpenImporter: { showingImporter = true },
-                    onOpenDictionary: { showingDictionary = true },
-                    onOpenOCRInDrawer: {
-                        inspectorTab = .ocrReview
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            model.showingInspectorDrawer = true
+        HStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
+                if model.currentMediaFormat == .epub {
+                    EPUBReaderView(model: model)
+                } else {
+                    WorkspaceCanvasStageView(
+                        pdfConfig: IntegratedPDFWorkspaceView(
+                            documentURL: model.currentPDFURL,
+                            documentFingerprint: model.currentDocumentFingerprint,
+                            editor: model.strokeEditor,
+                            diagnostics: model.diagnostics,
+                            toolMode: model.effectiveToolMode,
+                            inputPolicy: model.effectiveInputPolicy,
+                            brushHexColor: model.brushHexColor,
+                            baseWidth: model.baseStrokeWidth,
+                            geometryAssistEnabled: model.geometryAssistEnabled,
+                            granularity: model.selectionGranularity,
+                            activeSelection: model.activeSelection,
+                            savedHighlights: model.savedHighlights,
+                            occlusionMasks: model.memoryManager.occlusions.filter {
+                                $0.documentFingerprint == model.currentDocumentFingerprint
+                            },
+                            isAddingOcclusionMask: model.isAddingOcclusionMask,
+                            revisionToken: model.canvasRevisionToken,
+                            restorePageIndex: model.restorePageIndex,
+                            restoreZoomScale: model.restoreZoomScale,
+                            jumpToPageToken: model.jumpToPageToken,
+                            requestedPageIndex: model.requestedPageIndex,
+                            zoomRequestToken: model.zoomRequestToken,
+                            requestedZoomScale: model.requestedZoomScale,
+                            onSelectTextAtPoint: { pageIndex, pagePoint in
+                                model.handleTapSelection(pageIndex: pageIndex, pagePoint: pagePoint)
+                            },
+                            onSelectTextRange: { pageIndex, startPt, endPt in
+                                model.handleRangeSelection(pageIndex: pageIndex, from: startPt, to: endPt)
+                            },
+                            onSelectTextRangeLive: { pageIndex, startPt, endPt, isFinal in
+                                model.handleRangeSelection(pageIndex: pageIndex, from: startPt, to: endPt, isFinal: isFinal)
+                            },
+                            onAdjustSelectionEdge: { pageIndex, isStartEdge, pagePt, isFinal in
+                                model.adjustSelectionEdge(pageIndex: pageIndex, isStartEdge: isStartEdge, to: pagePt, isFinal: isFinal)
+                            },
+                            onCanvasMutated: {
+                                model.onCanvasStrokeMutated()
+                            },
+                            onReadingStateChanged: { pageIdx, zoom in
+                                model.updateReadingPosition(pageIndex: pageIdx, zoomScale: zoom)
+                            },
+                            onCreateOcclusionMask: { pageIdx, rect in
+                                model.addOcclusionOnCurrentPage(
+                                    normalizedRect: (Double(rect.minX), Double(rect.minY), Double(rect.width), Double(rect.height)),
+                                    label: "第\(pageIdx + 1)页遮挡",
+                                    answerNote: "",
+                                    pageIndex: pageIdx,
+                                    alsoCreateReviewCard: true
+                                )
+                                model.isAddingOcclusionMask = false
+                            },
+                            onDeleteOcclusionMask: { id in
+                                model.removeOcclusionMask(id: id)
+                            },
+                            onCreateCardFromMask: { mask in
+                                model.openOrCreateMemoryCardForOcclusion(mask)
+                            }
+                        ),
+                        arcController: model.arcController,
+                        gesturePreferences: model.gesturePreferences,
+                        onSelectArcSlot: { slot in
+                            model.handleArcSlotSelection(slot)
+                        },
+                        onSelectOuterArcSlot: { outerSlot in
+                            model.handleOuterArcSlotSelection(outerSlot)
+                        },
+                        onExecutePencilShortcut: { action, loc, bounds in
+                            model.executePencilShortcut(action, at: loc, containerBounds: bounds)
+                        },
+                        onTwoFingerUndo: {
+                            model.undoStroke()
+                        },
+                        onThreeFingerRedo: {
+                            model.redoStroke()
                         }
-                    },
+                    )
+                }
+
+                // 框选自由遮挡提示胶囊
+                if model.isAddingOcclusionMask {
+                    VStack {
+                        HStack(spacing: 10) {
+                            Image(systemName: "rectangle.dashed")
+                                .foregroundStyle(YuewenTheme.Colors.inkJade)
+                            Text("在正文页面拖拽框选，即可生成真实遮挡蒙版")
+                                .font(.caption.weight(.medium))
+                            Button("完成") {
+                                model.isAddingOcclusionMask = false
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(YuewenTheme.Colors.inkJade)
+                            .controlSize(.mini)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(YuewenTheme.frostedBarBackground(cornerRadius: 20))
+                        .padding(.top, 12)
+                        Spacer()
+                    }
+                }
+
+                // 底部「砚台」浮岛书写工具条
+                if !model.isZenImmersionMode && model.workspaceTool != .readSelect && model.currentMediaFormat == .pdf {
+                    BottomInkDock(model: model)
+                        .padding(.bottom, 14)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                // 全屏专注恢复悬浮角标
+                if model.isZenImmersionMode {
+                    VStack {
+                        HStack {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    model.isZenImmersionMode = false
+                                }
+                            } label: {
+                                Label("退出专注", systemImage: "arrow.down.right.and.arrow.up.left")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(YuewenTheme.Colors.paperSurface.opacity(0.95), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                            Button {
+                                let b = model.arcController.containerBounds
+                                model.arcController.toggle(at: CGPoint(x: max(180, b.width * 0.68), y: max(220, b.height - 175)), within: b)
+                            } label: {
+                                Image(systemName: "circle.dashed")
+                                    .padding(8)
+                                    .background(YuewenTheme.Colors.paperSurface.opacity(0.95), in: Circle())
+                                    .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(14)
+                        Spacer()
+                    }
+                }
+            }
+
+            // 右侧多功能抽屉
+            if model.showingInspectorDrawer && !model.isZenImmersionMode {
+                Divider().overlay(YuewenTheme.Colors.hairlineBorder)
+                ReaderInspectorDrawerView(
+                    model: model,
+                    selectedTab: $inspectorTab,
+                    onOpenEngineSettings: { showingSettings = true },
+                    onOpenDictionary: { showingDictionary = true },
                     onExportMergedPDF: {
                         if let url = model.exportMergedAnnotatedPDF(), model.defaultExportFolderName == nil {
                             pendingShareItem = WorkspaceShareURL(url: url)
@@ -250,197 +513,9 @@ public struct PrototypeRootView: View {
                         }
                     }
                 )
-                Divider().overlay(YuewenTheme.Colors.hairlineBorder)
-            }
-
-            HStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    if model.currentMediaFormat == .epub {
-                        EPUBReaderView(model: model)
-                    } else {
-                        WorkspaceCanvasStageView(
-                            pdfConfig: IntegratedPDFWorkspaceView(
-                                documentURL: model.currentPDFURL,
-                                documentFingerprint: model.currentDocumentFingerprint,
-                                editor: model.strokeEditor,
-                                diagnostics: model.diagnostics,
-                                toolMode: model.effectiveToolMode,
-                                inputPolicy: model.effectiveInputPolicy,
-                                brushHexColor: model.brushHexColor,
-                                baseWidth: model.baseStrokeWidth,
-                                geometryAssistEnabled: model.geometryAssistEnabled,
-                                granularity: model.selectionGranularity,
-                                activeSelection: model.activeSelection,
-                                savedHighlights: model.savedHighlights,
-                                occlusionMasks: model.memoryManager.occlusions.filter {
-                                    $0.documentFingerprint == model.currentDocumentFingerprint
-                                },
-                                isAddingOcclusionMask: model.isAddingOcclusionMask,
-                                revisionToken: model.canvasRevisionToken,
-                                restorePageIndex: model.restorePageIndex,
-                                restoreZoomScale: model.restoreZoomScale,
-                                jumpToPageToken: model.jumpToPageToken,
-                                requestedPageIndex: model.requestedPageIndex,
-                                zoomRequestToken: model.zoomRequestToken,
-                                requestedZoomScale: model.requestedZoomScale,
-                                onSelectTextAtPoint: { pageIndex, pagePoint in
-                                    model.handleTapSelection(pageIndex: pageIndex, pagePoint: pagePoint)
-                                },
-                                onSelectTextRange: { pageIndex, startPt, endPt in
-                                    model.handleRangeSelection(pageIndex: pageIndex, from: startPt, to: endPt)
-                                },
-                                onCanvasMutated: {
-                                    model.onCanvasStrokeMutated()
-                                },
-                                onReadingStateChanged: { pageIdx, zoom in
-                                    model.updateReadingPosition(pageIndex: pageIdx, zoomScale: zoom)
-                                },
-                                onCreateOcclusionMask: { pageIdx, rect in
-                                    model.addOcclusionOnCurrentPage(
-                                        normalizedRect: (Double(rect.minX), Double(rect.minY), Double(rect.width), Double(rect.height)),
-                                        label: "第\(pageIdx + 1)页遮挡",
-                                        answerNote: "",
-                                        pageIndex: pageIdx,
-                                        alsoCreateReviewCard: true
-                                    )
-                                    model.isAddingOcclusionMask = false
-                                },
-                                onDeleteOcclusionMask: { id in
-                                    model.removeOcclusionMask(id: id)
-                                },
-                                onCreateCardFromMask: { mask in
-                                    model.openOrCreateMemoryCardForOcclusion(mask)
-                                }
-                            ),
-                            arcController: model.arcController,
-                            gesturePreferences: model.gesturePreferences,
-                            onSelectArcSlot: { slot in
-                                model.handleArcSlotSelection(slot)
-                            },
-                            onExecutePencilShortcut: { action, loc, bounds in
-                                model.executePencilShortcut(action, at: loc, containerBounds: bounds)
-                            },
-                            onTwoFingerUndo: {
-                                model.undoStroke()
-                            },
-                            onThreeFingerRedo: {
-                                model.redoStroke()
-                            }
-                        )
-                    }
-
-                    // 框选自由遮挡提示胶囊
-                    if model.isAddingOcclusionMask {
-                        VStack {
-                            HStack(spacing: 10) {
-                                Image(systemName: "rectangle.dashed")
-                                    .foregroundStyle(YuewenTheme.Colors.inkJade)
-                                Text("在正文页面拖拽框选，即可生成真实遮挡蒙版")
-                                    .font(.caption.weight(.medium))
-                                Button("完成") {
-                                    model.isAddingOcclusionMask = false
-                                }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.borderedProminent)
-                                .tint(YuewenTheme.Colors.inkJade)
-                                .controlSize(.mini)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(YuewenTheme.frostedBarBackground(cornerRadius: 20))
-                            .padding(.top, 12)
-                            Spacer()
-                        }
-                    }
-
-                    // 悬浮翻译卡 + 点外自动关闭衬底
-                    if !model.showingInspectorDrawer && model.activeSelection != nil {
-                        ZStack(alignment: .bottomTrailing) {
-                            Color.black.opacity(0.001)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    model.dismissActiveTranslation()
-                                }
-                                .accessibilityIdentifier("translation.backdropDismiss")
-
-                            FloatingTranslationCardView(
-                                model: model,
-                                onOpenEngineSettings: { showingSettings = true },
-                                onOpenOCRInDrawer: {
-                                    inspectorTab = .ocrReview
-                                    model.showingInspectorDrawer = true
-                                }
-                            )
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, (model.workspaceTool != .readSelect && model.currentMediaFormat == .pdf) ? 68 : 16)
-                        }
-                    }
-
-                    // 底部极简书写微坞（不遮挡上方文档正文）
-                    if !model.isZenImmersionMode && model.workspaceTool != .readSelect && model.currentMediaFormat == .pdf {
-                        BottomInkDock(model: model)
-                            .padding(.bottom, 14)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    // 全屏专注恢复悬浮角标
-                    if model.isZenImmersionMode {
-                        VStack {
-                            HStack {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        model.isZenImmersionMode = false
-                                    }
-                                } label: {
-                                    Label("退出专注", systemImage: "arrow.down.right.and.arrow.up.left")
-                                        .font(.caption.weight(.medium))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(YuewenTheme.Colors.paperSurface.opacity(0.95), in: Capsule())
-                                        .overlay(Capsule().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
-                                }
-                                .buttonStyle(.plain)
-                                Spacer()
-                                Button {
-                                    let b = model.arcController.containerBounds
-                                    model.arcController.toggle(at: CGPoint(x: max(180, b.width * 0.68), y: max(220, b.height - 175)), within: b)
-                                } label: {
-                                    Image(systemName: "circle.dashed")
-                                        .padding(8)
-                                        .background(YuewenTheme.Colors.paperSurface.opacity(0.95), in: Circle())
-                                        .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(14)
-                            Spacer()
-                        }
-                    }
-                }
-
-                // 右侧多功能抽屉
-                if model.showingInspectorDrawer && !model.isZenImmersionMode {
-                    Divider().overlay(YuewenTheme.Colors.hairlineBorder)
-                    ReaderInspectorDrawerView(
-                        model: model,
-                        selectedTab: $inspectorTab,
-                        onOpenEngineSettings: { showingSettings = true },
-                        onOpenDictionary: { showingDictionary = true },
-                        onExportMergedPDF: {
-                            if let url = model.exportMergedAnnotatedPDF(), model.defaultExportFolderName == nil {
-                                pendingShareItem = WorkspaceShareURL(url: url)
-                            }
-                        },
-                        onExportAnnotationsJSON: {
-                            if let url = model.exportStandaloneAnnotationsJSON(), model.defaultExportFolderName == nil {
-                                pendingShareItem = WorkspaceShareURL(url: url)
-                            }
-                        }
-                    )
-                    .frame(width: 340)
-                    .background(YuewenTheme.Colors.paperSurface)
-                    .transition(.move(edge: .trailing))
-                }
+                .frame(width: 340)
+                .background(YuewenTheme.Colors.paperSurface)
+                .transition(.move(edge: .trailing))
             }
         }
     }

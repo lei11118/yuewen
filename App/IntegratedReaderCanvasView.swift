@@ -2,8 +2,10 @@ import PDFKit
 import SwiftUI
 import UIKit
 
-/// 绘制 Reading 层的文本选区与内容锚点高亮（与 Writing 自由手写笔迹严格隔离）。
+/// 绘制 Reading 层的文本选区（含可拖拽首尾水滴手柄）、内容锚点高亮（与 Writing 自由手写笔迹严格隔离）。
+@MainActor
 final class TextHighlightLayerView: UIView {
+    var pageIndex: Int = 0
     var pageMediaBounds: CGRect = .zero {
         didSet {
             if oldValue != pageMediaBounds { setNeedsDisplay() }
@@ -11,7 +13,10 @@ final class TextHighlightLayerView: UIView {
     }
     var activeSelectionBounds: [PDFPageRect] = [] {
         didSet {
-            if oldValue != activeSelectionBounds { setNeedsDisplay() }
+            if oldValue != activeSelectionBounds {
+                isUserInteractionEnabled = showsSelectionHandles && !activeSelectionBounds.isEmpty
+                setNeedsDisplay()
+            }
         }
     }
     var savedHighlightBounds: [PDFPageRect] = [] {
@@ -19,12 +24,30 @@ final class TextHighlightLayerView: UIView {
             if oldValue != savedHighlightBounds { setNeedsDisplay() }
         }
     }
+    var showsSelectionHandles: Bool = true {
+        didSet {
+            isUserInteractionEnabled = showsSelectionHandles && !activeSelectionBounds.isEmpty
+            setNeedsDisplay()
+        }
+    }
+    var onAdjustSelectionEdge: ((Int, Bool, PDFPagePoint, Bool) -> Void)?
+
+    private var startHandlePoint: CGPoint?
+    private var endHandlePoint: CGPoint?
+    private var draggingIsStartEdge: Bool?
+
+    private lazy var handlePanRecognizer: UIPanGestureRecognizer = {
+        let p = UIPanGestureRecognizer(target: self, action: #selector(handleEdgeDrag(_:)))
+        p.maximumNumberOfTouches = 1
+        return p
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        addGestureRecognizer(handlePanRecognizer)
     }
 
     @available(*, unavailable)
@@ -32,7 +55,43 @@ final class TextHighlightLayerView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard showsSelectionHandles, !activeSelectionBounds.isEmpty else { return nil }
+        let hitRadius: CGFloat = 24.0
+        if let s = startHandlePoint, hypot(point.x - s.x, point.y - s.y) <= hitRadius {
+            draggingIsStartEdge = true
+            return self
+        }
+        if let e = endHandlePoint, hypot(point.x - e.x, point.y - e.y) <= hitRadius {
+            draggingIsStartEdge = false
+            return self
+        }
+        return nil
+    }
+
+    @objc private func handleEdgeDrag(_ recognizer: UIPanGestureRecognizer) {
+        guard let isStart = draggingIsStartEdge,
+              pageMediaBounds.width > 0,
+              pageMediaBounds.height > 0 else { return }
+        let pt = recognizer.location(in: self)
+        let transform = PageCoordinateTransform(pageMediaBounds: pageMediaBounds, overlayBounds: bounds)
+        let pagePt = transform.toPagePoint(OverlayViewPoint(pt))
+        switch recognizer.state {
+        case .began, .changed:
+            onAdjustSelectionEdge?(pageIndex, isStart, pagePt, false)
+        case .ended:
+            onAdjustSelectionEdge?(pageIndex, isStart, pagePt, true)
+            draggingIsStartEdge = nil
+        case .cancelled, .failed:
+            draggingIsStartEdge = nil
+        default:
+            break
+        }
+    }
+
     override func draw(_ rect: CGRect) {
+        startHandlePoint = nil
+        endHandlePoint = nil
         guard let ctx = UIGraphicsGetCurrentContext(),
               pageMediaBounds.width > 0,
               pageMediaBounds.height > 0 else {
@@ -49,14 +108,40 @@ final class TextHighlightLayerView: UIView {
             ctx.fillPath()
         }
 
-        ctx.setFillColor(UIColor.systemBlue.withAlphaComponent(0.24).cgColor)
-        ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.85).cgColor)
+        let selectionColor = UIColor(red: 0.114, green: 0.306, blue: 0.243, alpha: 1.0)
+        ctx.setFillColor(selectionColor.withAlphaComponent(0.20).cgColor)
+        ctx.setStrokeColor(selectionColor.withAlphaComponent(0.75).cgColor)
         ctx.setLineWidth(1.0)
+        var viewRects: [CGRect] = []
         for box in activeSelectionBounds {
             let viewRect = transform.toOverlayRect(box)
+            viewRects.append(viewRect)
             let path = UIBezierPath(roundedRect: viewRect, cornerRadius: 2)
             ctx.addPath(path.cgPath)
             ctx.drawPath(using: .fillStroke)
+        }
+
+        if showsSelectionHandles, let first = viewRects.first, let last = viewRects.last {
+            let sBarTop = CGPoint(x: first.minX, y: first.minY - 5)
+            let sBarBot = CGPoint(x: first.minX, y: first.maxY)
+            let eBarTop = CGPoint(x: last.maxX, y: last.minY)
+            let eBarBot = CGPoint(x: last.maxX, y: last.maxY + 5)
+            startHandlePoint = sBarTop
+            endHandlePoint = eBarBot
+
+            ctx.setStrokeColor(selectionColor.cgColor)
+            ctx.setFillColor(selectionColor.cgColor)
+            ctx.setLineWidth(2.0)
+
+            ctx.move(to: sBarTop)
+            ctx.addLine(to: sBarBot)
+            ctx.strokePath()
+            ctx.fillEllipse(in: CGRect(x: sBarTop.x - 4.5, y: sBarTop.y - 4.5, width: 9, height: 9))
+
+            ctx.move(to: eBarTop)
+            ctx.addLine(to: eBarBot)
+            ctx.strokePath()
+            ctx.fillEllipse(in: CGRect(x: eBarBot.x - 4.5, y: eBarBot.y - 4.5, width: 9, height: 9))
         }
     }
 }
@@ -351,6 +436,9 @@ final class PageCompositeOverlayView: UIView {
         if let occHit = occlusionLayerView.hitTest(convert(point, to: occlusionLayerView), with: event) {
             return occHit
         }
+        if let highlightHit = highlightView.hitTest(convert(point, to: highlightView), with: event) {
+            return highlightHit
+        }
         return pencilCanvasView.hitTest(convert(point, to: pencilCanvasView), with: event)
     }
 }
@@ -377,6 +465,7 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
     var onCreateOcclusionMask: ((Int, CGRect) -> Void)?
     var onDeleteOcclusionMask: ((UUID) -> Void)?
     var onCreateCardFromMask: ((FreeOcclusionMask) -> Void)?
+    var onAdjustSelectionEdge: ((Int, Bool, PDFPagePoint, Bool) -> Void)?
 
     init(editor: StrokeEditor, diagnostics: DiagnosticsTracker) {
         self.editor = editor
@@ -471,7 +560,10 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
     }
 
     private func configureStaticSettings(overlay: PageCompositeOverlayView, pageIndex: Int, pageBounds: CGRect) {
+        overlay.highlightView.pageIndex = pageIndex
         overlay.highlightView.pageMediaBounds = pageBounds
+        overlay.highlightView.showsSelectionHandles = (inputPolicy == .passThroughToReader)
+        overlay.highlightView.onAdjustSelectionEdge = onAdjustSelectionEdge
         overlay.pencilCanvasView.pageMediaBounds = pageBounds
         overlay.pencilCanvasView.toolMode = toolMode
         overlay.pencilCanvasView.inputPolicy = inputPolicy
@@ -500,7 +592,10 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
     }
 
     private func configureHighlights(overlay: PageCompositeOverlayView, pageIndex: Int, pageBounds: CGRect) {
+        overlay.highlightView.pageIndex = pageIndex
         overlay.highlightView.pageMediaBounds = pageBounds
+        overlay.highlightView.showsSelectionHandles = (inputPolicy == .passThroughToReader)
+        overlay.highlightView.onAdjustSelectionEdge = onAdjustSelectionEdge
         overlay.highlightView.savedHighlightBounds = savedHighlights
             .filter { $0.pageIndex == pageIndex }
             .flatMap(\.pageBounds)
@@ -538,6 +633,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let requestedZoomScale: CGFloat?
     public let onSelectTextAtPoint: @MainActor (Int, PDFPagePoint) -> Void
     public let onSelectTextRange: @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void
+    public let onSelectTextRangeLive: @MainActor (Int, PDFPagePoint, PDFPagePoint, Bool) -> Void
+    public let onAdjustSelectionEdge: @MainActor (Int, Bool, PDFPagePoint, Bool) -> Void
     public let onCanvasMutated: @MainActor () -> Void
     public let onReadingStateChanged: @MainActor (Int, CGFloat) -> Void
     public let onCreateOcclusionMask: @MainActor (Int, CGRect) -> Void
@@ -568,6 +665,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         requestedZoomScale: CGFloat? = nil,
         onSelectTextAtPoint: @escaping @MainActor (Int, PDFPagePoint) -> Void,
         onSelectTextRange: @escaping @MainActor (Int, PDFPagePoint, PDFPagePoint) -> Void,
+        onSelectTextRangeLive: (@MainActor (Int, PDFPagePoint, PDFPagePoint, Bool) -> Void)? = nil,
+        onAdjustSelectionEdge: @escaping @MainActor (Int, Bool, PDFPagePoint, Bool) -> Void = { _, _, _, _ in },
         onCanvasMutated: @escaping @MainActor () -> Void,
         onReadingStateChanged: @escaping @MainActor (Int, CGFloat) -> Void = { _, _ in },
         onCreateOcclusionMask: @escaping @MainActor (Int, CGRect) -> Void = { _, _ in },
@@ -597,6 +696,10 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.requestedZoomScale = requestedZoomScale
         self.onSelectTextAtPoint = onSelectTextAtPoint
         self.onSelectTextRange = onSelectTextRange
+        self.onSelectTextRangeLive = onSelectTextRangeLive ?? { pageIdx, from, to, isFinal in
+            if isFinal { onSelectTextRange(pageIdx, from, to) }
+        }
+        self.onAdjustSelectionEdge = onAdjustSelectionEdge
         self.onCanvasMutated = onCanvasMutated
         self.onReadingStateChanged = onReadingStateChanged
         self.onCreateOcclusionMask = onCreateOcclusionMask
@@ -675,7 +778,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             pdfView.addGestureRecognizer(tap)
 
             let longPressDrag = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleLongPressDrag(_:)))
-            longPressDrag.minimumPressDuration = 0.32
+            longPressDrag.minimumPressDuration = 0.14
             longPressDrag.cancelsTouchesInView = false
             longPressDrag.delegate = coordinator
             pdfView.addGestureRecognizer(longPressDrag)
@@ -777,6 +880,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             overlayProvider.onCreateOcclusionMask = newParent.onCreateOcclusionMask
             overlayProvider.onDeleteOcclusionMask = newParent.onDeleteOcclusionMask
             overlayProvider.onCreateCardFromMask = newParent.onCreateCardFromMask
+            overlayProvider.onAdjustSelectionEdge = newParent.onAdjustSelectionEdge
 
             if policyChanged || !hasAppliedScrollRoutingOnce {
                 configureScrollRouting(for: newParent.inputPolicy, in: pdfView)
@@ -950,13 +1054,21 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
             switch recognizer.state {
             case .began:
+                pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = false
                 dragStart = (pageIndex, pagePt)
-            case .ended:
+                parent.onSelectTextRangeLive(pageIndex, pagePt, pagePt, false)
+            case .changed:
                 if let start = dragStart, start.pageIndex == pageIndex {
-                    parent.onSelectTextRange(pageIndex, start.point, pagePt)
+                    parent.onSelectTextRangeLive(pageIndex, start.point, pagePt, false)
+                }
+            case .ended:
+                pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = !parent.isAddingOcclusionMask
+                if let start = dragStart, start.pageIndex == pageIndex {
+                    parent.onSelectTextRangeLive(pageIndex, start.point, pagePt, true)
                 }
                 dragStart = nil
             case .cancelled, .failed:
+                pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = !parent.isAddingOcclusionMask
                 dragStart = nil
             default:
                 break
@@ -990,6 +1102,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     var activeInputPolicy: TouchInputPolicy = .pencilOnly
 
     var onSelectArcSlot: @MainActor (ArcPaletteSlotKind) -> Void
+    var onSelectOuterArcSlot: @MainActor (ArcPaletteOuterSlotKind) -> Void
     var onExecutePencilShortcut: @MainActor (PencilShortcutAction, CGPoint?, CGRect) -> Void
     var onTwoFingerUndo: @MainActor () -> Void
     var onThreeFingerRedo: @MainActor () -> Void
@@ -1004,6 +1117,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         initialRepresentable: IntegratedPDFWorkspaceView,
         arcController: ArcPaletteController,
         onSelectArcSlot: @escaping @MainActor (ArcPaletteSlotKind) -> Void,
+        onSelectOuterArcSlot: @escaping @MainActor (ArcPaletteOuterSlotKind) -> Void = { _ in },
         onExecutePencilShortcut: @escaping @MainActor (PencilShortcutAction, CGPoint?, CGRect) -> Void,
         onTwoFingerUndo: @escaping @MainActor () -> Void,
         onThreeFingerRedo: @escaping @MainActor () -> Void
@@ -1012,6 +1126,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         self.pdfView = IntegratedPDFWorkspaceView.Coordinator.buildConfiguredPDFView(coordinator: self.pdfCoordinator)
         self.arcController = arcController
         self.onSelectArcSlot = onSelectArcSlot
+        self.onSelectOuterArcSlot = onSelectOuterArcSlot
         self.onExecutePencilShortcut = onExecutePencilShortcut
         self.onTwoFingerUndo = onTwoFingerUndo
         self.onThreeFingerRedo = onThreeFingerRedo
@@ -1043,6 +1158,9 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
             controller: arcController,
             onSelectSlot: { [weak self] slot in
                 self?.onSelectArcSlot(slot)
+            },
+            onSelectOuterSlot: { [weak self] outer in
+                self?.onSelectOuterArcSlot(outer)
             },
             onDismiss: { [weak arcController] in
                 arcController?.close()
@@ -1207,6 +1325,13 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
                     let chosen = ArcPaletteStateMachine.allSlots[idx].kind
                     arcController.triggerSelectionFeedback()
                     onSelectArcSlot(chosen)
+                } else if arcController.machine.isPresented,
+                          holdDuration > 0.34,
+                          let outerIdx = arcController.machine.hoveredOuterSlotIndex,
+                          ArcPaletteStateMachine.outerSlots.indices.contains(outerIdx) {
+                    let chosenOuter = ArcPaletteStateMachine.outerSlots[outerIdx].kind
+                    arcController.triggerSelectionFeedback()
+                    onSelectOuterArcSlot(chosenOuter)
                 } else if !openedArcOnCurrentSqueeze && arcController.machine.isPresented {
                     arcController.close()
                 }
@@ -1250,6 +1375,7 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
     public let arcController: ArcPaletteController
     public let gesturePreferences: PencilGesturePreferences
     public let onSelectArcSlot: @MainActor (ArcPaletteSlotKind) -> Void
+    public let onSelectOuterArcSlot: @MainActor (ArcPaletteOuterSlotKind) -> Void
     public let onExecutePencilShortcut: @MainActor (PencilShortcutAction, CGPoint?, CGRect) -> Void
     public let onTwoFingerUndo: @MainActor () -> Void
     public let onThreeFingerRedo: @MainActor () -> Void
@@ -1259,6 +1385,7 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
         arcController: ArcPaletteController,
         gesturePreferences: PencilGesturePreferences,
         onSelectArcSlot: @escaping @MainActor (ArcPaletteSlotKind) -> Void,
+        onSelectOuterArcSlot: @escaping @MainActor (ArcPaletteOuterSlotKind) -> Void = { _ in },
         onExecutePencilShortcut: @escaping @MainActor (PencilShortcutAction, CGPoint?, CGRect) -> Void,
         onTwoFingerUndo: @escaping @MainActor () -> Void,
         onThreeFingerRedo: @escaping @MainActor () -> Void
@@ -1267,6 +1394,7 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
         self.arcController = arcController
         self.gesturePreferences = gesturePreferences
         self.onSelectArcSlot = onSelectArcSlot
+        self.onSelectOuterArcSlot = onSelectOuterArcSlot
         self.onExecutePencilShortcut = onExecutePencilShortcut
         self.onTwoFingerUndo = onTwoFingerUndo
         self.onThreeFingerRedo = onThreeFingerRedo
@@ -1277,6 +1405,7 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
             initialRepresentable: pdfConfig,
             arcController: arcController,
             onSelectArcSlot: onSelectArcSlot,
+            onSelectOuterArcSlot: onSelectOuterArcSlot,
             onExecutePencilShortcut: onExecutePencilShortcut,
             onTwoFingerUndo: onTwoFingerUndo,
             onThreeFingerRedo: onThreeFingerRedo
@@ -1295,6 +1424,7 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
         uiViewController.activeBrushWidth = pdfConfig.baseWidth
         uiViewController.activeInputPolicy = pdfConfig.inputPolicy
         uiViewController.onSelectArcSlot = onSelectArcSlot
+        uiViewController.onSelectOuterArcSlot = onSelectOuterArcSlot
         uiViewController.onExecutePencilShortcut = onExecutePencilShortcut
         uiViewController.onTwoFingerUndo = onTwoFingerUndo
         uiViewController.onThreeFingerRedo = onThreeFingerRedo

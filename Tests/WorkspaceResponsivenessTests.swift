@@ -227,19 +227,19 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         model.arcController.open(at: paletteCenter, within: window.bounds)
         pumpMainRunLoop(seconds: 0.03)
         XCTAssertTrue(model.arcController.machine.isPresented)
-        XCTAssertEqual(model.arcController.machine.revealedSlotIndices, [0, 1, 2, 3])
+        XCTAssertEqual(model.arcController.machine.revealedSlotIndices, [2, 3, 4, 5])
 
-        let radEdge = -35.0 * .pi / 180.0
-        let edgePoint = CGPoint(x: paletteCenter.x + cos(radEdge) * ArcPaletteStateMachine.midRadius, y: paletteCenter.y + sin(radEdge) * ArcPaletteStateMachine.midRadius)
+        let radEdge = -90.0 * .pi / 180.0
+        let edgePoint = CGPoint(x: paletteCenter.x + cos(radEdge) * ArcPaletteStateMachine.innerRadius, y: paletteCenter.y + sin(radEdge) * ArcPaletteStateMachine.innerRadius)
         model.arcController.handlePencilHover(at: edgePoint, isPencilHover: true)
-        let radMinus10 = -10.0 * .pi / 180.0
+        let radEraser = -22.5 * .pi / 180.0
         model.arcController.handlePencilHover(
-            at: CGPoint(x: paletteCenter.x + cos(radMinus10) * ArcPaletteStateMachine.midRadius, y: paletteCenter.y + sin(radMinus10) * ArcPaletteStateMachine.midRadius),
+            at: CGPoint(x: paletteCenter.x + cos(radEraser) * ArcPaletteStateMachine.innerRadius, y: paletteCenter.y + sin(radEraser) * ArcPaletteStateMachine.innerRadius),
             isPencilHover: true
         )
         pumpMainRunLoop(seconds: 0.02)
-        XCTAssertTrue(model.arcController.machine.isSlotRevealed(4))
-        model.handleArcSlotSelection(.readSelect)
+        XCTAssertTrue(model.arcController.machine.isSlotRevealed(8))
+        model.handleOuterArcSlotSelection(.readSelect)
         XCTAssertEqual(model.workspaceTool, .readSelect)
         XCTAssertFalse(model.arcController.machine.isPresented)
 
