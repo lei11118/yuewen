@@ -79,18 +79,33 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.yuewen.prototype.tests
 
+  YuewenUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: UITests
+    dependencies:
+      - target: YuewenPrototype
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuewen.prototype.uitests
+
 schemes:
   YuewenPrototype:
     build:
       targets:
         YuewenPrototype: all
         YuewenPrototypeTests: [test]
+        YuewenUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
         - YuewenPrototypeTests
+        - YuewenUITests
     profile:
       config: Release
     analyze:

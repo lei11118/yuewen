@@ -76,13 +76,20 @@ jobs:
       - name: Run XCTest suite on iPad Simulator
         run: |
           set -o pipefail
-          mkdir -p build
+          mkdir -p build build/screenshots
           xcodebuild test \
             -project YuewenPrototype.xcodeproj \
             -scheme YuewenPrototype \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -resultBundlePath build/TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Extract UI Screenshots from xcresult
+        if: always()
+        run: |
+          mkdir -p build/screenshots
+          xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/screenshots || true
+          ls -la build/screenshots
 
       - name: Archive iPadOS App (Unsigned)
         run: |
@@ -103,6 +110,14 @@ jobs:
           cp -R build/YuewenPrototype.xcarchive/Products/Applications/YuewenPrototype.app build/ipa_stage/Payload/
           (cd build/ipa_stage && zip -r ../YuewenPrototype-unsigned.ipa Payload)
           ls -lh build/YuewenPrototype-unsigned.ipa
+
+      - name: Upload UI Screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yuewen-ui-screenshots
+          path: build/screenshots
+          if-no-files-found: warn
 
       - name: Upload Test Results (.xcresult)
         uses: actions/upload-artifact@v4
