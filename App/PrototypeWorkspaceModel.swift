@@ -1149,6 +1149,8 @@ public final class PrototypeWorkspaceModel {
         }
         var merged = await databaseStore.searchGlobal(query: trimmed)
         var seenIDs = Set(merged.map(\.id))
+        var seenNodeIDs = Set(merged.compactMap(\.knowledgeNodeID))
+        var seenCardIDs = Set(merged.compactMap(\.memoryCardID))
 
         for entry in translationEngine.savedEntries where entry.wordOrPhrase.localizedCaseInsensitiveContains(trimmed)
             || entry.translation.localizedCaseInsensitiveContains(trimmed)
@@ -1169,15 +1171,16 @@ public final class PrototypeWorkspaceModel {
 
         for node in knowledgeManager.nodes where node.title.localizedCaseInsensitiveContains(trimmed)
             || node.plainTextSummary.localizedCaseInsensitiveContains(trimmed) {
-            let hitID = "kn_\(node.id.uuidString)"
-            if !seenIDs.contains(hitID) {
+            let hitID = "node_\(node.id.uuidString)"
+            if !seenIDs.contains(hitID) && !seenNodeIDs.contains(node.id) {
                 seenIDs.insert(hitID)
+                seenNodeIDs.insert(node.id)
                 let snap = node.linkedSnapshots.first
                 merged.append(GlobalSearchHit(
                     id: hitID,
                     domain: .knowledge,
                     title: node.title,
-                    snippet: node.plainTextSummary,
+                    snippet: String(node.plainTextSummary.prefix(120)),
                     documentFingerprint: snap?.documentFingerprint,
                     pageIndex: snap?.pageIndex,
                     knowledgeNodeID: node.id
@@ -1189,13 +1192,14 @@ public final class PrototypeWorkspaceModel {
             || card.promptText.localizedCaseInsensitiveContains(trimmed)
             || card.answerText.localizedCaseInsensitiveContains(trimmed) {
             let hitID = "mem_\(card.id.uuidString)"
-            if !seenIDs.contains(hitID) {
+            if !seenIDs.contains(hitID) && !seenCardIDs.contains(card.id) {
                 seenIDs.insert(hitID)
+                seenCardIDs.insert(card.id)
                 merged.append(GlobalSearchHit(
                     id: hitID,
                     domain: .memory,
                     title: card.title,
-                    snippet: card.promptText,
+                    snippet: "\(card.materialKind.title) · \(card.promptText)",
                     documentFingerprint: card.sourceSnapshot?.documentFingerprint,
                     pageIndex: card.sourceSnapshot?.pageIndex,
                     memoryCardID: card.id
