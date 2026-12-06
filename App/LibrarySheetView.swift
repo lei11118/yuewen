@@ -276,7 +276,8 @@ public struct LibraryStudioView: View {
                     .controlSize(.small)
             }
             .padding(18)
-            .frame(width: 280, minHeight: 146)
+            .frame(width: 280)
+            .frame(minHeight: 146)
             .background(YuewenTheme.Colors.paperSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)

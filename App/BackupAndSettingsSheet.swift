@@ -46,9 +46,9 @@ struct BackupAndSettingsSheet: View {
             )
         }
         .sheet(item: Binding(
-            get: { shareFileURL.map(ShareableURLItem.init(url:)) },
+            get: { shareFileURL.map { ShareableURLItem(url: $0) } },
             set: { shareFileURL = $0?.url }
-        )) { item in
+        )) { (item: ShareableURLItem) in
             ShareActivitySheet(urls: [item.url])
         }
         .onDisappear {
@@ -252,4 +252,9 @@ struct BackupAndSettingsSheet: View {
             }
         }
     }
+}
+
+private struct ShareableURLItem: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }
