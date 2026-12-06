@@ -153,4 +153,101 @@ final class B3StrokeEngineTests: XCTestCase {
         XCTAssertFalse(canvas.isCaptureGestureEnabled)
         XCTAssertNil(canvas.hitTest(CGPoint(x: 100, y: 100), with: nil))
     }
+
+    func testSmoothCatmullRomSubdivisionCornerPreservationAndTiltRollResponse() {
+        // 带急转折的“L”形折线测试：曲线段应加密平滑，90° 急拐点必须保持清晰笔锋
+        let samples = [
+            RawTouchSample(point: PDFPagePoint(x: 50, y: 100), timestamp: 0.00, force: 0.4, altitudeAngle: 0.8, azimuthAngle: 0, rollAngle: 0.0),
+            RawTouchSample(point: PDFPagePoint(x: 100, y: 108), timestamp: 0.01, force: 0.6, altitudeAngle: 0.8, azimuthAngle: 0, rollAngle: 0.0),
+            RawTouchSample(point: PDFPagePoint(x: 150, y: 112), timestamp: 0.02, force: 0.7, altitudeAngle: 0.8, azimuthAngle: 0, rollAngle: 0.0),
+            RawTouchSample(point: PDFPagePoint(x: 150, y: 220), timestamp: 0.04, force: 0.8, altitudeAngle: 0.8, azimuthAngle: 0, rollAngle: 0.0)
+        ]
+
+        let dense = StrokeGeometryBuilder.buildDenseCurveNodes(
+            samples: samples,
+            brush: .neutralPen,
+            baseWidth: 2.4,
+            pointConverter: { $0.cgPoint }
+        )
+        XCTAssertGreaterThan(dense.count, samples.count * 4, "向心 Catmull-Rom 加密应产出光滑致密节点")
+        XCTAssertTrue(dense.contains(where: { $0.isSharpCorner }), "直角转折必须被检测并保留")
+
+        let verts = StrokeGeometryBuilder.buildTriangleVertices(
+            samples: samples,
+            brush: .neutralPen,
+            baseWidth: 2.4,
+            colorSIMD: StrokeGeometryBuilder.simdColor(hex: "#1E293B", alpha: 1.0),
+            pointConverter: { $0.cgPoint }
+        )
+        XCTAssertEqual(verts.count % 3, 0)
+        XCTAssertTrue(verts.allSatisfy { $0.halfWidth > 0 && !$0.localCoord.x.isNaN && !$0.localCoord.y.isNaN })
+
+        // 验证 Apple Pencil Pro rollAngle 对荧光笔宽度的响应
+        let wFlat = StrokeGeometryBuilder.effectiveWidth(brush: .highlighter, baseWidth: 2.4, force: 0.5, speed: 100, altitude: 1.0, roll: 0.0)
+        let wRolled = StrokeGeometryBuilder.effectiveWidth(brush: .highlighter, baseWidth: 2.4, force: 0.5, speed: 100, altitude: 1.0, roll: .pi / 2)
+        XCTAssertNotEqual(wFlat, wRolled, accuracy: 0.05)
+    }
+
+    func testArcPaletteGeometryInitialFourToolsAndEdgeOnlyHoverExtensionToFullCircle() {
+        var palette = ArcPaletteStateMachine()
+        XCTAssertEqual(ArcPaletteStateMachine.innerRadius, 76.0)
+        XCTAssertEqual(ArcPaletteStateMachine.outerRadius, 138.0)
+        XCTAssertEqual(ArcPaletteStateMachine.allSlots.count, 8)
+
+        let bounds = CGRect(x: 0, y: 0, width: 1024, height: 1024)
+        let center = CGPoint(x: 500, y: 500)
+        palette.open(at: center, within: bounds)
+
+        // 1. 初始 180° 弧盘只显示前 4 个核心工具，隐藏其余 4 个工具，且隐藏区不能误触发
+        XCTAssertTrue(palette.isPresented)
+        XCTAssertEqual(palette.totalSpanDegrees, 180.0, accuracy: 0.01)
+        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3])
+        XCTAssertNil(palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: 22.5)), "未展开区域的隐藏工具禁止误触命中")
+
+        // 2. 非 Pencil 悬浮、或 Pencil 悬浮在圆心空白/环外/初始工具图标中心（如 -67.5°、-22.5°）时绝不能展开
+        _ = palette.updatePencilHover(at: center, isPencilHover: true)
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -67.5), isPencilHover: true)
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -22.5), isPencilHover: true)
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 0.0), isPencilHover: false)
+        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3], "未触摸到边缘或非 Pencil 悬浮时不得展开隐藏工具")
+
+        // 3. Pencil 悬浮触摸右边缘 0° 并顺时针滑延，逐步一个个显露第 5、6、7、8 个工具直到组成完美 360° 圆盘
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 0.0), isPencilHover: true)
+        XCTAssertTrue(palette.isHoveringEdgeZone)
+        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3], "刚触摸末端边缘时给出弹性预览但尚未跳到下一槽")
+
+        let revealed5 = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 20.0), isPencilHover: true)
+        XCTAssertTrue(revealed5)
+        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4], "越过 0° 边缘仅应渐进显露出第 5 个工具，而非一次性全展")
+
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 65.0), isPencilHover: true)
+        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4, 5])
+
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 110.0), isPencilHover: true)
+        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4, 5, 6])
+
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 170.0), isPencilHover: true)
+        XCTAssertEqual(palette.revealedSlotIndices, [0, 1, 2, 3, 4, 5, 6, 7])
+        XCTAssertTrue(palette.isFullCircleCompleted)
+        XCTAssertEqual(palette.totalSpanDegrees, 360.0, accuracy: 0.01)
+
+        let hitUndo = palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: 112.5))
+        XCTAssertEqual(hitUndo?.kind, .undo)
+
+        // 4. 验证左边缘逆时针 (-180°) 同样能渐进展开剩余圆盘
+        var ccwPalette = ArcPaletteStateMachine()
+        ccwPalette.open(at: center, within: bounds)
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -175.0), isPencilHover: true)
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 158.0), isPencilHover: true)
+        XCTAssertTrue(ccwPalette.isSlotRevealed(7))
+        XCTAssertFalse(ccwPalette.isSlotRevealed(4))
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 10.0), isPencilHover: true)
+        XCTAssertTrue(ccwPalette.isFullCircleCompleted)
+    }
+
+    private func pointOnRing(center: CGPoint, angleDeg: CGFloat) -> CGPoint {
+        let rad = angleDeg * .pi / 180.0
+        let r = ArcPaletteStateMachine.midRadius
+        return CGPoint(x: center.x + cos(rad) * r, y: center.y + sin(rad) * r)
+    }
 }

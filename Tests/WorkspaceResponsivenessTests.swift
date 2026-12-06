@@ -193,7 +193,17 @@ final class WorkspaceResponsivenessTests: XCTestCase {
     }
 
     func testPrototypeRootViewAndLabSheetRapidButtonSwitchingDoesNotFreezeMainThread() async throws {
-        let model = PrototypeWorkspaceModel()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yuewen_ui_test_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let testDB = UserDatabaseStore(databaseURL: tempDir.appendingPathComponent("ui_test.sqlite"))
+        let model = PrototypeWorkspaceModel(
+            databaseStore: testDB,
+            assetsDirectory: tempDir.appendingPathComponent("Assets", isDirectory: true),
+            shouldLoadDefaults: false
+        )
         let rootView = PrototypeRootView(model: model)
         let (window, _) = makeHostedWindow(rootView: rootView)
         defer { teardownWindow(window) }
@@ -201,17 +211,39 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         pumpMainRunLoop(seconds: 0.08)
 
         let switchStart = CFAbsoluteTimeGetCurrent()
-        // 连续 5 轮切换全部 5 个工具与手指书写开关，不得出现 1 秒级 drawable 阻塞或死锁
+        // 连续 5 轮切换全部 5 个工具、颜色/笔粗与手指书写开关，同时呼出与边缘延展弧形工具盘，绝不得阻塞主线程
         for _ in 0..<5 {
             for tool in WorkspaceTool.allCases {
                 model.workspaceTool = tool
                 pumpMainRunLoop(seconds: 0.01)
             }
+            model.cycleInkColor()
             model.allowFingerWriting.toggle()
             pumpMainRunLoop(seconds: 0.01)
         }
 
+        // 测试弧形工具盘真实宿主渲染及 Pencil 悬浮边缘伸长、选取与收起
+        let paletteCenter = CGPoint(x: 500, y: 500)
+        model.arcController.open(at: paletteCenter, within: window.bounds)
+        pumpMainRunLoop(seconds: 0.03)
+        XCTAssertTrue(model.arcController.machine.isPresented)
+        XCTAssertEqual(model.arcController.machine.revealedSlotIndices, [0, 1, 2, 3])
+
+        let edgePoint = CGPoint(x: paletteCenter.x + ArcPaletteStateMachine.midRadius, y: paletteCenter.y)
+        model.arcController.handlePencilHover(at: edgePoint, isPencilHover: true)
+        let rad35 = 35.0 * .pi / 180.0
+        model.arcController.handlePencilHover(
+            at: CGPoint(x: paletteCenter.x + cos(rad35) * ArcPaletteStateMachine.midRadius, y: paletteCenter.y + sin(rad35) * ArcPaletteStateMachine.midRadius),
+            isPencilHover: true
+        )
+        pumpMainRunLoop(seconds: 0.02)
+        XCTAssertTrue(model.arcController.machine.isSlotRevealed(4))
+        model.handleArcSlotSelection(.readSelect)
+        XCTAssertEqual(model.workspaceTool, .readSelect)
+        XCTAssertFalse(model.arcController.machine.isPresented)
+
         // 回放样本并测试撤销/重做/选词/高亮按钮动作链
+        model.workspaceTool = .neutralPen
         model.replayPencilFixture()
         pumpMainRunLoop(seconds: 0.02)
         XCTAssertEqual(model.strokeEditor.strokes.count, 1)
@@ -231,7 +263,7 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         pumpMainRunLoop(seconds: 0.02)
 
         let rootElapsed = CFAbsoluteTimeGetCurrent() - switchStart
-        XCTAssertLessThan(rootElapsed, 2.5, "高频切换工具栏与交互操作出现异常阻塞（耗时 \(rootElapsed)s）")
+        XCTAssertLessThan(rootElapsed, 3.0, "高频切换工具栏与交互操作出现异常阻塞（耗时 \(rootElapsed)s）")
 
         // 验证打开「实验室」且渲染 DiagnosticsOverlayView + StandalonePencilCanvasWrapper 时不存在 @Observable 无限重绘死循环
         let tabState = LabTabState()
@@ -251,5 +283,19 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         }
         let labElapsed = CFAbsoluteTimeGetCurrent() - labStart
         XCTAssertLessThan(labElapsed, 2.0, "实验室面板切换出现卡顿或死循环（耗时 \(labElapsed)s）")
+
+        // 验证资料库、个人词典、备份与手势设置弹窗均可在真实 UIWindow 顺畅挂载且零阻塞
+        let sheets: [(String, AnyView)] = [
+            ("Library", AnyView(LibrarySheetView(model: model, onOpenImporter: {}))),
+            ("Dictionary", AnyView(PersonalDictionarySheet(model: model))),
+            ("Settings", AnyView(BackupAndSettingsSheet(model: model, onOpenLabB2: {})))
+        ]
+        for (name, view) in sheets {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let (sheetWin, _) = makeHostedWindow(rootView: view, size: CGSize(width: 720, height: 900))
+            pumpMainRunLoop(seconds: 0.03)
+            teardownWindow(sheetWin)
+            XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - t0, 1.0, "\(name) 弹窗加载耗时异常")
+        }
     }
 }

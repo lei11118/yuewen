@@ -48,10 +48,13 @@ public final class StrokeEditor {
     }
 
     @discardableResult
-    public func eraseStrokes(near pagePoint: PDFPagePoint, radius: CGFloat) -> Bool {
+    public func eraseStrokes(near pagePoint: PDFPagePoint, pageIndex: Int? = nil, radius: CGFloat) -> Bool {
         var removed: [(Int, StrokeRecord)] = []
-        for (idx, stroke) in strokes.enumerated() where strokeHitsPoint(stroke, point: pagePoint, radius: radius) {
-            removed.append((idx, stroke))
+        for (idx, stroke) in strokes.enumerated() {
+            if let pageIndex, stroke.pageIndex != pageIndex { continue }
+            if strokeHitsPoint(stroke, point: pagePoint, radius: radius) {
+                removed.append((idx, stroke))
+            }
         }
         guard !removed.isEmpty else { return false }
 
@@ -63,6 +66,14 @@ public final class StrokeEditor {
         return true
     }
 
+    public func replaceAllStrokes(_ newStrokes: [StrokeRecord]) {
+        strokes = newStrokes
+        selectedStrokeIDs.removeAll()
+        lassoPolygon.removeAll()
+        undoStack.removeAll()
+        redoStack.removeAll()
+    }
+
     public func beginLasso(at pagePoint: PDFPagePoint) {
         selectedStrokeIDs.removeAll()
         lassoPolygon = [pagePoint]
@@ -72,13 +83,14 @@ public final class StrokeEditor {
         lassoPolygon.append(pagePoint)
     }
 
-    public func finishLassoSelection() {
+    public func finishLassoSelection(pageIndex: Int? = nil) {
         guard lassoPolygon.count >= 3 else {
             lassoPolygon.removeAll()
             return
         }
         var selected: Set<UUID> = []
         for stroke in strokes {
+            if let pageIndex, stroke.pageIndex != pageIndex { continue }
             let hits = stroke.samples.contains { sample in
                 let pt = stroke.translatedPoint(for: sample)
                 return Self.isPoint(pt, insidePolygon: lassoPolygon)

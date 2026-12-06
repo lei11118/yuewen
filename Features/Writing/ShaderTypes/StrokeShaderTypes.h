@@ -6,7 +6,8 @@
 typedef struct {
     simd_float2 position;
     simd_float4 color;
-    float edgeSignedDistance;
+    simd_float2 localCoord;
+    float halfWidth;
 } StrokeMetalVertex;
 
 #endif /* StrokeShaderTypes_h */

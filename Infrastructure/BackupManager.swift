@@ -1,0 +1,419 @@
+import CryptoKit
+import Foundation
+
+public enum BackupError: LocalizedError, Sendable {
+    case invalidArchiveFormat(String)
+    case missingRequiredEntry(String)
+    case checksumMismatch(entry: String)
+    case unsupportedBackupVersion(Int)
+    case securityViolationContainsCredentials
+    case commitFailedRolledBack(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidArchiveFormat(let msg):
+            return "备份文件格式无效：\(msg)"
+        case .missingRequiredEntry(let name):
+            return "备份包缺少必要文件「\(name)」。"
+        case .checksumMismatch(let entry):
+            return "备份完整性校验失败（「\(entry)」SHA-256 或 CRC 校验不匹配），已中止恢复以保护现有数据。"
+        case .unsupportedBackupVersion(let ver):
+            return "不支持的备份格式版本（v\(ver)）。"
+        case .securityViolationContainsCredentials:
+            return "备份安全检查拒绝：发现未剥离的凭据字段。"
+        case .commitFailedRolledBack(let reason):
+            return "恢复提交失败，已安全回滚原有数据：\(reason)"
+        }
+    }
+}
+
+/// 完整备份与原子恢复服务（第 7.5 / 7.6 / 15.5 / 19 / 24.7 节）：
+/// - 导出标准无外部依赖 ZIP `.yuewenbackup.zip`，内置每项资产 SHA-256 校验与版本号，且严格不写入 API Key；
+/// - 恢复前先逐项校验 SHA-256 与格式版本，再生成恢复前本地安全快照并执行原子替换与失败回滚。
+public enum BackupManager {
+
+    public static func createBackupArchive(
+        database: UserDatabaseStore,
+        assetsDirectory: URL? = nil,
+        preferences: StoredBackupPreferences,
+        destinationURL: URL? = nil
+    ) async throws -> (archiveURL: URL, manifest: BackupManifest) {
+        let resolvedAssetsDir = assetsDirectory ?? LocalPDFImporter.defaultImportDirectory()
+        let snapshot = await database.exportSnapshot(preferences: preferences)
+
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        let dbData = try enc.encode(snapshot)
+        let dbSHA = sha256Hex(dbData)
+
+        var zipEntries: [(name: String, data: Data)] = [
+            ("database.json", dbData)
+        ]
+        var checksums: [BackupAssetChecksum] = []
+
+        for asset in snapshot.assets {
+            let fileURL = resolvedAssetsDir.appendingPathComponent(asset.localFileName)
+            guard FileManager.default.fileExists(atPath: fileURL.path),
+                  let pdfData = try? Data(contentsOf: fileURL) else {
+                continue
+            }
+            let entryName = "assets/\(asset.localFileName)"
+            let actualSHA = sha256Hex(pdfData)
+            checksums.append(
+                BackupAssetChecksum(
+                    assetID: asset.assetID,
+                    archiveEntryName: entryName,
+                    sha256: actualSHA,
+                    fileSizeBytes: Int64(pdfData.count)
+                )
+            )
+            zipEntries.append((entryName, pdfData))
+        }
+
+        let manifest = BackupManifest(
+            backupFormatVersion: BackupManifest.currentBackupFormatVersion,
+            databaseSchemaVersion: snapshot.schemaVersion,
+            strokeFormatVersion: snapshot.strokeFormatVersion,
+            createdAt: Date(),
+            databasePayloadSHA256: dbSHA,
+            assets: checksums,
+            containsCredentials: false
+        )
+        let manifestData = try enc.encode(manifest)
+        zipEntries.insert(("manifest.json", manifestData), at: 0)
+
+        let zipData = PureZIPArchive.encode(entries: zipEntries)
+        let targetURL = destinationURL ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("YuewenBackup_\(Int(Date().timeIntervalSince1970)).yuewenbackup.zip")
+
+        let stageTemp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tmp_backup_\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: stageTemp) }
+        try zipData.write(to: stageTemp, options: .atomic)
+
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            try FileManager.default.removeItem(at: targetURL)
+        }
+        try FileManager.default.copyItem(at: stageTemp, to: targetURL)
+        return (targetURL, manifest)
+    }
+
+    public static func restoreBackupArchive(
+        from archiveURL: URL,
+        into database: UserDatabaseStore,
+        assetsDirectory: URL? = nil,
+        preRestoreBackupDirectory: URL? = nil,
+        applyPreferences: @MainActor (StoredBackupPreferences) -> Void
+    ) async throws -> BackupRestoreReport {
+        let accessed = archiveURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { archiveURL.stopAccessingSecurityScopedResource() }
+        }
+
+        let archiveData: Data
+        do {
+            archiveData = try Data(contentsOf: archiveURL)
+        } catch {
+            throw BackupError.invalidArchiveFormat(error.localizedDescription)
+        }
+
+        let entries = try PureZIPArchive.decode(archiveData)
+
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+
+        guard let manifestData = entries["manifest.json"] else {
+            throw BackupError.missingRequiredEntry("manifest.json")
+        }
+        let manifest: BackupManifest
+        do {
+            manifest = try dec.decode(BackupManifest.self, from: manifestData)
+        } catch {
+            throw BackupError.invalidArchiveFormat("manifest.json 解析失败：\(error.localizedDescription)")
+        }
+
+        guard manifest.backupFormatVersion >= 1 && manifest.backupFormatVersion <= BackupManifest.currentBackupFormatVersion else {
+            throw BackupError.unsupportedBackupVersion(manifest.backupFormatVersion)
+        }
+        guard !manifest.containsCredentials else {
+            throw BackupError.securityViolationContainsCredentials
+        }
+
+        guard let dbData = entries["database.json"] else {
+            throw BackupError.missingRequiredEntry("database.json")
+        }
+        guard sha256Hex(dbData) == manifest.databasePayloadSHA256 else {
+            throw BackupError.checksumMismatch(entry: "database.json")
+        }
+
+        let payload: DatabaseBackupPayload
+        do {
+            payload = try dec.decode(DatabaseBackupPayload.self, from: dbData)
+        } catch {
+            throw BackupError.invalidArchiveFormat("database.json 解析失败：\(error.localizedDescription)")
+        }
+
+        // 在动任何现存数据前，逐项校验每个 PDF 二进制资产完整性
+        for check in manifest.assets {
+            guard let pdfData = entries[check.archiveEntryName] else {
+                throw BackupError.missingRequiredEntry(check.archiveEntryName)
+            }
+            guard Int64(pdfData.count) == check.fileSizeBytes,
+                  sha256Hex(pdfData) == check.sha256 else {
+                throw BackupError.checksumMismatch(entry: check.archiveEntryName)
+            }
+        }
+
+        let targetAssetsDir = assetsDirectory ?? LocalPDFImporter.defaultImportDirectory()
+        try FileManager.default.createDirectory(at: targetAssetsDir, withIntermediateDirectories: true)
+
+        // 生成恢复前当前状态保护快照，以便异常时回滚
+        let liveSnapshot = await database.exportSnapshot(preferences: AppPreferencesStore.loadPreferences())
+        if let preDir = preRestoreBackupDirectory {
+            try? FileManager.default.createDirectory(at: preDir, withIntermediateDirectories: true)
+            let preSnapURL = preDir.appendingPathComponent("pre_restore_\(Int(Date().timeIntervalSince1970)).yuewenbackup.zip")
+            _ = try? await createBackupArchive(
+                database: database,
+                assetsDirectory: targetAssetsDir,
+                preferences: liveSnapshot.preferences,
+                destinationURL: preSnapURL
+            )
+        }
+
+        // 先暂存即将替换的资产文件并执行可回滚拷贝
+        let stagingAssets = FileManager.default.temporaryDirectory.appendingPathComponent("restore_assets_\(UUID().uuidString)", isDirectory: true)
+        let rollbackDir = FileManager.default.temporaryDirectory.appendingPathComponent("rollback_assets_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingAssets, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: stagingAssets)
+            try? FileManager.default.removeItem(at: rollbackDir)
+        }
+
+        for check in manifest.assets {
+            guard let data = entries[check.archiveEntryName],
+                  let asset = payload.assets.first(where: { $0.assetID == check.assetID }) else { continue }
+            let stagedURL = stagingAssets.appendingPathComponent(asset.localFileName)
+            try data.write(to: stagedURL, options: .atomic)
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: rollbackDir, withIntermediateDirectories: true)
+            let existingFiles = (try? FileManager.default.contentsOfDirectory(at: targetAssetsDir, includingPropertiesForKeys: nil)) ?? []
+            for oldURL in existingFiles {
+                try FileManager.default.moveItem(at: oldURL, to: rollbackDir.appendingPathComponent(oldURL.lastPathComponent))
+            }
+
+            let newFiles = (try? FileManager.default.contentsOfDirectory(at: stagingAssets, includingPropertiesForKeys: nil)) ?? []
+            for newURL in newFiles {
+                try FileManager.default.moveItem(at: newURL, to: targetAssetsDir.appendingPathComponent(newURL.lastPathComponent))
+            }
+
+            guard await database.replaceAllFromBackup(payload) else {
+                throw BackupError.commitFailedRolledBack("SQLite 事务提交失败")
+            }
+        } catch {
+            // 回滚 PDF 资产并恢复 SQLite 快照
+            let currentTargetFiles = (try? FileManager.default.contentsOfDirectory(at: targetAssetsDir, includingPropertiesForKeys: nil)) ?? []
+            for cur in currentTargetFiles {
+                try? FileManager.default.removeItem(at: cur)
+            }
+            let backupFiles = (try? FileManager.default.contentsOfDirectory(at: rollbackDir, includingPropertiesForKeys: nil)) ?? []
+            for prev in backupFiles {
+                try? FileManager.default.moveItem(at: prev, to: targetAssetsDir.appendingPathComponent(prev.lastPathComponent))
+            }
+            _ = await database.replaceAllFromBackup(liveSnapshot)
+            throw BackupError.commitFailedRolledBack(error.localizedDescription)
+        }
+
+        await MainActor.run {
+            applyPreferences(payload.preferences)
+        }
+
+        return BackupRestoreReport(
+            restoredAssetCount: payload.assets.count,
+            restoredStrokeCount: payload.strokes.count,
+            restoredHighlightCount: payload.highlights.count,
+            restoredDictionaryCount: payload.dictionaryEntries.count,
+            migratedFromSchemaVersion: payload.schemaVersion,
+            migratedToSchemaVersion: UserDatabaseStore.currentSchemaVersion,
+            requiresCredentialReentry: true
+        )
+    }
+
+    public static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// 纯 Swift 无外部依赖的标准 ZIP（Store + IEEE 802.3 CRC-32 + UTF-8）编解码器。
+enum PureZIPArchive {
+    private static let crcTable: [UInt32] = (0..<256).map { i in
+        var c = UInt32(i)
+        for _ in 0..<8 {
+            c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
+        }
+        return c
+    }
+
+    static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
+        for byte in data {
+            crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        }
+        return crc ^ 0xFFFFFFFF
+    }
+
+    static func encode(entries: [(name: String, data: Data)]) -> Data {
+        var archive = Data()
+        var centralDir = Data()
+
+        for (name, payload) in entries {
+            let nameData = Data(name.utf8)
+            let crc = crc32(payload)
+            let size = UInt32(payload.count)
+            let localOffset = UInt32(archive.count)
+            let nameLen = UInt16(nameData.count)
+
+            // Local File Header (30 bytes)
+            appendUInt32(0x04034B50, to: &archive)
+            appendUInt16(20, to: &archive)
+            appendUInt16(0x0800, to: &archive) // UTF-8 filename flag
+            appendUInt16(0, to: &archive)      // Method 0 = STORE
+            appendUInt16(0, to: &archive)
+            appendUInt16(0, to: &archive)
+            appendUInt32(crc, to: &archive)
+            appendUInt32(size, to: &archive)
+            appendUInt32(size, to: &archive)
+            appendUInt16(nameLen, to: &archive)
+            appendUInt16(0, to: &archive)
+            archive.append(nameData)
+            archive.append(payload)
+
+            // Central Directory Header (46 bytes)
+            appendUInt32(0x02014B50, to: &centralDir)
+            appendUInt16(20, to: &centralDir)
+            appendUInt16(20, to: &centralDir)
+            appendUInt16(0x0800, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt32(crc, to: &centralDir)
+            appendUInt32(size, to: &centralDir)
+            appendUInt32(size, to: &centralDir)
+            appendUInt16(nameLen, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt32(0, to: &centralDir)
+            appendUInt32(localOffset, to: &centralDir)
+            centralDir.append(nameData)
+        }
+
+        let cdOffset = UInt32(archive.count)
+        let cdSize = UInt32(centralDir.count)
+        archive.append(centralDir)
+
+        // End of Central Directory Record (22 bytes)
+        appendUInt32(0x06054B50, to: &archive)
+        appendUInt16(0, to: &archive)
+        appendUInt16(0, to: &archive)
+        appendUInt16(UInt16(entries.count), to: &archive)
+        appendUInt16(UInt16(entries.count), to: &archive)
+        appendUInt32(cdSize, to: &archive)
+        appendUInt32(cdOffset, to: &archive)
+        appendUInt16(0, to: &archive)
+        return archive
+    }
+
+    static func decode(_ data: Data) throws -> [String: Data] {
+        guard data.count >= 22 else {
+            throw BackupError.invalidArchiveFormat("文件过短")
+        }
+        // Locate End of Central Directory (PK\x05\x06) scanning backwards from tail
+        let minScan = max(0, data.count - 65557)
+        var eocdPos: Int?
+        var i = data.count - 22
+        while i >= minScan {
+            if readUInt32(data, at: i) == 0x06054B50 {
+                eocdPos = i
+                break
+            }
+            i -= 1
+        }
+        guard let eocd = eocdPos else {
+            throw BackupError.invalidArchiveFormat("找不到 ZIP 中央目录结束标记")
+        }
+
+        let totalEntries = Int(readUInt16(data, at: eocd + 10))
+        let cdOffset = Int(readUInt32(data, at: eocd + 16))
+        guard cdOffset >= 0, cdOffset < eocd else {
+            throw BackupError.invalidArchiveFormat("ZIP 偏移越界")
+        }
+
+        var cursor = cdOffset
+        var result: [String: Data] = [:]
+
+        for _ in 0..<totalEntries {
+            guard cursor + 46 <= data.count, readUInt32(data, at: cursor) == 0x02014B50 else {
+                throw BackupError.invalidArchiveFormat("中央目录条目损坏")
+            }
+            let method = readUInt16(data, at: cursor + 10)
+            guard method == 0 else {
+                throw BackupError.invalidArchiveFormat("不支持非 STORE 压缩方式(\(method))")
+            }
+            let expectedCRC = readUInt32(data, at: cursor + 16)
+            let compSize = Int(readUInt32(data, at: cursor + 20))
+            let nameLen = Int(readUInt16(data, at: cursor + 28))
+            let extraLen = Int(readUInt16(data, at: cursor + 30))
+            let commentLen = Int(readUInt16(data, at: cursor + 32))
+            let localOffset = Int(readUInt32(data, at: cursor + 42))
+
+            guard cursor + 46 + nameLen <= data.count else {
+                throw BackupError.invalidArchiveFormat("条目文件名越界")
+            }
+            let nameData = data.subdata(in: (cursor + 46)..<(cursor + 46 + nameLen))
+            let entryName = String(data: nameData, encoding: .utf8) ?? ""
+            cursor += 46 + nameLen + extraLen + commentLen
+
+            guard localOffset + 30 <= data.count, readUInt32(data, at: localOffset) == 0x04034B50 else {
+                throw BackupError.invalidArchiveFormat("本地文件头损坏: \(entryName)")
+            }
+            let lNameLen = Int(readUInt16(data, at: localOffset + 26))
+            let lExtraLen = Int(readUInt16(data, at: localOffset + 28))
+            let payloadStart = localOffset + 30 + lNameLen + lExtraLen
+            let payloadEnd = payloadStart + compSize
+            guard payloadEnd <= data.count else {
+                throw BackupError.invalidArchiveFormat("文件数据区截断: \(entryName)")
+            }
+            let payload = data.subdata(in: payloadStart..<payloadEnd)
+            guard crc32(payload) == expectedCRC else {
+                throw BackupError.checksumMismatch(entry: entryName)
+            }
+            result[entryName] = payload
+        }
+        return result
+    }
+
+    private static func appendUInt16(_ v: UInt16, to data: inout Data) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendUInt32(_ v: UInt32, to data: inout Data) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func readUInt16(_ data: Data, at offset: Int) -> UInt16 {
+        UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+    }
+
+    private static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
+        UInt32(data[offset])
+            | (UInt32(data[offset + 1]) << 8)
+            | (UInt32(data[offset + 2]) << 16)
+            | (UInt32(data[offset + 3]) << 24)
+    }
+}

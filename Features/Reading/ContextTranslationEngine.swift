@@ -124,13 +124,14 @@ public struct ContextTranslationResult: Hashable, Sendable {
 
 public struct SavedDictionaryEntry: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
-    public let wordOrPhrase: String
-    public let translation: String
-    public let contextSentence: String
+    public var wordOrPhrase: String
+    public var translation: String
+    public var contextSentence: String
     public let sourceLanguage: String
     public let targetLanguage: String
     public let documentFingerprint: String
     public let pageIndex: Int
+    public var note: String?
     public let savedAt: Date
 
     public init(
@@ -142,6 +143,7 @@ public struct SavedDictionaryEntry: Identifiable, Hashable, Codable, Sendable {
         targetLanguage: String,
         documentFingerprint: String,
         pageIndex: Int,
+        note: String? = nil,
         savedAt: Date = Date()
     ) {
         self.id = id
@@ -152,8 +154,33 @@ public struct SavedDictionaryEntry: Identifiable, Hashable, Codable, Sendable {
         self.targetLanguage = targetLanguage
         self.documentFingerprint = documentFingerprint
         self.pageIndex = pageIndex
+        self.note = note
         self.savedAt = savedAt
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, wordOrPhrase, translation, contextSentence, sourceLanguage, targetLanguage, documentFingerprint, pageIndex, note, savedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.wordOrPhrase = try c.decode(String.self, forKey: .wordOrPhrase)
+        self.translation = try c.decode(String.self, forKey: .translation)
+        self.contextSentence = try c.decodeIfPresent(String.self, forKey: .contextSentence) ?? ""
+        self.sourceLanguage = try c.decodeIfPresent(String.self, forKey: .sourceLanguage) ?? "en"
+        self.targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? "zh-Hans"
+        self.documentFingerprint = try c.decodeIfPresent(String.self, forKey: .documentFingerprint) ?? ""
+        self.pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        self.note = try c.decodeIfPresent(String.self, forKey: .note)
+        self.savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
+    }
+}
+
+public protocol DictionaryPersisting: Sendable {
+    func loadDictionaryEntries() async -> [SavedDictionaryEntry]
+    func upsertDictionaryEntry(_ entry: SavedDictionaryEntry) async
+    func deleteDictionaryEntry(id: UUID) async
 }
 
 @MainActor
@@ -192,16 +219,24 @@ public final class ContextTranslationEngine {
     private let cacheStore: TranslationCacheStore
     private let openAIClient: OpenAICompatibleClient
     private let directProvider: DirectTranslationProvider
+    private let dictionaryStore: (any DictionaryPersisting)?
     private var inFlightTask: Task<Result<ContextTranslationResult, Error>, Never>?
 
     public init(
         cacheStore: TranslationCacheStore = TranslationCacheStore(),
         openAIClient: OpenAICompatibleClient = OpenAICompatibleClient(),
-        directProvider: DirectTranslationProvider = UnavailableDirectTranslationProvider()
+        directProvider: DirectTranslationProvider = UnavailableDirectTranslationProvider(),
+        dictionaryStore: (any DictionaryPersisting)? = nil
     ) {
         self.cacheStore = cacheStore
         self.openAIClient = openAIClient
         self.directProvider = directProvider
+        self.dictionaryStore = dictionaryStore
+    }
+
+    public func loadPersistedDictionary() async {
+        guard let dictionaryStore else { return }
+        savedEntries = await dictionaryStore.loadDictionaryEntries()
     }
 
     public static func detectLanguageCode(for text: String) -> String {
@@ -376,7 +411,21 @@ public final class ContextTranslationEngine {
         return result
     }
 
-    public func saveUserTranslation(from selection: PrototypeTextSelection, result: ContextTranslationResult) {
+    public func matchingGlossaryHints(for selection: PrototypeTextSelection, limit: Int = 5) -> [String] {
+        let haystack = (selection.selectedNormalizedText + " " + selection.contextSentence).lowercased()
+        var hints: [String] = []
+        for entry in savedEntries {
+            let term = entry.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { continue }
+            if haystack.contains(term.lowercased()) {
+                hints.append("\(term) => \(entry.translation)")
+                if hints.count >= limit { break }
+            }
+        }
+        return hints
+    }
+
+    public func saveUserTranslation(from selection: PrototypeTextSelection, result: ContextTranslationResult, note: String? = nil) {
         let entry = SavedDictionaryEntry(
             wordOrPhrase: selection.selectedNormalizedText,
             translation: result.primaryTranslation,
@@ -384,13 +433,38 @@ public final class ContextTranslationEngine {
             sourceLanguage: result.sourceLanguage,
             targetLanguage: result.targetLanguage,
             documentFingerprint: selection.documentFingerprint,
-            pageIndex: selection.pageIndex
+            pageIndex: selection.pageIndex,
+            note: note
         )
-        if !savedEntries.contains(where: {
+        upsertEntry(entry)
+    }
+
+    public func upsertEntry(_ entry: SavedDictionaryEntry) {
+        if let idx = savedEntries.firstIndex(where: { $0.id == entry.id }) {
+            savedEntries[idx] = entry
+        } else if !savedEntries.contains(where: {
             $0.wordOrPhrase == entry.wordOrPhrase && $0.contextSentence == entry.contextSentence
         }) {
             savedEntries.insert(entry, at: 0)
         }
+        if let dictionaryStore {
+            Task {
+                await dictionaryStore.upsertDictionaryEntry(entry)
+            }
+        }
+    }
+
+    public func deleteEntry(id: UUID) {
+        savedEntries.removeAll { $0.id == id }
+        if let dictionaryStore {
+            Task {
+                await dictionaryStore.deleteDictionaryEntry(id: id)
+            }
+        }
+    }
+
+    public func replaceAllSavedEntries(_ entries: [SavedDictionaryEntry]) {
+        savedEntries = entries
     }
 
     public func purgeTemporaryCacheOnly() async {

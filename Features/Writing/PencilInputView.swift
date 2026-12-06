@@ -103,20 +103,11 @@ private final class FallbackStrokeLayerView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 1, bounds.height > 1 else { return }
         let transform = PageCoordinateTransform(pageMediaBounds: pageMediaBounds, overlayBounds: bounds)
         let all = strokes + (activeStroke.map { [$0] } ?? [])
-        for stroke in all where !stroke.samples.isEmpty {
-            let color = StrokeGeometryBuilder.simdColor(hex: stroke.hexColor, alpha: stroke.alpha)
-            ctx.setStrokeColor(UIColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: CGFloat(color.w)).cgColor)
-            ctx.setLineWidth(stroke.brush == .highlighter ? max(8, stroke.baseWidth * 4.0) : stroke.baseWidth)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            let pts = stroke.samples.map { transform.toOverlayPoint(stroke.translatedPoint(for: $0)).cgPoint }
-            ctx.beginPath()
-            ctx.move(to: pts[0])
-            for pt in pts.dropFirst() {
-                ctx.addLine(to: pt)
-            }
-            ctx.strokePath()
-        }
+        StrokeCoreGraphicsRenderer.draw(
+            strokes: all,
+            in: ctx,
+            pointConverter: { transform.toOverlayPoint($0).cgPoint }
+        )
     }
 }
 
@@ -346,7 +337,7 @@ public final class PencilCanvasView: UIView {
             scheduleRender()
 
         case .eraser:
-            if editor.eraseStrokes(near: pagePoint, radius: 14.0) {
+            if editor.eraseStrokes(near: pagePoint, pageIndex: pageIndex, radius: 14.0) {
                 syncFromEditor(forceInvalidate: true)
                 onCanvasMutated?()
             }
@@ -380,7 +371,7 @@ public final class PencilCanvasView: UIView {
             scheduleRender()
 
         case .eraser:
-            if editor.eraseStrokes(near: pagePoint, radius: 14.0) {
+            if editor.eraseStrokes(near: pagePoint, pageIndex: pageIndex, radius: 14.0) {
                 syncFromEditor(forceInvalidate: true)
                 onCanvasMutated?()
             }
@@ -430,7 +421,7 @@ public final class PencilCanvasView: UIView {
                 lassoDragLastPoint = nil
                 onCanvasMutated?()
             } else {
-                editor.finishLassoSelection()
+                editor.finishLassoSelection(pageIndex: pageIndex)
                 renderer.lassoOverlayPoints = []
                 syncFromEditor(forceInvalidate: true)
             }

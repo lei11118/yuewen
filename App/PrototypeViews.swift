@@ -1,6 +1,7 @@
 import PDFKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 public enum WorkspaceTool: String, CaseIterable, Identifiable, Sendable {
     case readSelect = "readSelect"
@@ -50,280 +51,22 @@ public enum LabPanelTab: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
-@MainActor
-@Observable
-public final class PrototypeWorkspaceModel {
-    public var currentPDFURL: URL?
-    public var currentDocumentTitle: String = "内置样本：单栏英文"
-    public var currentDocumentFingerprint: String = ""
-    public var importedPDFs: [ImportedPDFRecord] = []
-    public var importErrorMessage: String?
-
-    public var activePageIndex: Int = 0
-    public var currentPageLayer: PageTextLayer?
-    public var activeSelection: PrototypeTextSelection?
-    public var selectionGranularity: SelectionGranularity = .word
-    public var savedHighlights: [TextHighlightAnnotation] = []
-
-    public var engineKind: TranslationEngineKind = .systemAppleTranslation
-    public var openAIConfig: OpenAIAPIConfiguration = OpenAIAPIConfiguration()
-    public var targetLanguage: String = "zh-Hans"
-    public var sourceLanguageOverride: String = "auto"
-    public var translationResult: ContextTranslationResult?
-    public var translationErrorMessage: String?
-    public var isTranslating: Bool = false
-
-    public var workspaceTool: WorkspaceTool = .neutralPen
-    public var allowFingerWriting: Bool = false
-    public var brushHexColor: String = "#1E293B"
-    public var baseStrokeWidth: CGFloat = 2.4
-    public var canvasRevisionToken: Int = 0
-    private var cachedPDFDocument: PDFDocument?
-
-    public var effectiveToolMode: WritingToolMode {
-        workspaceTool.writingToolMode ?? .neutralPen
-    }
-
-    public var effectiveInputPolicy: TouchInputPolicy {
-        if workspaceTool == .readSelect {
-            return .passThroughToReader
-        }
-        return allowFingerWriting ? .pencilOrFinger : .pencilOnly
-    }
-
-    public let diagnostics = DiagnosticsTracker()
-    public let textExtractor = DocumentTextExtractor()
-    public let selectionEngine = RangeSelectionEngine()
-    public let strokeEditor = StrokeEditor()
-    public var translationEngine: ContextTranslationEngine
-
-    #if canImport(Translation)
-    public let systemTranslationBridge: SystemTranslationBridge
-    #endif
-
-    public init() {
-        #if canImport(Translation)
-        let bridge = SystemTranslationBridge()
-        self.systemTranslationBridge = bridge
-        self.translationEngine = ContextTranslationEngine(directProvider: bridge)
-        #else
-        self.translationEngine = ContextTranslationEngine()
-        #endif
-
-        self.importedPDFs = LocalPDFImporter.listImportedPDFs()
-        loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
-    }
-
-    public func loadFixturePDF(named name: String, title: String) {
-        let url = Bundle.main.url(forResource: name, withExtension: "pdf", subdirectory: "Fixtures")
-            ?? Bundle.main.url(forResource: name, withExtension: "pdf")
-        guard let url else { return }
-        openLocalPDF(at: url, title: title)
-    }
-
-    public func importExternalPDF(from externalURL: URL) {
-        do {
-            let record = try LocalPDFImporter.importPDF(from: externalURL)
-            importedPDFs = LocalPDFImporter.listImportedPDFs()
-            openLocalPDF(
-                at: record.localURL,
-                title: "\(record.displayName) (\(record.pageCount) 页)",
-                precomputedFingerprint: record.fingerprint
-            )
-            importErrorMessage = nil
-        } catch {
-            importErrorMessage = error.localizedDescription
-        }
-    }
-
-    public func openLocalPDF(at url: URL, title: String, precomputedFingerprint: String? = nil) {
-        currentPDFURL = url
-        currentDocumentTitle = title
-        currentDocumentFingerprint = precomputedFingerprint ?? DocumentTextExtractor.fingerprint(for: url)
-        cachedPDFDocument = PDFDocument(url: url)
-        activePageIndex = 0
-        currentPageLayer = nil
-        activeSelection = nil
-        translationResult = nil
-        translationErrorMessage = nil
-        canvasRevisionToken += 1
-
-        Task {
-            await loadPageLayer(pageIndex: 0)
-        }
-    }
-
-    public func loadPageLayer(pageIndex: Int) async {
-        guard let doc = cachedPDFDocument ?? currentPDFURL.flatMap({ PDFDocument(url: $0) }) else { return }
-        cachedPDFDocument = doc
-        activePageIndex = pageIndex
-        currentPageLayer = await textExtractor.pageTextLayer(
-            for: doc,
-            documentFingerprint: currentDocumentFingerprint,
-            pageIndex: pageIndex,
-            diagnostics: diagnostics
-        )
-    }
-
-    public func handleTapSelection(pageIndex: Int, pagePoint: PDFPagePoint) {
-        Task {
-            if currentPageLayer?.pageIndex != pageIndex {
-                await loadPageLayer(pageIndex: pageIndex)
-            }
-            guard let layer = currentPageLayer else { return }
-            guard let selection = selectionEngine.select(
-                at: pagePoint,
-                granularity: selectionGranularity,
-                in: layer,
-                documentFingerprint: currentDocumentFingerprint
-            ) else {
-                activeSelection = nil
-                translationResult = nil
-                return
-            }
-            activeSelection = selection
-            canvasRevisionToken += 1
-            await translateCurrentSelection()
-        }
-    }
-
-    public func handleRangeSelection(pageIndex: Int, from startPoint: PDFPagePoint, to endPoint: PDFPagePoint) {
-        Task {
-            if currentPageLayer?.pageIndex != pageIndex {
-                await loadPageLayer(pageIndex: pageIndex)
-            }
-            guard let layer = currentPageLayer else { return }
-            guard let selection = selectionEngine.selectRange(
-                from: startPoint,
-                to: endPoint,
-                granularity: .customRange,
-                in: layer,
-                documentFingerprint: currentDocumentFingerprint
-            ) else {
-                return
-            }
-            activeSelection = selection
-            canvasRevisionToken += 1
-            await translateCurrentSelection()
-        }
-    }
-
-    public func updateGranularity(_ granularity: SelectionGranularity) {
-        selectionGranularity = granularity
-        guard let current = activeSelection, let layer = currentPageLayer else { return }
-        if let updated = selectionEngine.selectNormalizedRange(
-            current.normalizedRange,
-            granularity: granularity,
-            in: layer,
-            documentFingerprint: currentDocumentFingerprint
-        ) {
-            activeSelection = updated
-            canvasRevisionToken += 1
-            Task { await translateCurrentSelection() }
-        }
-    }
-
-    public func translateCurrentSelection() async {
-        guard let selection = activeSelection else { return }
-        isTranslating = true
-        translationErrorMessage = nil
-        defer { isTranslating = false }
-
-        let detectedSource = sourceLanguageOverride == "auto"
-            ? ContextTranslationEngine.detectLanguageCode(for: selection.contextSentence)
-            : sourceLanguageOverride
-        let context = ContextTranslationEngine.extractDeterministicContext(from: selection)
-        let request = ContextTranslationRequest(
-            selectionRevision: selection.selectionRevision,
-            targetText: selection.selectedNormalizedText,
-            contextText: context,
-            sourceLanguage: detectedSource,
-            targetLanguage: targetLanguage,
-            granularity: selection.granularity
-        )
-
-        do {
-            let result = try await translationEngine.translate(
-                request: request,
-                engineKind: engineKind,
-                openAIConfig: openAIConfig,
-                diagnostics: diagnostics
-            )
-            if let result {
-                translationResult = result
-            }
-        } catch is CancellationError {
-            // 被更新选区取消，静默丢弃
-        } catch {
-            translationErrorMessage = error.localizedDescription
-        }
-    }
-
-    public func addHighlightFromCurrentSelection() {
-        guard let sel = activeSelection else { return }
-        let annotation = TextHighlightAnnotation(
-            documentFingerprint: sel.documentFingerprint,
-            pageIndex: sel.pageIndex,
-            normalizedRange: sel.normalizedRange,
-            snapshotText: sel.selectedNormalizedText,
-            pageBounds: sel.pageBounds
-        )
-        savedHighlights.append(annotation)
-        canvasRevisionToken += 1
-    }
-
-    public func saveCurrentTranslationToDictionary() {
-        guard let sel = activeSelection, let res = translationResult else { return }
-        translationEngine.saveUserTranslation(from: sel, result: res)
-    }
-
-    public func undoStroke() {
-        strokeEditor.undo()
-        diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
-        canvasRevisionToken += 1
-    }
-
-    public func redoStroke() {
-        strokeEditor.redo()
-        diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
-        canvasRevisionToken += 1
-    }
-
-    public func clearAllStrokes() {
-        strokeEditor.clearAll()
-        diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
-        canvasRevisionToken += 1
-    }
-
-    public func replayPencilFixture() {
-        let url = Bundle.main.url(forResource: "sample_pencil_recording", withExtension: "json", subdirectory: "Fixtures")
-            ?? Bundle.main.url(forResource: "sample_pencil_recording", withExtension: "json")
-        guard let url,
-              let data = try? Data(contentsOf: url),
-              let fixture = try? JSONDecoder().decode(StrokeRecordingFixture.self, from: data) else {
-            return
-        }
-        let stroke = StrokeRecord(
-            pageIndex: activePageIndex,
-            brush: fixture.brush,
-            baseWidth: fixture.baseWidth,
-            hexColor: fixture.hexColor,
-            alpha: fixture.brush == .highlighter ? 0.34 : 1.0,
-            samples: fixture.toConfirmedSamples()
-        )
-        strokeEditor.addStroke(stroke)
-        diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
-        canvasRevisionToken += 1
-    }
+private struct WorkspaceShareURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }
 
 public struct PrototypeRootView: View {
     @State private var model: PrototypeWorkspaceModel
+    @State private var showingLibrary = false
     @State private var showingImporter = false
     @State private var showingSettings = false
     @State private var showingDictionary = false
     @State private var showingLabSheet = false
+    @State private var showingOCRCorrection = false
+    @State private var showingPageJumper = false
     @State private var labTab: LabPanelTab = .b3Canvas
+    @State private var pendingShareItem: WorkspaceShareURL?
 
     public init() {
         self._model = State(initialValue: PrototypeWorkspaceModel())
@@ -337,69 +80,105 @@ public struct PrototypeRootView: View {
         VStack(spacing: 0) {
             WorkspaceTopBar(
                 model: model,
+                onOpenLibrary: { showingLibrary = true },
                 onOpenImporter: { showingImporter = true },
                 onOpenSettings: { showingSettings = true },
                 onOpenDictionary: { showingDictionary = true },
                 onOpenLab: { tab in
                     labTab = tab
                     showingLabSheet = true
-                }
+                },
+                onExportMergedPDF: {
+                    if let url = model.exportMergedAnnotatedPDF(), model.defaultExportFolderName == nil {
+                        pendingShareItem = WorkspaceShareURL(url: url)
+                    }
+                },
+                onExportAnnotationsJSON: {
+                    if let url = model.exportStandaloneAnnotationsJSON(), model.defaultExportFolderName == nil {
+                        pendingShareItem = WorkspaceShareURL(url: url)
+                    }
+                },
+                onOpenPageJumper: { showingPageJumper = true }
             )
 
             Divider()
 
-            IntegratedPDFWorkspaceView(
-                documentURL: model.currentPDFURL,
-                documentFingerprint: model.currentDocumentFingerprint,
-                editor: model.strokeEditor,
-                diagnostics: model.diagnostics,
-                toolMode: model.effectiveToolMode,
-                inputPolicy: model.effectiveInputPolicy,
-                brushHexColor: model.brushHexColor,
-                baseWidth: model.baseStrokeWidth,
-                granularity: model.selectionGranularity,
-                activeSelection: model.activeSelection,
-                savedHighlights: model.savedHighlights,
-                revisionToken: model.canvasRevisionToken,
-                onSelectTextAtPoint: { pageIndex, pagePoint in
-                    model.handleTapSelection(pageIndex: pageIndex, pagePoint: pagePoint)
+            WorkspaceCanvasStageView(
+                pdfConfig: IntegratedPDFWorkspaceView(
+                    documentURL: model.currentPDFURL,
+                    documentFingerprint: model.currentDocumentFingerprint,
+                    editor: model.strokeEditor,
+                    diagnostics: model.diagnostics,
+                    toolMode: model.effectiveToolMode,
+                    inputPolicy: model.effectiveInputPolicy,
+                    brushHexColor: model.brushHexColor,
+                    baseWidth: model.baseStrokeWidth,
+                    granularity: model.selectionGranularity,
+                    activeSelection: model.activeSelection,
+                    savedHighlights: model.savedHighlights,
+                    revisionToken: model.canvasRevisionToken,
+                    restorePageIndex: model.restorePageIndex,
+                    restoreZoomScale: model.restoreZoomScale,
+                    jumpToPageToken: model.jumpToPageToken,
+                    requestedPageIndex: model.requestedPageIndex,
+                    onSelectTextAtPoint: { pageIndex, pagePoint in
+                        model.handleTapSelection(pageIndex: pageIndex, pagePoint: pagePoint)
+                    },
+                    onSelectTextRange: { pageIndex, startPt, endPt in
+                        model.handleRangeSelection(pageIndex: pageIndex, from: startPt, to: endPt)
+                    },
+                    onCanvasMutated: {
+                        model.onCanvasStrokeMutated()
+                    },
+                    onReadingStateChanged: { pageIdx, zoom in
+                        model.updateReadingPosition(pageIndex: pageIdx, zoomScale: zoom)
+                    }
+                ),
+                arcController: model.arcController,
+                gesturePreferences: model.gesturePreferences,
+                onSelectArcSlot: { slot in
+                    model.handleArcSlotSelection(slot)
                 },
-                onSelectTextRange: { pageIndex, startPt, endPt in
-                    model.handleRangeSelection(pageIndex: pageIndex, from: startPt, to: endPt)
+                onExecutePencilShortcut: { action, loc, bounds in
+                    model.executePencilShortcut(action, at: loc, containerBounds: bounds)
                 },
-                onCanvasMutated: {
-                    model.diagnostics.updateStrokeStats(
-                        strokes: model.strokeEditor.strokes.count,
-                        samples: model.strokeEditor.totalSampleCount
-                    )
+                onTwoFingerUndo: {
+                    model.undoStroke()
+                },
+                onThreeFingerRedo: {
+                    model.redoStroke()
                 }
             )
+            .overlay(alignment: .topCenter) {
+                if model.workspaceTool == .neutralPen || model.workspaceTool == .highlighter {
+                    InkPropertiesSubPill(model: model)
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
             .overlay(alignment: .bottomLeading) {
-                // 左下角操作提示条，明确告知当前模式下的手指与 Pencil 行为
                 if model.activeSelection == nil {
-                    HStack(spacing: 8) {
-                        Image(systemName: model.workspaceTool == .readSelect ? "hand.tap" : (model.allowFingerWriting ? "hand.draw" : "applepencil"))
-                            .foregroundStyle(.secondary)
-                        Text(currentModeHint)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    ReadingStatusHintPill(
+                        model: model,
+                        hintText: currentModeHint,
+                        onOpenPageJumper: { showingPageJumper = true }
+                    )
                     .padding(14)
-                    .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
                 if model.activeSelection != nil {
                     FloatingTranslationCardView(
                         model: model,
-                        onOpenEngineSettings: { showingSettings = true }
+                        onOpenEngineSettings: { showingSettings = true },
+                        onOpenOCRCorrection: { showingOCRCorrection = true }
                     )
                     .padding(16)
                 }
             }
+        }
+        .sheet(isPresented: $showingLibrary) {
+            LibrarySheetView(model: model, onOpenImporter: { showingImporter = true })
         }
         .sheet(isPresented: $showingImporter) {
             PDFDocumentPicker(
@@ -407,20 +186,27 @@ public struct PrototypeRootView: View {
                     showingImporter = false
                     model.importExternalPDF(from: pickedURL)
                 },
-                onCancel: {
-                    showingImporter = false
-                }
+                onCancel: { showingImporter = false }
             )
         }
         .sheet(isPresented: $showingSettings) {
-            PrototypeSettingsSheet(model: model, onOpenLabB2: {
+            BackupAndSettingsSheet(model: model, onOpenLabB2: {
                 showingSettings = false
-                labTab = .b2ContextLab
-                showingLabSheet = true
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    labTab = .b2ContextLab
+                    showingLabSheet = true
+                }
             })
         }
         .sheet(isPresented: $showingDictionary) {
-            PersonalDictionarySheet(entries: model.translationEngine.savedEntries)
+            PersonalDictionarySheet(model: model)
+        }
+        .sheet(isPresented: $showingOCRCorrection) {
+            OCRCorrectionSheet(model: model)
+        }
+        .sheet(isPresented: $showingPageJumper) {
+            PageJumpAndBookmarksSheet(model: model)
         }
         .sheet(isPresented: $showingLabSheet) {
             PrototypeLabSheet(model: model, selectedTab: $labTab, onOpenImporter: {
@@ -437,13 +223,40 @@ public struct PrototypeRootView: View {
                 }
             })
         }
-        .alert("导入 PDF 失败", isPresented: Binding(
+        .sheet(item: $pendingShareItem) { item in
+            ShareActivitySheet(urls: [item.url])
+        }
+        .alert("操作提示", isPresented: Binding(
             get: { model.importErrorMessage != nil },
             set: { if !$0 { model.importErrorMessage = nil } }
         )) {
             Button("确定", role: .cancel) { model.importErrorMessage = nil }
         } message: {
             Text(model.importErrorMessage ?? "")
+        }
+        .alert("备份恢复完成 · 请重新核对安全凭据", isPresented: Binding(
+            get: { model.restoreReportNeedingCredentialAlert != nil },
+            set: { if !$0 { model.restoreReportNeedingCredentialAlert = nil } }
+        )) {
+            Button("前往核对 API Key") {
+                model.restoreReportNeedingCredentialAlert = nil
+                showingSettings = true
+            }
+            Button("稍后处理", role: .cancel) {
+                model.restoreReportNeedingCredentialAlert = nil
+            }
+        } message: {
+            if let report = model.restoreReportNeedingCredentialAlert {
+                Text("已恢复 \(report.restoredAssetCount) 份资料、\(report.restoredStrokeCount) 条笔迹、\(report.restoredHighlightCount) 条高亮与 \(report.restoredDictionaryCount) 条个人词典。按安全规范，备份不包含 API Key，请前往设置重新核对录入。")
+            }
+        }
+        .onOpenURL { incomingURL in
+            let ext = incomingURL.pathExtension.lowercased()
+            if ext == "pdf" {
+                model.importExternalPDF(from: incomingURL)
+            } else if ext == "zip" {
+                Task { await model.restoreFullBackup(from: incomingURL) }
+            }
         }
         #if canImport(Translation)
         .attachSystemTranslation(bridge: model.systemTranslationBridge)
@@ -453,22 +266,26 @@ public struct PrototypeRootView: View {
     private var currentModeHint: String {
         switch model.workspaceTool {
         case .readSelect:
-            return "选词模式：点击单词或长按拖动选区翻译；滑动翻页"
+            return "选词模式：点按单词或长按拖选翻译 · 单指滚动"
         default:
             if model.allowFingerWriting {
-                return "手指书写已开启：单指/Pencil 直接\(model.workspaceTool.title)，双指拖动翻页缩放"
+                return "手指书写已开启：单指/Pencil 直接\(model.workspaceTool.title) · 双指翻页 · 轻捏Pencil唤出弧盘"
             }
-            return "书写就绪：Apple Pencil 直接\(model.workspaceTool.title)；单指翻页/点击文字翻译（无 Pencil 请开启上方「手指可写」）"
+            return "书写就绪：Pencil 直接\(model.workspaceTool.title) · 轻捏Pencil唤起弧盘(悬浮边缘伸长) · 单指翻页/选词"
         }
     }
 }
 
 private struct WorkspaceTopBar: View {
     @Bindable var model: PrototypeWorkspaceModel
+    let onOpenLibrary: () -> Void
     let onOpenImporter: () -> Void
     let onOpenSettings: () -> Void
     let onOpenDictionary: () -> Void
     let onOpenLab: (LabPanelTab) -> Void
+    let onExportMergedPDF: () -> Void
+    let onExportAnnotationsJSON: () -> Void
+    let onOpenPageJumper: () -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -483,46 +300,27 @@ private struct WorkspaceTopBar: View {
     private var toolbarButtonsRow: some View {
         HStack(spacing: 8) {
             Button {
-                onOpenImporter()
+                onOpenLibrary()
             } label: {
-                Label("导入 PDF", systemImage: "doc.badge.plus")
-            }
-            .buttonStyle(.borderedProminent)
-
-            Menu {
-                if !model.importedPDFs.isEmpty {
-                    Section("已导入文件") {
-                        ForEach(model.importedPDFs) { rec in
-                            Button("\(rec.displayName) (\(rec.pageCount)页)") {
-                                model.openLocalPDF(
-                                    at: rec.localURL,
-                                    title: "\(rec.displayName) (\(rec.pageCount) 页)",
-                                    precomputedFingerprint: rec.fingerprint
-                                )
-                            }
-                        }
-                    }
-                }
-                Section("内置测试样本") {
-                    Button("单栏英文（含连字符）") {
-                        model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
-                    }
-                    Button("双栏学术论文") {
-                        model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏论文")
-                    }
-                    Button("纯扫描位图（OCR）") {
-                        model.loadFixturePDF(named: "scanned_image_only", title: "内置样本：扫描 OCR")
-                    }
-                    Button("乱码回退样本") {
-                        model.loadFixturePDF(named: "garbled_cmap", title: "内置样本：乱码回退")
-                    }
-                }
-            } label: {
-                Label(model.currentDocumentTitle, systemImage: "doc.text")
-                    .lineLimit(1)
-                    .frame(maxWidth: 165, alignment: .leading)
+                Label("资料库", systemImage: "books.vertical")
             }
             .buttonStyle(.bordered)
+
+            Button {
+                onOpenPageJumper()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(model.currentDocumentTitle)
+                        .lineLimit(1)
+                    Text("\(model.activePageIndex + 1)/\(model.currentDocumentPageCount)")
+                        .font(.caption.monospacedDigit())
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                }
+                .frame(maxWidth: 200, alignment: .leading)
+            }
+            .buttonStyle(.plain)
 
             Divider().frame(height: 22)
 
@@ -572,6 +370,14 @@ private struct WorkspaceTopBar: View {
             .buttonStyle(.bordered)
             .disabled(!model.strokeEditor.canRedo)
 
+            Button {
+                let bounds = model.arcController.containerBounds
+                model.arcController.toggle(at: CGPoint(x: bounds.midX, y: bounds.midY), within: bounds)
+            } label: {
+                Label("弧盘", systemImage: "circle.dashed")
+            }
+            .buttonStyle(.bordered)
+
             Divider().frame(height: 22)
 
             Button {
@@ -590,18 +396,26 @@ private struct WorkspaceTopBar: View {
             Button {
                 onOpenDictionary()
             } label: {
-                Label("词典 (\(model.translationEngine.savedEntries.count))", systemImage: "book.closed")
+                Label("词典(\(model.translationEngine.savedEntries.count))", systemImage: "book.closed")
             }
             .buttonStyle(.bordered)
 
             Menu {
-                Button("B3 自研手写独立画板") { onOpenLab(.b3Canvas) }
-                Button("B2 语境翻译对照实验台") { onOpenLab(.b2ContextLab) }
-                Button("B1 PDF/OCR 文本解析透视") { onOpenLab(.b1Reading) }
+                Button("导入 PDF...", systemImage: "doc.badge.plus") { onOpenImporter() }
+                Button("跳转页码与书签", systemImage: "bookmark") { onOpenPageJumper() }
                 Divider()
-                Button("在当前页回放 Pencil 样本") { model.replayPencilFixture() }
+                Button("导出合并批注 PDF", systemImage: "doc.richtext") { onExportMergedPDF() }
+                Button("独立导出批注 JSON", systemImage: "curlybraces") { onExportAnnotationsJSON() }
+                Button("备份、手势与引擎设置...", systemImage: "gearshape") { onOpenSettings() }
+                Divider()
+                Menu("技术实验室 (B1/B2/B3)") {
+                    Button("B3 自研手写独立画板") { onOpenLab(.b3Canvas) }
+                    Button("B2 语境翻译对照实验台") { onOpenLab(.b2ContextLab) }
+                    Button("B1 PDF/OCR 文本解析透视") { onOpenLab(.b1Reading) }
+                    Button("当前页回放 Pencil 样本") { model.replayPencilFixture() }
+                }
             } label: {
-                Label("实验室", systemImage: "flask")
+                Image(systemName: "ellipsis.circle")
             }
             .buttonStyle(.bordered)
         }
@@ -610,18 +424,121 @@ private struct WorkspaceTopBar: View {
     }
 }
 
+private struct InkPropertiesSubPill: View {
+    @Bindable var model: PrototypeWorkspaceModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if model.workspaceTool == .neutralPen {
+                HStack(spacing: 6) {
+                    ForEach(PrototypeWorkspaceModel.availableInkColors, id: \.hex) { item in
+                        let c = StrokeGeometryBuilder.simdColor(hex: item.hex, alpha: 1.0)
+                        let selected = model.brushHexColor.caseInsensitiveCompare(item.hex) == .orderedSame
+                        Button {
+                            model.brushHexColor = item.hex
+                        } label: {
+                            Circle()
+                                .fill(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
+                                .frame(width: 18, height: 18)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.accentColor, lineWidth: selected ? 2.5 : 0)
+                                        .padding(-3)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Divider().frame(height: 16)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(PrototypeWorkspaceModel.availableStrokeWeights, id: \.name) { item in
+                    let isSelected = abs(model.baseStrokeWidth - item.width) < 0.1
+                    Button(item.name) {
+                        model.baseStrokeWidth = item.width
+                    }
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.6))
+        .shadow(color: Color.black.opacity(0.08), radius: 8, y: 3)
+    }
+}
+
+private struct ReadingStatusHintPill: View {
+    @Bindable var model: PrototypeWorkspaceModel
+    let hintText: String
+    let onOpenPageJumper: () -> Void
+
+    var body: some View {
+        let bookmarked = model.currentBookmarks.contains(model.activePageIndex)
+        HStack(spacing: 8) {
+            Button {
+                model.toggleCurrentPageBookmark()
+            } label: {
+                Image(systemName: bookmarked ? "bookmark.fill" : "bookmark")
+                    .foregroundStyle(bookmarked ? Color.orange : Color.secondary)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                onOpenPageJumper()
+            } label: {
+                Text("P\(model.activePageIndex + 1)/\(model.currentDocumentPageCount)")
+                    .font(.caption.monospacedDigit().weight(.medium))
+            }
+            .buttonStyle(.plain)
+
+            Text("·").foregroundStyle(.tertiary)
+
+            Text(hintText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.18), lineWidth: 0.5))
+    }
+}
+
 private struct FloatingTranslationCardView: View {
     @Bindable var model: PrototypeWorkspaceModel
     let onOpenEngineSettings: () -> Void
+    let onOpenOCRCorrection: () -> Void
     @State private var showExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(alignment: .center, spacing: 8) {
                 Text(model.activeSelection?.selectedNormalizedText ?? "")
                     .font(.headline)
                     .lineLimit(2)
+
+                Button {
+                    if let txt = model.activeSelection?.selectedNormalizedText {
+                        model.speakSelectionText(txt)
+                    }
+                } label: {
+                    Image(systemName: "speaker.wave.2.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+
                 Spacer()
+
                 Picker("粒度", selection: Binding(
                     get: { model.selectionGranularity },
                     set: { model.updateGranularity($0) }
@@ -632,7 +549,7 @@ private struct FloatingTranslationCardView: View {
                     Text("段").tag(SelectionGranularity.paragraph)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 185)
+                .frame(width: 180)
 
                 Button {
                     model.activeSelection = nil
@@ -643,24 +560,35 @@ private struct FloatingTranslationCardView: View {
                 }
             }
 
-            // 直观展示本次自动抽取的语境句
-            if let sel = model.activeSelection, !sel.contextSentence.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("自动抽取上下文（不整篇发送）")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(sel.contextSentence)
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .lineLimit(3)
-                        .padding(7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            if let sel = model.activeSelection {
+                let effectiveContext = model.ocrCorrectionsByPage[sel.pageIndex]?.correctedText ?? sel.contextSentence
+                if !effectiveContext.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("自动抽取上下文（不整篇发送）")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if sel.sourceKind == .visionOCR || model.ocrCorrectionsByPage[sel.pageIndex] != nil {
+                                Button("校正 OCR") {
+                                    onOpenOCRCorrection()
+                                }
+                                .font(.caption2.weight(.medium))
+                            }
+                        }
+                        Text(effectiveContext)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                            .padding(7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
                 }
             }
 
             if model.isTranslating {
-                ProgressView("正在翻译...")
+                ProgressView("正在结合上下文翻译...")
             } else if let err = model.translationErrorMessage {
                 Text(err)
                     .font(.callout)
@@ -716,13 +644,13 @@ private struct FloatingTranslationCardView: View {
                 }
             }
 
-            HStack {
-                Button("文本高亮") {
+            HStack(spacing: 8) {
+                Button("高亮") {
                     model.addHighlightFromCurrentSelection()
                 }
                 .buttonStyle(.bordered)
 
-                Button("保存词典") {
+                Button("存词典") {
                     model.saveCurrentTranslationToDictionary()
                 }
                 .buttonStyle(.borderedProminent)
@@ -730,25 +658,121 @@ private struct FloatingTranslationCardView: View {
 
                 Spacer()
 
-                Picker("目标语言", selection: $model.targetLanguage) {
+                Picker("源", selection: $model.sourceLanguageOverride) {
+                    Text("自动").tag("auto")
+                    Text("英").tag("en")
+                    Text("中").tag("zh-Hans")
+                    Text("日").tag("ja")
+                }
+                .onChange(of: model.sourceLanguageOverride) { _, _ in
+                    model.persistPreferences()
+                    Task { await model.translateCurrentSelection() }
+                }
+
+                Text("→").font(.caption).foregroundStyle(.secondary)
+
+                Picker("目标", selection: $model.targetLanguage) {
                     Text("中").tag("zh-Hans")
                     Text("英").tag("en")
                     Text("日").tag("ja")
                 }
                 .onChange(of: model.targetLanguage) { _, _ in
+                    model.persistPreferences()
                     Task { await model.translateCurrentSelection() }
                 }
 
-                Button(showExpanded ? "收起" : "展开") {
+                Button(showExpanded ? "收起" : "详情") {
                     showExpanded.toggle()
                 }
                 .font(.caption)
             }
         }
         .padding(14)
-        .frame(maxWidth: 440)
+        .frame(maxWidth: 460)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .shadow(radius: 8)
+        .shadow(color: Color.black.opacity(0.16), radius: 14, y: 5)
+    }
+}
+
+private struct OCRCorrectionSheet: View {
+    @Bindable var model: PrototypeWorkspaceModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var editedText: String = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("第 \(model.activePageIndex + 1) 页 OCR 手工纠错（第 10.3 节）") {
+                    Text("仅作用于当前文档当前页，用于修正 OCR 误识字词；不会建立跨文档自动替换规则库。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextEditor(text: $editedText)
+                        .frame(minHeight: 220)
+                }
+            }
+            .navigationTitle("当前页识别文字纠正")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存纠正") {
+                        model.saveManualOCRCorrection(text: editedText, forPageIndex: model.activePageIndex)
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                editedText = model.ocrCorrectionsByPage[model.activePageIndex]?.correctedText
+                    ?? model.currentPageLayer?.readingText
+                    ?? ""
+            }
+        }
+    }
+}
+
+private struct PageJumpAndBookmarksSheet: View {
+    @Bindable var model: PrototypeWorkspaceModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var targetPageInput: Int = 1
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("跳转页面（共 \(model.currentDocumentPageCount) 页）") {
+                    Stepper("第 \(targetPageInput) 页", value: $targetPageInput, in: 1...max(1, model.currentDocumentPageCount))
+                    Button("立即跳转") {
+                        model.jumpToPage(targetPageInput - 1)
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                Section("当前文档书签（\(model.currentBookmarks.count)）") {
+                    if model.currentBookmarks.isEmpty {
+                        Text("暂无书签，可在阅读左下角点击书签图标添加。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.currentBookmarks.sorted(), id: \.self) { pageIdx in
+                            Button("第 \(pageIdx + 1) 页") {
+                                model.jumpToPage(pageIdx)
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("页码导航与书签")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                targetPageInput = model.activePageIndex + 1
+            }
+        }
     }
 }
 
@@ -784,7 +808,7 @@ struct PrototypeLabSheet: View {
                     B3VerificationView(model: model)
                 }
             }
-            .navigationTitle("阶段 a 核心原型实验室")
+            .navigationTitle("阶段 a/V0.1 核心实验室")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1021,10 +1045,7 @@ private struct B3VerificationView: View {
                 baseStrokeWidth: model.baseStrokeWidth,
                 revisionToken: localRevision + model.canvasRevisionToken,
                 onCanvasMutated: {
-                    model.diagnostics.updateStrokeStats(
-                        strokes: model.strokeEditor.strokes.count,
-                        samples: model.strokeEditor.totalSampleCount
-                    )
+                    model.onCanvasStrokeMutated()
                 }
             )
             .background(Color.white)
@@ -1096,117 +1117,6 @@ private struct StandalonePencilCanvasWrapper: UIViewRepresentable {
             lastColor = color
             lastWidth = width
             lastRevision = revision
-        }
-    }
-}
-
-private struct PrototypeSettingsSheet: View {
-    @Bindable var model: PrototypeWorkspaceModel
-    let onOpenLabB2: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var apiKeyInput: String = KeychainStore.readSecret(account: ContextTranslationEngine.apiKeyAccount) ?? ""
-    @State private var testStatus: String = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("预设服务商（快速填充）") {
-                    HStack {
-                        Button("OpenAI") {
-                            model.openAIConfig.providerPresetName = "OpenAI"
-                            model.openAIConfig.baseURLString = "https://api.openai.com/v1"
-                            model.openAIConfig.modelName = "gpt-4o-mini"
-                        }
-                        Button("DeepSeek") {
-                            model.openAIConfig.providerPresetName = "DeepSeek"
-                            model.openAIConfig.baseURLString = "https://api.deepseek.com/v1"
-                            model.openAIConfig.modelName = "deepseek-chat"
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                Section("翻译引擎配置（遵循第 9.6 节：不自动偷换引擎）") {
-                    Picker("默认引擎", selection: $model.engineKind) {
-                        ForEach(TranslationEngineKind.allCases) { kind in
-                            Text(kind.displayName).tag(kind)
-                        }
-                    }
-                    TextField("API Base URL", text: $model.openAIConfig.baseURLString)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("模型名称", text: $model.openAIConfig.modelName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("API Key（存入系统 Keychain）", text: $apiKeyInput)
-
-                    Button("保存 API Key 并启用语境翻译") {
-                        KeychainStore.saveSecret(apiKeyInput, account: ContextTranslationEngine.apiKeyAccount)
-                        if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            model.engineKind = .openAICompatible
-                            testStatus = "已保存至 Keychain，并已切换默认引擎为「语境翻译」。"
-                        } else {
-                            testStatus = "API Key 为空，仍保持当前引擎设置。"
-                        }
-                    }
-
-                    Button("测试连接（验证语境消歧）") {
-                        Task {
-                            do {
-                                let reply = try await OpenAICompatibleClient().testConnection(config: model.openAIConfig, apiKey: apiKeyInput)
-                                testStatus = "连接成功：\(reply)"
-                            } catch {
-                                testStatus = "连接失败：\(error.localizedDescription)"
-                            }
-                        }
-                    }
-
-                    Button("前往 B2 语境对比实验台") {
-                        onOpenLabB2()
-                    }
-
-                    if !testStatus.isEmpty {
-                        Text(testStatus).font(.caption)
-                    }
-                }
-
-                Section("缓存与隐私") {
-                    Button("清理临时翻译缓存（保留个人词典）", role: .destructive) {
-                        Task { await model.translationEngine.purgeTemporaryCacheOnly() }
-                    }
-                }
-            }
-            .navigationTitle("翻译引擎与语境设置")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-private struct PersonalDictionarySheet: View {
-    let entries: [SavedDictionaryEntry]
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List(entries) { entry in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(entry.wordOrPhrase) → \(entry.translation)")
-                        .font(.headline)
-                    Text(entry.contextSentence)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("个人词典（独立保存）")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
         }
     }
 }

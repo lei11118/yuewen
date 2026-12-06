@@ -145,17 +145,104 @@ public enum LocalPDFImporter {
         return records.sorted { $0.importedAt > $1.importedAt }
     }
 
-    private static func sha256Hex(for url: URL) -> String {
+    public static func sha256Hex(for url: URL) -> String {
         if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
             let digest = SHA256.hash(data: data)
             return digest.map { String(format: "%02x", $0) }.joined()
         }
         return url.lastPathComponent
     }
+
+    public static func fileSizeBytes(of url: URL) -> Int64 {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return Int64(values?.fileSize ?? 0)
+    }
+
+    public static func verifyIntegrity(of localURL: URL, expectedSHA256: String) -> Bool {
+        guard FileManager.default.fileExists(atPath: localURL.path) else { return false }
+        return sha256Hex(for: localURL) == expectedSHA256
+    }
+
+    public static func makeLibraryAsset(from record: ImportedPDFRecord, folderName: String = "默认资料夹") -> LibraryAssetRecord {
+        LibraryAssetRecord(
+            assetID: record.fingerprint,
+            displayName: record.displayName,
+            folderName: folderName,
+            localFileName: record.localURL.lastPathComponent,
+            pageCount: record.pageCount,
+            fileSizeBytes: fileSizeBytes(of: record.localURL),
+            sha256: record.fingerprint,
+            importedAt: record.importedAt,
+            lastOpenedAt: Date()
+        )
+    }
 }
 
-/// 基于 UIKit UIDocumentPickerViewController(asCopy: true) 的文件导入选择器，避免 SwiftUI .fileImporter 在复杂容器中失效。
-public struct PDFDocumentPicker: UIViewControllerRepresentable {
+public enum PickerContentMode {
+    case pdfImport
+    case backupArchiveImport
+    case folderAuthorization
+}
+
+@MainActor
+public final class DocumentPickerCoordinator: NSObject, @MainActor UIDocumentPickerDelegate {
+    let onPick: @MainActor (URL) -> Void
+    let onCancel: @MainActor () -> Void
+
+    init(onPick: @escaping @MainActor (URL) -> Void, onCancel: @escaping @MainActor () -> Void) {
+        self.onPick = onPick
+        self.onCancel = onCancel
+    }
+
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if let first = urls.first {
+            onPick(first)
+        } else {
+            onCancel()
+        }
+    }
+
+    public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        onCancel()
+    }
+}
+
+/// 基于 UIKit UIDocumentPickerViewController 的统一系统文件与文件夹选择器。
+public struct SystemDocumentPicker: UIViewControllerRepresentable {
+    public let mode: PickerContentMode
+    public let onPick: @MainActor (URL) -> Void
+    public let onCancel: @MainActor () -> Void
+
+    public init(mode: PickerContentMode, onPick: @escaping @MainActor (URL) -> Void, onCancel: @escaping @MainActor () -> Void = {}) {
+        self.mode = mode
+        self.onPick = onPick
+        self.onCancel = onCancel
+    }
+
+    public func makeCoordinator() -> DocumentPickerCoordinator {
+        DocumentPickerCoordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker: UIDocumentPickerViewController
+        switch mode {
+        case .pdfImport:
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
+        case .backupArchiveImport:
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip, .data], asCopy: true)
+        case .folderAuthorization:
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        }
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+}
+
+/// 向后兼容别名，复用统一选择器。
+public struct PDFDocumentPicker: View {
     public let onPick: @MainActor (URL) -> Void
     public let onCancel: @MainActor () -> Void
 
@@ -164,39 +251,22 @@ public struct PDFDocumentPicker: UIViewControllerRepresentable {
         self.onCancel = onCancel
     }
 
-    public func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, onCancel: onCancel)
+    public var body: some View {
+        SystemDocumentPicker(mode: .pdfImport, onPick: onPick, onCancel: onCancel)
+    }
+}
+
+/// 系统分享与隔空投送弹出页（第 15.1 / 15.3 节）。
+public struct ShareActivitySheet: UIViewControllerRepresentable {
+    public let urls: [URL]
+
+    public init(urls: [URL]) {
+        self.urls = urls
     }
 
-    public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
-        picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
-        return picker
+    public func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
     }
 
-    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    @MainActor
-    public final class Coordinator: NSObject, @MainActor UIDocumentPickerDelegate {
-        let onPick: @MainActor (URL) -> Void
-        let onCancel: @MainActor () -> Void
-
-        init(onPick: @escaping @MainActor (URL) -> Void, onCancel: @escaping @MainActor () -> Void) {
-            self.onPick = onPick
-            self.onCancel = onCancel
-        }
-
-        public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let first = urls.first {
-                onPick(first)
-            } else {
-                onCancel()
-            }
-        }
-
-        public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onCancel()
-        }
-    }
+    public func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

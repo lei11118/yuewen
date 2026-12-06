@@ -9,7 +9,8 @@ struct StrokeUniforms {
 struct StrokeVertexOut {
     float4 position [[position]];
     float4 color;
-    float edgeSignedDistance;
+    float2 localCoord;
+    float halfWidth;
 };
 
 vertex StrokeVertexOut strokeVertexShader(
@@ -25,14 +26,17 @@ vertex StrokeVertexOut strokeVertexShader(
 
     out.position = float4(ndcX, ndcY, 0.0, 1.0);
     out.color = inVert.color;
-    out.edgeSignedDistance = inVert.edgeSignedDistance;
+    out.localCoord = inVert.localCoord;
+    out.halfWidth = inVert.halfWidth;
     return out;
 }
 
 fragment float4 strokeFragmentShader(StrokeVertexOut in [[stage_in]]) {
-    // 边缘距离在 [-1, 1] 内完全不透明，外部窄羽化带平滑衰减，保证不同缩放下抗锯齿锐利度
-    float dist = abs(in.edgeSignedDistance);
-    float edgeAlpha = 1.0 - smoothstep(0.88, 1.15, dist);
+    // 屏幕空间像素导数抗锯齿：在任意缩放与线宽下稳定提供 1px+ 亚像素平滑羽化，消除锯齿与过虚光晕
+    float radialDist = length(in.localCoord);
+    float signedDist = radialDist - max(in.halfWidth, 0.25);
+    float aaWidth = max(fwidth(signedDist), 0.35);
+    float edgeAlpha = 1.0 - smoothstep(-aaWidth * 0.55, aaWidth * 0.65, signedDist);
     float outAlpha = in.color.a * edgeAlpha;
     return float4(in.color.rgb * outAlpha, outAlpha);
 }

@@ -158,8 +158,172 @@ public struct StrokeRecordingFixture: Codable, Sendable {
 
 // StrokeMetalVertex 由 Features/Writing/StrokeShaderTypes.h 提供 C ABI 定义，确保 Swift 与 Metal 内存布局一致。
 
-/// L1 书写建模与三角网格生成器：实现 W = f(p, theta, v, phi) 连续压感、转折保留与抗锯齿边缘。
+/// L1/L2 书写建模与高质量三角网格生成器：
+/// - 速度自适应降噪（保留急转折，消除低速手指/采样锯齿）
+/// - 向心 Catmull-Rom 样条加密插值（无自交尖点、高曲率光滑过渡）
+/// - 无重叠光滑斜接条带 + 解析半圆笔帽，配合 Metal fwidth 屏幕空间亚像素抗锯齿
 public enum StrokeGeometryBuilder {
+
+    public struct DenseNode {
+        public let pt: CGPoint
+        public let halfWidth: CGFloat
+        public let isSharpCorner: Bool
+    }
+
+    public static func buildDenseCurveNodes(
+        samples: [RawTouchSample],
+        predictedTail: [TransientPredictedSample] = [],
+        translationOffset: PDFPagePoint = PDFPagePoint(x: 0, y: 0),
+        brush: StrokeBrushKind,
+        baseWidth: CGFloat,
+        pointConverter: (PDFPagePoint) -> CGPoint
+    ) -> [DenseNode] {
+        var combined: [(point: CGPoint, timestamp: TimeInterval, force: CGFloat, altitude: CGFloat, roll: CGFloat)] = samples.map {
+            let pagePt = PDFPagePoint(x: $0.x + translationOffset.x, y: $0.y + translationOffset.y)
+            return (pointConverter(pagePt), $0.timestamp, $0.force, $0.altitudeAngle, $0.rollAngle)
+        }
+
+        let lastTime = combined.last?.timestamp ?? 0
+        let lastAlt = combined.last?.altitude ?? (.pi / 2)
+        let lastRoll = combined.last?.roll ?? 0
+        for (idx, pred) in predictedTail.enumerated() {
+            let pagePt = PDFPagePoint(x: pred.point.x + translationOffset.x, y: pred.point.y + translationOffset.y)
+            combined.append((pointConverter(pagePt), lastTime + Double(idx + 1) * 0.004, pred.force, lastAlt, lastRoll))
+        }
+
+        guard !combined.isEmpty else { return [] }
+
+        // 1. 过滤近乎重合的采样微抖动（保留首尾）
+        var deduped = [combined[0]]
+        if combined.count > 2 {
+            for i in 1..<(combined.count - 1) {
+                let prev = deduped[deduped.count - 1].point
+                let cur = combined[i].point
+                if hypot(cur.x - prev.x, cur.y - prev.y) >= 0.45 {
+                    deduped.append(combined[i])
+                }
+            }
+        }
+        if combined.count >= 2 {
+            deduped.append(combined[combined.count - 1])
+        }
+
+        // 2. 检测急转折（> 38°）并做仅针对平缓段的 3 点轻微防抖平滑
+        var sharpMask = [Bool](repeating: false, count: deduped.count)
+        if deduped.count >= 3 {
+            for i in 1..<(deduped.count - 1) {
+                let v1 = CGVector(dx: deduped[i].point.x - deduped[i - 1].point.x, dy: deduped[i].point.y - deduped[i - 1].point.y)
+                let v2 = CGVector(dx: deduped[i + 1].point.x - deduped[i].point.x, dy: deduped[i + 1].point.y - deduped[i].point.y)
+                let l1 = hypot(v1.dx, v1.dy)
+                let l2 = hypot(v2.dx, v2.dy)
+                if l1 > 1.2 && l2 > 1.2 {
+                    let dot = max(-1.0, min(1.0, (v1.dx * v2.dx + v1.dy * v2.dy) / (l1 * l2)))
+                    if acos(dot) > (.pi * 38.0 / 180.0) {
+                        sharpMask[i] = true
+                    }
+                }
+            }
+        }
+
+        var smoothedPoints = deduped.map(\.point)
+        if deduped.count >= 3 {
+            for i in 1..<(deduped.count - 1) where !sharpMask[i] {
+                let pPrev = deduped[i - 1].point
+                let pCurr = deduped[i].point
+                let pNext = deduped[i + 1].point
+                let span = hypot(pNext.x - pPrev.x, pNext.y - pPrev.y)
+                if span < 28.0 {
+                    smoothedPoints[i] = CGPoint(
+                        x: pPrev.x * 0.22 + pCurr.x * 0.56 + pNext.x * 0.22,
+                        y: pPrev.y * 0.22 + pCurr.y * 0.56 + pNext.y * 0.22
+                    )
+                }
+            }
+        }
+
+        // 3. 按 W = f(p, theta, v, roll) 计算每个节点的半宽
+        var evaluated: [DenseNode] = []
+        evaluated.reserveCapacity(deduped.count)
+        var smoothedForce = deduped[0].force
+
+        for i in 0..<deduped.count {
+            let cur = deduped[i]
+            let pt = smoothedPoints[i]
+            let speed: CGFloat
+            if i > 0 {
+                let prevPt = smoothedPoints[i - 1]
+                let dt = max(0.0005, cur.timestamp - deduped[i - 1].timestamp)
+                speed = hypot(pt.x - prevPt.x, pt.y - prevPt.y) / CGFloat(dt)
+            } else {
+                speed = 0
+            }
+
+            let sharp = sharpMask[i]
+            smoothedForce = sharp ? cur.force : (smoothedForce * 0.6 + cur.force * 0.4)
+            var width = effectiveWidth(
+                brush: brush,
+                baseWidth: baseWidth,
+                force: smoothedForce,
+                speed: speed,
+                altitude: cur.altitude,
+                roll: cur.roll
+            )
+
+            // 中性笔起笔与收锋自然锥度（收锋平滑不突变）
+            if brush == .neutralPen && deduped.count >= 2 {
+                if i == 0 {
+                    width *= 0.68
+                } else if i == deduped.count - 1 && predictedTail.isEmpty {
+                    width *= 0.58
+                }
+            }
+
+            evaluated.append(DenseNode(pt: pt, halfWidth: max(0.45, width * 0.5), isSharpCorner: sharp))
+        }
+
+        guard evaluated.count >= 2 else { return evaluated }
+
+        // 4. 向心 Catmull-Rom 样条加密（alpha = 0.5），急转折处不跨角平滑以保留清晰笔锋
+        var denseNodes: [DenseNode] = []
+        denseNodes.reserveCapacity(evaluated.count * 4)
+
+        for i in 0..<(evaluated.count - 1) {
+            let a = evaluated[i]
+            let b = evaluated[i + 1]
+            let dist = hypot(b.pt.x - a.pt.x, b.pt.y - a.pt.y)
+            denseNodes.append(a)
+
+            guard dist > 1.35 else { continue }
+            let steps = min(14, max(2, Int(ceil(dist / 1.45))))
+
+            if a.isSharpCorner || b.isSharpCorner {
+                for s in 1..<steps {
+                    let t = CGFloat(s) / CGFloat(steps)
+                    let px = a.pt.x + (b.pt.x - a.pt.x) * t
+                    let py = a.pt.y + (b.pt.y - a.pt.y) * t
+                    let hw = a.halfWidth + (b.halfWidth - a.halfWidth) * t
+                    denseNodes.append(DenseNode(pt: CGPoint(x: px, y: py), halfWidth: hw, isSharpCorner: false))
+                }
+                continue
+            }
+
+            let p0 = (i > 0 && !a.isSharpCorner) ? evaluated[i - 1].pt : extrapolatedMirror(from: b.pt, through: a.pt)
+            let p3 = (i + 2 < evaluated.count && !b.isSharpCorner) ? evaluated[i + 2].pt : extrapolatedMirror(from: a.pt, through: b.pt)
+
+            for s in 1..<steps {
+                let u = CGFloat(s) / CGFloat(steps)
+                let pt = centripetalCatmullRomPoint(p0: p0, p1: a.pt, p2: b.pt, p3: p3, t: u)
+                let smoothU = u * u * (3.0 - 2.0 * u)
+                let hw = a.halfWidth + (b.halfWidth - a.halfWidth) * smoothU
+                denseNodes.append(DenseNode(pt: pt, halfWidth: hw, isSharpCorner: false))
+            }
+        }
+
+        if let last = evaluated.last {
+            denseNodes.append(last)
+        }
+        return denseNodes
+    }
 
     public static func buildTriangleVertices(
         samples: [RawTouchSample],
@@ -170,164 +334,148 @@ public enum StrokeGeometryBuilder {
         colorSIMD: SIMD4<Float>,
         pointConverter: (PDFPagePoint) -> CGPoint
     ) -> [StrokeMetalVertex] {
-        var combined: [(point: CGPoint, timestamp: TimeInterval, force: CGFloat, altitude: CGFloat)] = samples.map {
-            let pagePt = PDFPagePoint(x: $0.x + translationOffset.x, y: $0.y + translationOffset.y)
-            return (pointConverter(pagePt), $0.timestamp, $0.force, $0.altitudeAngle)
+        let densePoints = buildDenseCurveNodes(
+            samples: samples,
+            predictedTail: predictedTail,
+            translationOffset: translationOffset,
+            brush: brush,
+            baseWidth: baseWidth,
+            pointConverter: pointConverter
+        )
+        guard !densePoints.isEmpty else { return [] }
+
+        // 单点落笔：绘制单个解析圆盘（仅 2 个三角形，着色器平滑计算半径）
+        if densePoints.count == 1 {
+            return buildAnalyticFullDisc(center: densePoints[0].pt, halfWidth: Float(densePoints[0].halfWidth), color: colorSIMD)
         }
 
-        let lastTime = combined.last?.timestamp ?? 0
-        for (idx, pred) in predictedTail.enumerated() {
-            let pagePt = PDFPagePoint(x: pred.point.x + translationOffset.x, y: pred.point.y + translationOffset.y)
-            combined.append((pointConverter(pagePt), lastTime + Double(idx + 1) * 0.004, pred.force, .pi / 2))
-        }
-
-        guard !combined.isEmpty else { return [] }
-
-        // 单点落笔绘制圆形笔点
-        if combined.count == 1 {
-            let pt = combined[0].point
-            let radius = Float(max(0.8, effectiveWidth(brush: brush, baseWidth: baseWidth, force: combined[0].force, speed: 0, altitude: combined[0].altitude) * 0.5))
-            return buildDiscCap(center: pt, radius: radius, color: colorSIMD)
-        }
-
-        // 计算每点半宽与方向，保留锐利转折
-        struct EvaluatedNode {
-            let pt: CGPoint
-            let halfWidth: CGFloat
-            let isSharpCorner: Bool
-        }
-
-        var evaluated: [EvaluatedNode] = []
-        evaluated.reserveCapacity(combined.count)
-        var smoothedForce = combined[0].force
-
-        for i in 0..<combined.count {
-            let cur = combined[i]
-            let speed: CGFloat
-            if i > 0 {
-                let prev = combined[i - 1]
-                let dt = max(0.0005, cur.timestamp - prev.timestamp)
-                let dist = hypot(cur.point.x - prev.point.x, cur.point.y - prev.point.y)
-                speed = dist / CGFloat(dt)
-            } else {
-                speed = 0
-            }
-
-            // 检查是否出现急转折（> 38°），若为急转折则保留拐点不平滑抹圆
-            var sharp = false
-            if i > 0 && i + 1 < combined.count {
-                let v1 = CGVector(dx: cur.point.x - combined[i - 1].point.x, dy: cur.point.y - combined[i - 1].point.y)
-                let v2 = CGVector(dx: combined[i + 1].point.x - cur.point.x, dy: combined[i + 1].point.y - cur.point.y)
-                let l1 = hypot(v1.dx, v1.dy)
-                let l2 = hypot(v2.dx, v2.dy)
-                if l1 > 1.5 && l2 > 1.5 {
-                    let dot = max(-1.0, min(1.0, (v1.dx * v2.dx + v1.dy * v2.dy) / (l1 * l2)))
-                    let angle = acos(dot)
-                    if angle > (.pi * 38.0 / 180.0) {
-                        sharp = true
-                    }
-                }
-            }
-
-            smoothedForce = sharp ? cur.force : (smoothedForce * 0.6 + cur.force * 0.4)
-            var width = effectiveWidth(brush: brush, baseWidth: baseWidth, force: smoothedForce, speed: speed, altitude: cur.altitude)
-
-            // 起笔与收笔轻微锥形收锋（仅对中性笔）
-            if brush == .neutralPen {
-                if i == 0 {
-                    width *= 0.65
-                } else if i == combined.count - 1 && predictedTail.isEmpty {
-                    width *= 0.58
-                }
-            }
-
-            evaluated.append(EvaluatedNode(pt: cur.point, halfWidth: max(0.45, width * 0.5), isSharpCorner: sharp))
-        }
-
-        // 平滑子段插值（遇到 sharp corner 保留硬折点，防止文字撇捺变糊）
-        var densePoints: [(pt: CGPoint, halfWidth: CGFloat)] = []
-        densePoints.reserveCapacity(evaluated.count * 3)
-        for i in 0..<(evaluated.count - 1) {
-            let a = evaluated[i]
-            let b = evaluated[i + 1]
-            let dist = hypot(b.pt.x - a.pt.x, b.pt.y - a.pt.y)
-            densePoints.append((a.pt, a.halfWidth))
-            if dist > 2.5 && !a.isSharpCorner && !b.isSharpCorner {
-                let steps = min(6, max(2, Int(dist / 2.5)))
-                for s in 1..<steps {
-                    let t = CGFloat(s) / CGFloat(steps)
-                    let px = a.pt.x + (b.pt.x - a.pt.x) * t
-                    let py = a.pt.y + (b.pt.y - a.pt.y) * t
-                    let hw = a.halfWidth + (b.halfWidth - a.halfWidth) * t
-                    densePoints.append((CGPoint(x: px, y: py), hw))
-                }
-            }
-        }
-        if let last = evaluated.last {
-            densePoints.append((last.pt, last.halfWidth))
-        }
-
-        guard densePoints.count >= 2 else { return [] }
-
-        var triangles: [StrokeMetalVertex] = []
-        triangles.reserveCapacity(densePoints.count * 6 + 32)
-
-        // 起笔圆帽
-        triangles.append(contentsOf: buildDiscCap(center: densePoints[0].pt, radius: Float(densePoints[0].halfWidth), color: colorSIMD))
-
+        // 先构造相邻非零长度段
+        var segments: [(p0: CGPoint, p1: CGPoint, w0: CGFloat, w1: CGFloat, dir: SIMD2<Float>, normal: SIMD2<Float>, isSharpEnd: Bool)] = []
+        segments.reserveCapacity(densePoints.count)
         for i in 0..<(densePoints.count - 1) {
-            let p0 = densePoints[i].pt
-            let p1 = densePoints[i + 1].pt
-            let w0 = densePoints[i].halfWidth
-            let w1 = densePoints[i + 1].halfWidth
-
-            let dx = p1.x - p0.x
-            let dy = p1.y - p0.y
+            let a = densePoints[i]
+            let b = densePoints[i + 1]
+            let dx = Float(b.pt.x - a.pt.x)
+            let dy = Float(b.pt.y - a.pt.y)
             let len = hypot(dx, dy)
             guard len > 0.01 else { continue }
+            let dir = SIMD2<Float>(dx / len, dy / len)
+            let normal = SIMD2<Float>(-dir.y, dir.x)
+            segments.append((a.pt, b.pt, a.halfWidth, b.halfWidth, dir, normal, b.isSharpCorner))
+        }
 
-            let nx = -dy / len
-            let ny = dx / len
+        guard !segments.isEmpty else {
+            return buildAnalyticFullDisc(center: densePoints[0].pt, halfWidth: Float(densePoints[0].halfWidth), color: colorSIMD)
+        }
 
-            // 增加 +1.0pt AA 边缘羽化带，配合片段着色器 smoothstep 消除锯齿
-            let aaPad: CGFloat = 1.0
+        let aaPad: Float = 1.6
+        var triangles: [StrokeMetalVertex] = []
+        triangles.reserveCapacity(segments.count * 6 + 48)
+
+        // 起笔半圆帽（严格向外延伸，与第一段零重叠）
+        triangles.append(contentsOf: buildAnalyticHalfCap(
+            center: segments[0].p0,
+            outwardDir: -segments[0].dir,
+            halfWidth: Float(segments[0].w0),
+            aaPad: aaPad,
+            color: colorSIMD
+        ))
+
+        for i in 0..<segments.count {
+            let seg = segments[i]
+            let w0 = Float(seg.w0)
+            let w1 = Float(seg.w1)
             let outer0 = w0 + aaPad
             let outer1 = w1 + aaPad
-            let ratio0 = Float(outer0 / max(0.45, w0))
-            let ratio1 = Float(outer1 / max(0.45, w1))
 
-            let aLeft = StrokeMetalVertex(
-                position: SIMD2(Float(p0.x + nx * outer0), Float(p0.y + ny * outer0)),
-                color: colorSIMD,
-                edgeSignedDistance: -ratio0
-            )
-            let aRight = StrokeMetalVertex(
-                position: SIMD2(Float(p0.x - nx * outer0), Float(p0.y - ny * outer0)),
-                color: colorSIMD,
-                edgeSignedDistance: ratio0
-            )
-            let bLeft = StrokeMetalVertex(
-                position: SIMD2(Float(p1.x + nx * outer1), Float(p1.y + ny * outer1)),
-                color: colorSIMD,
-                edgeSignedDistance: -ratio1
-            )
-            let bRight = StrokeMetalVertex(
-                position: SIMD2(Float(p1.x - nx * outer1), Float(p1.y - ny * outer1)),
-                color: colorSIMD,
-                edgeSignedDistance: ratio1
-            )
+            // 起端法线：若与前一段平滑相连（点积 >= 0.85），使用共享斜接法线实现无叠色无缝拼接
+            let nStart: SIMD2<Float>
+            let miterScaleStart: Float
+            if i > 0 {
+                let prev = segments[i - 1]
+                let dotVal = simd_dot(prev.dir, seg.dir)
+                if !prev.isSharpEnd && dotVal >= 0.85 {
+                    let avg = simd_normalize(prev.normal + seg.normal)
+                    let cosHalf = max(0.65, simd_dot(avg, seg.normal))
+                    nStart = avg
+                    miterScaleStart = min(1.18, 1.0 / cosHalf)
+                } else {
+                    nStart = seg.normal
+                    miterScaleStart = 1.0
+                }
+            } else {
+                nStart = seg.normal
+                miterScaleStart = 1.0
+            }
 
-            triangles.append(contentsOf: [aLeft, aRight, bLeft, aRight, bRight, bLeft])
+            // 末端法线：若与下一段平滑相连，使用同款共享斜接法线，确保零重叠与零裂隙
+            let nEnd: SIMD2<Float>
+            let miterScaleEnd: Float
+            let needsCornerBridge: Bool
+            if i + 1 < segments.count {
+                let next = segments[i + 1]
+                let dotVal = simd_dot(seg.dir, next.dir)
+                if !seg.isSharpEnd && dotVal >= 0.85 {
+                    let avg = simd_normalize(seg.normal + next.normal)
+                    let cosHalf = max(0.65, simd_dot(avg, seg.normal))
+                    nEnd = avg
+                    miterScaleEnd = min(1.18, 1.0 / cosHalf)
+                    needsCornerBridge = false
+                } else {
+                    nEnd = seg.normal
+                    miterScaleEnd = 1.0
+                    needsCornerBridge = true
+                }
+            } else {
+                nEnd = seg.normal
+                miterScaleEnd = 1.0
+                needsCornerBridge = false
+            }
 
-            // 线段连接处补圆形接头以防拐点缺口
-            if i + 1 < densePoints.count - 1 {
-                triangles.append(contentsOf: buildDiscCap(center: p1, radius: Float(w1), color: colorSIMD))
+            let p0 = SIMD2<Float>(Float(seg.p0.x), Float(seg.p0.y))
+            let p1 = SIMD2<Float>(Float(seg.p1.x), Float(seg.p1.y))
+
+            let off0 = nStart * (outer0 * miterScaleStart)
+            let off1 = nEnd * (outer1 * miterScaleEnd)
+
+            let aL = StrokeMetalVertex(position: p0 + off0, color: colorSIMD, localCoord: SIMD2(0, -outer0), halfWidth: w0)
+            let aR = StrokeMetalVertex(position: p0 - off0, color: colorSIMD, localCoord: SIMD2(0, outer0), halfWidth: w0)
+            let bL = StrokeMetalVertex(position: p1 + off1, color: colorSIMD, localCoord: SIMD2(0, -outer1), halfWidth: w1)
+            let bR = StrokeMetalVertex(position: p1 - off1, color: colorSIMD, localCoord: SIMD2(0, outer1), halfWidth: w1)
+
+            triangles.append(contentsOf: [aL, aR, bL, aR, bR, bL])
+
+            // 仅在急转折处补外侧扇形过渡，避免半透明荧光笔整条线产生念珠状暗斑
+            if needsCornerBridge, i + 1 < segments.count {
+                let next = segments[i + 1]
+                let cross = seg.dir.x * next.dir.y - seg.dir.y * next.dir.x
+                let outerSideSign: Float = cross >= 0 ? -1.0 : 1.0
+                let fromN = seg.normal * outerSideSign
+                let toN = next.normal * outerSideSign
+                let midN = simd_length(fromN + toN) > 0.01 ? simd_normalize(fromN + toN) : seg.dir
+                let radius = Float(seg.w1)
+                let outR = radius + aaPad
+                let cornerScale = min(1.42, 1.0 / max(0.5, simd_dot(midN, fromN)))
+
+                let cVert = StrokeMetalVertex(position: p1, color: colorSIMD, localCoord: SIMD2(0, 0), halfWidth: radius)
+                let vA = StrokeMetalVertex(position: p1 + fromN * outR, color: colorSIMD, localCoord: fromN * outR, halfWidth: radius)
+                let vM = StrokeMetalVertex(position: p1 + midN * (outR * cornerScale), color: colorSIMD, localCoord: midN * (outR * cornerScale), halfWidth: radius)
+                let vB = StrokeMetalVertex(position: p1 + toN * outR, color: colorSIMD, localCoord: toN * outR, halfWidth: radius)
+                triangles.append(contentsOf: [cVert, vA, vM, cVert, vM, vB])
             }
         }
 
-        if let tail = densePoints.last {
-            triangles.append(contentsOf: buildDiscCap(center: tail.pt, radius: Float(tail.halfWidth), color: colorSIMD))
+        // 收笔半圆帽（严格向外延伸，零重叠）
+        if let tailSeg = segments.last {
+            triangles.append(contentsOf: buildAnalyticHalfCap(
+                center: tailSeg.p1,
+                outwardDir: tailSeg.dir,
+                halfWidth: Float(tailSeg.w1),
+                aaPad: aaPad,
+                color: colorSIMD
+            ))
         }
+
         return triangles
     }
 
@@ -336,15 +484,17 @@ public enum StrokeGeometryBuilder {
         baseWidth: CGFloat,
         force: CGFloat,
         speed: CGFloat,
-        altitude: CGFloat
+        altitude: CGFloat,
+        roll: CGFloat = 0
     ) -> CGFloat {
         switch brush {
         case .highlighter:
-            return max(6.0, baseWidth * 4.5)
+            let rollMod = 1.0 + 0.12 * sin(roll)
+            let tiltMod = 1.0 + max(0.0, (1.1 - altitude) * 0.08)
+            return max(6.0, baseWidth * 4.5 * rollMod * tiltMod)
         case .neutralPen:
             let clampedForce = max(0.05, min(1.0, force))
-            let pressureFactor = 0.55 + 0.85 * pow(clampedForce, 0.85)
-            // 快速行笔略细、停顿略重
+            let pressureFactor = 0.54 + 0.86 * pow(clampedForce, 0.85)
             let speedNorm = min(1.0, speed / 1400.0)
             let speedFactor = 1.0 - 0.18 * speedNorm
             let tiltFactor = 1.0 + max(0.0, (1.2 - altitude) * 0.08)
@@ -363,24 +513,133 @@ public enum StrokeGeometryBuilder {
         return SIMD4<Float>(r, g, b, Float(alpha))
     }
 
-    private static func buildDiscCap(center: CGPoint, radius: Float, color: SIMD4<Float>) -> [StrokeMetalVertex] {
-        let segments = 10
-        let aaRadius = radius + 1.0
-        let edgeRatio = aaRadius / max(0.45, radius)
-        var verts: [StrokeMetalVertex] = []
-        verts.reserveCapacity(segments * 3)
-        let cPos = SIMD2<Float>(Float(center.x), Float(center.y))
-        let cVert = StrokeMetalVertex(position: cPos, color: color, edgeSignedDistance: 0)
+    private static func extrapolatedMirror(from anchor: CGPoint, through pivot: CGPoint) -> CGPoint {
+        CGPoint(x: pivot.x * 2.0 - anchor.x, y: pivot.y * 2.0 - anchor.y)
+    }
 
-        for i in 0..<segments {
-            let a0 = (Float(i) / Float(segments)) * Float.pi * 2.0
-            let a1 = (Float(i + 1) / Float(segments)) * Float.pi * 2.0
-            let p0 = cPos + SIMD2(cos(a0) * aaRadius, sin(a0) * aaRadius)
-            let p1 = cPos + SIMD2(cos(a1) * aaRadius, sin(a1) * aaRadius)
-            verts.append(cVert)
-            verts.append(StrokeMetalVertex(position: p0, color: color, edgeSignedDistance: edgeRatio))
-            verts.append(StrokeMetalVertex(position: p1, color: color, edgeSignedDistance: edgeRatio))
+    private static func centripetalCatmullRomPoint(
+        p0: CGPoint,
+        p1: CGPoint,
+        p2: CGPoint,
+        p3: CGPoint,
+        t: CGFloat
+    ) -> CGPoint {
+        func knotInterval(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            let d = hypot(b.x - a.x, b.y - a.y)
+            return max(0.001, pow(d, 0.5))
         }
-        return verts
+        let t0: CGFloat = 0
+        let t1 = t0 + knotInterval(p0, p1)
+        let t2 = t1 + knotInterval(p1, p2)
+        let t3 = t2 + knotInterval(p2, p3)
+        let u = t1 + (t2 - t1) * t
+
+        func lerpPt(_ a: CGPoint, _ b: CGPoint, _ w: CGFloat) -> CGPoint {
+            CGPoint(x: a.x + (b.x - a.x) * w, y: a.y + (b.y - a.y) * w)
+        }
+
+        let a1 = lerpPt(p0, p1, (u - t0) / (t1 - t0))
+        let a2 = lerpPt(p1, p2, (u - t1) / (t2 - t1))
+        let a3 = lerpPt(p2, p3, (u - t2) / (t3 - t2))
+
+        let b1 = lerpPt(a1, a2, (u - t0) / (t2 - t0))
+        let b2 = lerpPt(a2, a3, (u - t1) / (t3 - t1))
+
+        return lerpPt(b1, b2, (u - t1) / (t2 - t1))
+    }
+
+    private static func buildAnalyticFullDisc(center: CGPoint, halfWidth: Float, color: SIMD4<Float>) -> [StrokeMetalVertex] {
+        let outR = halfWidth + 1.6
+        let c = SIMD2<Float>(Float(center.x), Float(center.y))
+        let tl = StrokeMetalVertex(position: c + SIMD2(-outR, -outR), color: color, localCoord: SIMD2(-outR, -outR), halfWidth: halfWidth)
+        let tr = StrokeMetalVertex(position: c + SIMD2(outR, -outR), color: color, localCoord: SIMD2(outR, -outR), halfWidth: halfWidth)
+        let bl = StrokeMetalVertex(position: c + SIMD2(-outR, outR), color: color, localCoord: SIMD2(-outR, outR), halfWidth: halfWidth)
+        let br = StrokeMetalVertex(position: c + SIMD2(outR, outR), color: color, localCoord: SIMD2(outR, outR), halfWidth: halfWidth)
+        return [tl, tr, bl, tr, br, bl]
+    }
+
+    private static func buildAnalyticHalfCap(
+        center: CGPoint,
+        outwardDir: SIMD2<Float>,
+        halfWidth: Float,
+        aaPad: Float,
+        color: SIMD4<Float>
+    ) -> [StrokeMetalVertex] {
+        let outR = halfWidth + aaPad
+        let perp = SIMD2<Float>(-outwardDir.y, outwardDir.x)
+        let c = SIMD2<Float>(Float(center.x), Float(center.y))
+
+        let vBaseLeft = StrokeMetalVertex(position: c + perp * outR, color: color, localCoord: SIMD2(0, -outR), halfWidth: halfWidth)
+        let vBaseRight = StrokeMetalVertex(position: c - perp * outR, color: color, localCoord: SIMD2(0, outR), halfWidth: halfWidth)
+        let vTipLeft = StrokeMetalVertex(position: c + perp * outR + outwardDir * outR, color: color, localCoord: SIMD2(outR, -outR), halfWidth: halfWidth)
+        let vTipRight = StrokeMetalVertex(position: c - perp * outR + outwardDir * outR, color: color, localCoord: SIMD2(outR, outR), halfWidth: halfWidth)
+        return [vBaseLeft, vBaseRight, vTipLeft, vBaseRight, vTipRight, vTipLeft]
+    }
+}
+
+/// CoreGraphics 矢量笔迹渲染器：供 PDF 合并批注导出与预览复用（第 11.10 节），
+/// 在导出页面坐标中渲染与 Metal 一致的平滑 Catmull-Rom 曲线。
+public enum StrokeCoreGraphicsRenderer {
+    public static func draw(
+        strokes: [StrokeRecord],
+        in context: CGContext,
+        pointConverter: (PDFPagePoint) -> CGPoint,
+        widthScale: CGFloat = 1.0
+    ) {
+        for stroke in strokes where !stroke.samples.isEmpty {
+            let colorSIMD = StrokeGeometryBuilder.simdColor(hex: stroke.hexColor, alpha: stroke.alpha)
+            let cgColor = CGColor(
+                srgbRed: CGFloat(colorSIMD.x),
+                green: CGFloat(colorSIMD.y),
+                blue: CGFloat(colorSIMD.z),
+                alpha: CGFloat(colorSIMD.w)
+            )
+            let dense = StrokeGeometryBuilder.buildDenseCurveNodes(
+                samples: stroke.samples,
+                predictedTail: [],
+                translationOffset: stroke.translationOffset,
+                brush: stroke.brush,
+                baseWidth: stroke.baseWidth,
+                pointConverter: pointConverter
+            )
+            guard !dense.isEmpty else { continue }
+
+            context.saveGState()
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+
+            if dense.count == 1 {
+                let r = dense[0].halfWidth * widthScale
+                context.setFillColor(cgColor)
+                context.fillEllipse(in: CGRect(x: dense[0].pt.x - r, y: dense[0].pt.y - r, width: r * 2, height: r * 2))
+                context.restoreGState()
+                continue
+            }
+
+            if stroke.brush == .highlighter {
+                // 荧光笔以单条完整 CGPath 统一半透明渲染，保证重叠不产生暗点
+                let path = CGMutablePath()
+                path.move(to: dense[0].pt)
+                for node in dense.dropFirst() {
+                    path.addLine(to: node.pt)
+                }
+                context.setStrokeColor(cgColor)
+                context.setLineWidth(max(6.0, stroke.baseWidth * 4.5) * widthScale)
+                context.addPath(path)
+                context.strokePath()
+            } else {
+                context.setStrokeColor(cgColor)
+                for i in 0..<(dense.count - 1) {
+                    let a = dense[i]
+                    let b = dense[i + 1]
+                    context.setLineWidth(((a.halfWidth + b.halfWidth) * 0.5) * 2.0 * widthScale)
+                    context.beginPath()
+                    context.move(to: a.pt)
+                    context.addLine(to: b.pt)
+                    context.strokePath()
+                }
+            }
+            context.restoreGState()
+        }
     }
 }

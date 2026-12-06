@@ -266,6 +266,8 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
 
     private func buildLassoLineVertices(points: [CGPoint]) -> [StrokeMetalVertex] {
         let color = SIMD4<Float>(0.12, 0.52, 0.96, 0.85)
+        let halfW: Float = 1.2
+        let aaOuter: Float = halfW + 1.2
         var result: [StrokeMetalVertex] = []
         for i in 0..<(points.count - 1) {
             let a = points[i]
@@ -274,14 +276,14 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
             let dy = b.y - a.y
             let len = hypot(dx, dy)
             guard len > 0.5 else { continue }
-            let nx = Float(-dy / len) * 1.2
-            let ny = Float(dx / len) * 1.2
+            let nx = Float(-dy / len) * aaOuter
+            let ny = Float(dx / len) * aaOuter
             let pa = SIMD2<Float>(Float(a.x), Float(a.y))
             let pb = SIMD2<Float>(Float(b.x), Float(b.y))
-            let v0 = StrokeMetalVertex(position: pa + SIMD2(nx, ny), color: color, edgeSignedDistance: -0.9)
-            let v1 = StrokeMetalVertex(position: pa - SIMD2(nx, ny), color: color, edgeSignedDistance: 0.9)
-            let v2 = StrokeMetalVertex(position: pb + SIMD2(nx, ny), color: color, edgeSignedDistance: -0.9)
-            let v3 = StrokeMetalVertex(position: pb - SIMD2(nx, ny), color: color, edgeSignedDistance: 0.9)
+            let v0 = StrokeMetalVertex(position: pa + SIMD2(nx, ny), color: color, localCoord: SIMD2(0, -aaOuter), halfWidth: halfW)
+            let v1 = StrokeMetalVertex(position: pa - SIMD2(nx, ny), color: color, localCoord: SIMD2(0, aaOuter), halfWidth: halfW)
+            let v2 = StrokeMetalVertex(position: pb + SIMD2(nx, ny), color: color, localCoord: SIMD2(0, -aaOuter), halfWidth: halfW)
+            let v3 = StrokeMetalVertex(position: pb - SIMD2(nx, ny), color: color, localCoord: SIMD2(0, aaOuter), halfWidth: halfW)
             result.append(contentsOf: [v0, v1, v2, v1, v3, v2])
         }
         return result

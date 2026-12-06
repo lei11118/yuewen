@@ -106,6 +106,7 @@ public final class DocumentTextExtractor {
         for document: PDFDocument,
         documentFingerprint: String,
         pageIndex: Int,
+        recognitionLanguages: [String] = ["en-US", "zh-Hans"],
         diagnostics: DiagnosticsTracker? = nil
     ) async -> PageTextLayer? {
         let cacheKey = "\(documentFingerprint)#\(pageIndex)"
@@ -149,7 +150,7 @@ public final class DocumentTextExtractor {
                 cgImage,
                 pageBounds: pageBounds,
                 pageIndex: pageIndex,
-                languages: ["en-US", "zh-Hans"]
+                languages: recognitionLanguages
             )) ?? []
         } else {
             ocrFragments = []
@@ -196,6 +197,10 @@ public final class DocumentTextExtractor {
 
     public func clearCache() {
         cache.removeAll()
+    }
+
+    public func invalidateCache(documentFingerprint: String, pageIndex: Int) {
+        cache.removeValue(forKey: "\(documentFingerprint)#\(pageIndex)")
     }
 
     public static func fingerprint(for url: URL) -> String {
