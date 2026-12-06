@@ -137,6 +137,7 @@ public actor UserDatabaseStore: DictionaryPersisting {
     public init(databaseURL: URL? = nil, preMigrationSnapshotDirectory: URL? = nil) {
         let resolvedURL: URL
         if let databaseURL {
+            try? FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             resolvedURL = databaseURL
         } else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -1122,9 +1123,9 @@ public actor UserDatabaseStore: DictionaryPersisting {
             created_at REAL NOT NULL,
             payload_json BLOB NOT NULL
         );
-        CREATE VIRTUAL TABLE IF NOT EXISTS search_index_fts USING fts5(domain, title, body, tokenize='unicode61');
         """
         sqlite3_exec(db, schemaV3SQL, nil, nil, nil)
+        sqlite3_exec(db, "CREATE VIRTUAL TABLE IF NOT EXISTS search_index_fts USING fts5(domain, title, body, tokenize='unicode61');", nil, nil, nil)
 
         // V1/V2 -> V3 升级：安全补充缺省列（若已存在则忽略错误）
         if existingVersion == 1 {
