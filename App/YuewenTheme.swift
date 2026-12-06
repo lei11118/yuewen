@@ -218,18 +218,30 @@ public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
 }
 
 public struct SwissRule: View {
+    public var axis: Axis
     public var weight: CGFloat
     public var color: Color
 
-    public init(weight: CGFloat = 1.0, color: Color = YuewenTheme.Colors.primaryText) {
+    public init(
+        axis: Axis = .horizontal,
+        weight: CGFloat = 1.0,
+        color: Color = YuewenTheme.Colors.primaryText
+    ) {
+        self.axis = axis
         self.weight = weight
         self.color = color
     }
 
     public var body: some View {
-        Rectangle()
-            .fill(color)
-            .frame(height: weight)
+        if axis == .horizontal {
+            Rectangle()
+                .fill(color)
+                .frame(height: weight)
+        } else {
+            Rectangle()
+                .fill(color)
+                .frame(width: weight)
+        }
     }
 }
 
@@ -272,23 +284,39 @@ public struct YuewenPaperCard<Content: View>: View {
 public struct YuewenBadge: View {
     let text: String
     let tint: Color
+    let filled: Bool
 
-    public init(_ text: String, tint: Color = YuewenTheme.Colors.primaryText) {
+    public init(
+        _ text: String,
+        tint: Color = YuewenTheme.Colors.primaryText,
+        filled: Bool = false
+    ) {
         self.text = text
         self.tint = tint
+        self.filled = filled
     }
 
     public var body: some View {
+        let fg: Color = if filled {
+            tint == YuewenTheme.Colors.primaryText ? YuewenTheme.Colors.paperSurface : Color.white
+        } else {
+            tint
+        }
+        let bg: Color = if filled {
+            tint
+        } else {
+            tint == YuewenTheme.Colors.swissRed ? tint.opacity(0.08) : YuewenTheme.Colors.railSurface
+        }
         Text(text)
             .font(.system(size: 10, weight: .bold))
             .tracking(0.5)
-            .foregroundStyle(tint)
+            .foregroundStyle(fg)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(tint == YuewenTheme.Colors.swissRed ? tint.opacity(0.08) : YuewenTheme.Colors.railSurface)
+            .background(bg)
             .overlay(
                 Rectangle()
-                    .strokeBorder(tint.opacity(0.75), lineWidth: 0.9)
+                    .strokeBorder(filled ? tint : tint.opacity(0.75), lineWidth: 0.9)
             )
     }
 }
