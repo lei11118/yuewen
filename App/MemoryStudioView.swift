@@ -321,10 +321,10 @@ public struct MemoryStudioView: View {
 
                                     HStack(spacing: 8) {
                                         ForEach(MemoryReviewRating.allCases) { rating in
-                                            let days = previewDays[rating] ?? 1
-                                            let dayLabel = days < 1 ? "< 1 天" : "\(Int(round(days))) 天"
+                                            let days: Double = previewDays[rating] ?? 1.0
+                                            let dayLabel = days < 1.0 ? "< 1 天" : "\(Int(round(days))) 天"
                                             Button {
-                                                let hadSketch = !answerSketchEditor.allStrokes().isEmpty
+                                                let hadSketch = !answerSketchEditor.strokes.isEmpty
                                                 _ = model.submitMemoryReview(
                                                     cardID: card.id,
                                                     rating: rating,
