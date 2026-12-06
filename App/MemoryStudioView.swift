@@ -105,10 +105,10 @@ public struct MemoryStudioView: View {
                         Button("保存") {
                             let created = model.addCustomMemoryCard(
                                 title: newTitle.isEmpty ? "新记忆卡" : newTitle,
-                                prompt: newPrompt,
+                                promptText: newPrompt,
                                 hints: [],
-                                answer: newAnswer,
-                                kind: newKind,
+                                answerText: newAnswer,
+                                materialKind: newKind,
                                 dimension: newDimension
                             )
                             selectedCardID = created.id
@@ -222,7 +222,7 @@ public struct MemoryStudioView: View {
                                 knowledge: model.knowledgeManager
                             )
                             if !prereqs.isEmpty {
-                                Text("前置概念：\(prereqs.map(\.title).joined(separator: "、"))")
+                                Text("前置概念：\(prereqs.map(\.nodeTitle).joined(separator: "、"))")
                                     .font(.caption)
                                     .foregroundStyle(YuewenTheme.Colors.scholarAmber)
                             }
@@ -328,7 +328,7 @@ public struct MemoryStudioView: View {
                                                 _ = model.submitMemoryReview(
                                                     cardID: card.id,
                                                     rating: rating,
-                                                    hintLevel: hintLevel,
+                                                    hintLevelUsed: hintLevel,
                                                     hadHandwrittenAttempt: hadSketch,
                                                     trainingMode: reviewMode == .dueReview ? "due" : "continuous"
                                                 )

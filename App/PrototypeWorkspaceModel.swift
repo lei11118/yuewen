@@ -1006,13 +1006,15 @@ public final class PrototypeWorkspaceModel {
         cardID: UUID,
         rating: MemoryReviewRating,
         hintLevelUsed: HintDisclosureLevel,
-        hadHandwrittenAttempt: Bool
+        hadHandwrittenAttempt: Bool,
+        trainingMode: String = "activeRecall"
     ) -> ReviewTrainingLogRecord? {
         guard let log = memoryManager.recordReview(
             cardID: cardID,
             rating: rating,
             hintLevelUsed: hintLevelUsed,
-            hadHandwrittenAttempt: hadHandwrittenAttempt
+            hadHandwrittenAttempt: hadHandwrittenAttempt,
+            trainingMode: trainingMode
         ) else {
             return nil
         }
