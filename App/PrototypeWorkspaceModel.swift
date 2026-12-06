@@ -1067,7 +1067,7 @@ public final class PrototypeWorkspaceModel {
             hints: ["回想该遮挡框下方对应的关键定义或结论。"],
             answerText: mask.answerNote.isEmpty ? mask.label : mask.answerNote,
             materialKind: .visualOcclusion,
-            dimension: .activeRecall,
+            targetDimension: .activeRecall,
             sourceSnapshot: KnowledgeSourceSnapshot(
                 documentFingerprint: mask.documentFingerprint,
                 documentTitle: currentDocumentTitle,
