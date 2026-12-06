@@ -149,7 +149,7 @@ public struct PrototypeRootView: View {
                     model.redoStroke()
                 }
             )
-            .overlay(alignment: .topCenter) {
+            .overlay(alignment: .top) {
                 if model.workspaceTool == .neutralPen || model.workspaceTool == .highlighter {
                     InkPropertiesSubPill(model: model)
                         .padding(.top, 10)
