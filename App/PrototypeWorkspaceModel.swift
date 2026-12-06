@@ -718,31 +718,40 @@ public final class PrototypeWorkspaceModel {
         ocrCorrectionsByPage.removeValue(forKey: activePageIndex)
     }
 
+    @MainActor
     private static func extractPDFOutline(from document: PDFDocument?) -> [PDFOutlineNode] {
         guard let doc = document, let root = doc.outlineRoot else { return [] }
+        let pageCount = doc.pageCount
         var nodes: [PDFOutlineNode] = []
-        func walk(_ item: PDFOutline, level: Int) {
-            for i in 0..<item.numberOfChildren {
-                guard let child = item.child(at: i) else { continue }
-                let label = child.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !label.isEmpty, let page = child.destination?.page {
-                    let pageIdx = doc.index(for: page)
-                    if pageIdx >= 0 && pageIdx < doc.pageCount {
-                        nodes.append(
-                            PDFOutlineNode(
-                                id: "\(nodes.count)_\(pageIdx)_\(label)",
-                                title: label,
-                                pageIndex: pageIdx,
-                                level: level
-                            )
-                        )
-                    }
-                }
-                walk(child, level: min(3, level + 1))
-                if nodes.count >= 250 { return }
+        var stack: [(PDFOutline, Int)] = []
+        for i in stride(from: root.numberOfChildren - 1, through: 0, by: -1) {
+            if let child = root.child(at: i) {
+                stack.append((child, 0))
             }
         }
-        walk(root, level: 0)
+        while let (item, level) = stack.popLast() {
+            let label = item.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !label.isEmpty, let page = item.destination?.page {
+                let pageIdx = doc.index(for: page)
+                if pageIdx >= 0 && pageIdx < pageCount {
+                    nodes.append(
+                        PDFOutlineNode(
+                            id: "\(nodes.count)_\(pageIdx)_\(label)",
+                            title: label,
+                            pageIndex: pageIdx,
+                            level: level
+                        )
+                    )
+                    if nodes.count >= 250 { break }
+                }
+            }
+            let nextLevel = min(3, level + 1)
+            for i in stride(from: item.numberOfChildren - 1, through: 0, by: -1) {
+                if let child = item.child(at: i) {
+                    stack.append((child, nextLevel))
+                }
+            }
+        }
         return nodes
     }
 
