@@ -234,14 +234,20 @@ final class B3StrokeEngineTests: XCTestCase {
         let hitUndo = palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: 112.5))
         XCTAssertEqual(hitUndo?.kind, .undo)
 
-        // 4. 验证左边缘逆时针 (-180°) 同样能渐进展开剩余圆盘
+        // 4. 验证左边缘逆时针 (-180°) 同样能渐进展开剩余圆盘（依次解锁 7 -> 6 -> 5 -> 4）
         var ccwPalette = ArcPaletteStateMachine()
         ccwPalette.open(at: center, within: bounds)
         _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -175.0), isPencilHover: true)
         _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 158.0), isPencilHover: true)
         XCTAssertTrue(ccwPalette.isSlotRevealed(7))
+        XCTAssertFalse(ccwPalette.isSlotRevealed(6))
         XCTAssertFalse(ccwPalette.isSlotRevealed(4))
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 110.0), isPencilHover: true)
+        XCTAssertTrue(ccwPalette.isSlotRevealed(6))
+        _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 65.0), isPencilHover: true)
+        XCTAssertTrue(ccwPalette.isSlotRevealed(5))
         _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: 10.0), isPencilHover: true)
+        XCTAssertTrue(ccwPalette.isSlotRevealed(4))
         XCTAssertTrue(ccwPalette.isFullCircleCompleted)
     }
 

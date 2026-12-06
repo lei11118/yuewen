@@ -287,7 +287,7 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         switch activeEdgeSide {
         case .trailingClockwise:
             let inTrailingFollowZone = abs(cwDeltaFromEnd) <= edgeActivationTolerance
-                || (cwProgress > 0 && cwProgress <= min(maxTrailingAvailable + 22.0, trailingExtensionDegrees + 55.0))
+                || (cwProgress > 0 && cwProgress <= min(maxTrailingAvailable + 22.0, trailingExtensionDegrees + 95.0))
             if inTrailingFollowZone {
                 isHoveringEdgeZone = true
                 let desired: CGFloat
@@ -305,7 +305,7 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
 
         case .leadingCounterClockwise:
             let inLeadingFollowZone = abs(ccwDeltaFromStart) <= edgeActivationTolerance
-                || (normalizedCCW > 0 && normalizedCCW <= min(maxLeadingAvailable + 22.0, leadingExtensionDegrees + 55.0) && rawAngle >= 0)
+                || (normalizedCCW > 0 && normalizedCCW <= min(maxLeadingAvailable + 22.0, leadingExtensionDegrees + 95.0) && rawAngle >= 0)
             if inLeadingFollowZone {
                 isHoveringEdgeZone = true
                 let forwardCCW = Self.ccwSweepPastLeftEdge(rawAngle: rawAngle, tolerance: edgeActivationTolerance)
