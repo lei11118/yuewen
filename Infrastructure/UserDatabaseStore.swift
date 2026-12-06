@@ -52,6 +52,17 @@ public struct DatabaseBackupPayload: Codable, Sendable {
     public let ocrCorrections: [OCRPageCorrection]
     public let dictionaryEntries: [SavedDictionaryEntry]
     public let preferences: StoredBackupPreferences
+    public let knowledgeNodes: [KnowledgeNodeRecord]
+    public let knowledgeRelations: [KnowledgeRelationRecord]
+    public let memoryCards: [MemoryCardRecord]
+    public let reviewLogs: [ReviewTrainingLogRecord]
+    public let occlusions: [FreeOcclusionMask]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, strokeFormatVersion, assets, strokes, highlights, ocrCorrections
+        case dictionaryEntries, preferences, knowledgeNodes, knowledgeRelations
+        case memoryCards, reviewLogs, occlusions
+    }
 
     public init(
         schemaVersion: Int,
@@ -61,7 +72,12 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         highlights: [TextHighlightAnnotation],
         ocrCorrections: [OCRPageCorrection],
         dictionaryEntries: [SavedDictionaryEntry],
-        preferences: StoredBackupPreferences
+        preferences: StoredBackupPreferences,
+        knowledgeNodes: [KnowledgeNodeRecord] = [],
+        knowledgeRelations: [KnowledgeRelationRecord] = [],
+        memoryCards: [MemoryCardRecord] = [],
+        reviewLogs: [ReviewTrainingLogRecord] = [],
+        occlusions: [FreeOcclusionMask] = []
     ) {
         self.schemaVersion = schemaVersion
         self.strokeFormatVersion = strokeFormatVersion
@@ -71,6 +87,28 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         self.ocrCorrections = ocrCorrections
         self.dictionaryEntries = dictionaryEntries
         self.preferences = preferences
+        self.knowledgeNodes = knowledgeNodes
+        self.knowledgeRelations = knowledgeRelations
+        self.memoryCards = memoryCards
+        self.reviewLogs = reviewLogs
+        self.occlusions = occlusions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        strokeFormatVersion = try c.decode(Int.self, forKey: .strokeFormatVersion)
+        assets = try c.decode([LibraryAssetRecord].self, forKey: .assets)
+        strokes = try c.decode([StrokeRecordWithDoc].self, forKey: .strokes)
+        highlights = try c.decode([TextHighlightAnnotation].self, forKey: .highlights)
+        ocrCorrections = try c.decode([OCRPageCorrection].self, forKey: .ocrCorrections)
+        dictionaryEntries = try c.decode([SavedDictionaryEntry].self, forKey: .dictionaryEntries)
+        preferences = try c.decode(StoredBackupPreferences.self, forKey: .preferences)
+        knowledgeNodes = try c.decodeIfPresent([KnowledgeNodeRecord].self, forKey: .knowledgeNodes) ?? []
+        knowledgeRelations = try c.decodeIfPresent([KnowledgeRelationRecord].self, forKey: .knowledgeRelations) ?? []
+        memoryCards = try c.decodeIfPresent([MemoryCardRecord].self, forKey: .memoryCards) ?? []
+        reviewLogs = try c.decodeIfPresent([ReviewTrainingLogRecord].self, forKey: .reviewLogs) ?? []
+        occlusions = try c.decodeIfPresent([FreeOcclusionMask].self, forKey: .occlusions) ?? []
     }
 }
 
@@ -88,7 +126,7 @@ public struct StrokeRecordWithDoc: Codable, Hashable, Sendable {
 /// 严格区分于临时翻译缓存 `TranslationCacheStore`，承载资料库元数据、非破坏式手写笔迹、
 /// 文本锚点高亮、OCR 页级手工纠正与个人词典；支持显式 Schema 版本迁移与原子事务恢复。
 public actor UserDatabaseStore: DictionaryPersisting {
-    public static let currentSchemaVersion: Int = 2
+    public static let currentSchemaVersion: Int = 3
     public static let currentStrokeFormatVersion: Int = 2
 
     public let databaseURL: URL
@@ -139,7 +177,7 @@ public actor UserDatabaseStore: DictionaryPersisting {
     public func listAssets() -> [LibraryAssetRecord] {
         guard let db = handleBox.pointer else { return [] }
         let sql = """
-        SELECT asset_id, display_name, folder_name, local_file_name, page_count,
+        SELECT asset_id, display_name, folder_name, media_format, local_file_name, page_count,
                file_size_bytes, sha256, imported_at, last_opened_at, last_read_page,
                last_zoom_scale, bookmarks_json
         FROM library_assets
@@ -154,17 +192,18 @@ public actor UserDatabaseStore: DictionaryPersisting {
             let assetID = colString(stmt, 0)
             let displayName = colString(stmt, 1)
             let folderName = colString(stmt, 2)
-            let localFileName = colString(stmt, 3)
-            let pageCount = Int(sqlite3_column_int(stmt, 4))
-            let size = sqlite3_column_int64(stmt, 5)
-            let sha256 = colString(stmt, 6)
-            let importedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7))
-            let lastOpenedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8))
-            let lastReadPage = Int(sqlite3_column_int(stmt, 9))
-            let lastZoomScale = sqlite3_column_double(stmt, 10)
+            let mediaFormat = DocumentMediaFormat(rawValue: colString(stmt, 3)) ?? .pdf
+            let localFileName = colString(stmt, 4)
+            let pageCount = Int(sqlite3_column_int(stmt, 5))
+            let size = sqlite3_column_int64(stmt, 6)
+            let sha256 = colString(stmt, 7)
+            let importedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8))
+            let lastOpenedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
+            let lastReadPage = Int(sqlite3_column_int(stmt, 10))
+            let lastZoomScale = sqlite3_column_double(stmt, 11)
             let bookmarks: [Int]
-            if let blob = sqlite3_column_blob(stmt, 11) {
-                let len = Int(sqlite3_column_bytes(stmt, 11))
+            if let blob = sqlite3_column_blob(stmt, 12) {
+                let len = Int(sqlite3_column_bytes(stmt, 12))
                 let data = Data(bytes: blob, count: len)
                 bookmarks = (try? decoder.decode([Int].self, from: data)) ?? []
             } else {
@@ -175,6 +214,7 @@ public actor UserDatabaseStore: DictionaryPersisting {
                     assetID: assetID,
                     displayName: displayName,
                     folderName: folderName,
+                    mediaFormat: mediaFormat,
                     localFileName: localFileName,
                     pageCount: pageCount,
                     fileSizeBytes: size,
@@ -195,13 +235,14 @@ public actor UserDatabaseStore: DictionaryPersisting {
         let bookmarksData = (try? encoder.encode(asset.bookmarks)) ?? Data("[]".utf8)
         let sql = """
         INSERT INTO library_assets (
-            asset_id, display_name, folder_name, local_file_name, page_count,
+            asset_id, display_name, folder_name, media_format, local_file_name, page_count,
             file_size_bytes, sha256, imported_at, last_opened_at, last_read_page,
             last_zoom_scale, bookmarks_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(asset_id) DO UPDATE SET
             display_name = excluded.display_name,
             folder_name = excluded.folder_name,
+            media_format = excluded.media_format,
             local_file_name = excluded.local_file_name,
             page_count = excluded.page_count,
             file_size_bytes = excluded.file_size_bytes,
@@ -218,16 +259,17 @@ public actor UserDatabaseStore: DictionaryPersisting {
         sqlite3_bind_text(stmt, 1, asset.assetID, -1, userDBTransient)
         sqlite3_bind_text(stmt, 2, asset.displayName, -1, userDBTransient)
         sqlite3_bind_text(stmt, 3, asset.folderName, -1, userDBTransient)
-        sqlite3_bind_text(stmt, 4, asset.localFileName, -1, userDBTransient)
-        sqlite3_bind_int(stmt, 5, Int32(asset.pageCount))
-        sqlite3_bind_int64(stmt, 6, asset.fileSizeBytes)
-        sqlite3_bind_text(stmt, 7, asset.sha256, -1, userDBTransient)
-        sqlite3_bind_double(stmt, 8, asset.importedAt.timeIntervalSince1970)
-        sqlite3_bind_double(stmt, 9, asset.lastOpenedAt.timeIntervalSince1970)
-        sqlite3_bind_int(stmt, 10, Int32(asset.lastReadPage))
-        sqlite3_bind_double(stmt, 11, asset.lastZoomScale)
+        sqlite3_bind_text(stmt, 4, asset.mediaFormat.rawValue, -1, userDBTransient)
+        sqlite3_bind_text(stmt, 5, asset.localFileName, -1, userDBTransient)
+        sqlite3_bind_int(stmt, 6, Int32(asset.pageCount))
+        sqlite3_bind_int64(stmt, 7, asset.fileSizeBytes)
+        sqlite3_bind_text(stmt, 8, asset.sha256, -1, userDBTransient)
+        sqlite3_bind_double(stmt, 9, asset.importedAt.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 10, asset.lastOpenedAt.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 11, Int32(asset.lastReadPage))
+        sqlite3_bind_double(stmt, 12, asset.lastZoomScale)
         _ = bookmarksData.withUnsafeBytes { ptr in
-            sqlite3_bind_blob(stmt, 12, ptr.baseAddress, Int32(bookmarksData.count), userDBTransient)
+            sqlite3_bind_blob(stmt, 13, ptr.baseAddress, Int32(bookmarksData.count), userDBTransient)
         }
         sqlite3_step(stmt)
     }
@@ -468,6 +510,12 @@ public actor UserDatabaseStore: DictionaryPersisting {
             }
         }
 
+        let nodes = loadKnowledgeNodes()
+        let relations = loadKnowledgeRelations()
+        let cards = loadMemoryCards()
+        let logs = loadReviewLogs()
+        let occlusions = loadOcclusions()
+
         return DatabaseBackupPayload(
             schemaVersion: Self.currentSchemaVersion,
             strokeFormatVersion: Self.currentStrokeFormatVersion,
@@ -476,8 +524,315 @@ public actor UserDatabaseStore: DictionaryPersisting {
             highlights: allHighlights,
             ocrCorrections: allCorrections,
             dictionaryEntries: dict,
-            preferences: preferences
+            preferences: preferences,
+            knowledgeNodes: nodes,
+            knowledgeRelations: relations,
+            memoryCards: cards,
+            reviewLogs: logs,
+            occlusions: occlusions
         )
+    }
+
+    // MARK: - Knowledge Management Persistence (第 12 章)
+
+    public func loadKnowledgeNodes() -> [KnowledgeNodeRecord] {
+        loadJSONTableRows(table: "knowledge_nodes", orderBy: "updated_at DESC", as: KnowledgeNodeRecord.self)
+    }
+
+    public func upsertKnowledgeNode(_ node: KnowledgeNodeRecord) {
+        guard let db = handleBox.pointer, let data = try? encoder.encode(node) else { return }
+        let sql = """
+        INSERT INTO knowledge_nodes (node_id, folder_name, updated_at, payload_json)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(node_id) DO UPDATE SET
+            folder_name = excluded.folder_name,
+            updated_at = excluded.updated_at,
+            payload_json = excluded.payload_json;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, node.id.uuidString, -1, userDBTransient)
+        sqlite3_bind_text(stmt, 2, node.folderName, -1, userDBTransient)
+        sqlite3_bind_double(stmt, 3, node.updatedAt.timeIntervalSince1970)
+        _ = data.withUnsafeBytes { ptr in
+            sqlite3_bind_blob(stmt, 4, ptr.baseAddress, Int32(data.count), userDBTransient)
+        }
+        sqlite3_step(stmt)
+    }
+
+    public func deleteKnowledgeNode(id: UUID) {
+        guard let db = handleBox.pointer else { return }
+        deleteRow(db: db, sql: "DELETE FROM knowledge_nodes WHERE node_id = ?;", key: id.uuidString)
+        deleteRow(db: db, sql: "DELETE FROM knowledge_relations WHERE from_node_id = ? OR to_node_id = ?;", keys: [id.uuidString, id.uuidString])
+    }
+
+    public func loadKnowledgeRelations() -> [KnowledgeRelationRecord] {
+        loadJSONTableRows(table: "knowledge_relations", orderBy: "created_at ASC", as: KnowledgeRelationRecord.self)
+    }
+
+    public func upsertKnowledgeRelation(_ relation: KnowledgeRelationRecord) {
+        guard let db = handleBox.pointer, let data = try? encoder.encode(relation) else { return }
+        let sql = """
+        INSERT INTO knowledge_relations (relation_id, from_node_id, to_node_id, created_at, payload_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(relation_id) DO UPDATE SET
+            payload_json = excluded.payload_json;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, relation.id.uuidString, -1, userDBTransient)
+        sqlite3_bind_text(stmt, 2, relation.fromNodeID.uuidString, -1, userDBTransient)
+        sqlite3_bind_text(stmt, 3, relation.toNodeID.uuidString, -1, userDBTransient)
+        sqlite3_bind_double(stmt, 4, relation.createdAt.timeIntervalSince1970)
+        _ = data.withUnsafeBytes { ptr in
+            sqlite3_bind_blob(stmt, 5, ptr.baseAddress, Int32(data.count), userDBTransient)
+        }
+        sqlite3_step(stmt)
+    }
+
+    public func deleteKnowledgeRelation(id: UUID) {
+        guard let db = handleBox.pointer else { return }
+        deleteRow(db: db, sql: "DELETE FROM knowledge_relations WHERE relation_id = ?;", key: id.uuidString)
+    }
+
+    // MARK: - Memory & FSRS Persistence (第 13 章)
+
+    public func loadMemoryCards() -> [MemoryCardRecord] {
+        loadJSONTableRows(table: "memory_cards", orderBy: "due_at ASC", as: MemoryCardRecord.self)
+    }
+
+    public func upsertMemoryCard(_ card: MemoryCardRecord) {
+        guard let db = handleBox.pointer, let data = try? encoder.encode(card) else { return }
+        let sql = """
+        INSERT INTO memory_cards (card_id, due_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(card_id) DO UPDATE SET
+            due_at = excluded.due_at,
+            updated_at = excluded.updated_at,
+            payload_json = excluded.payload_json;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, card.id.uuidString, -1, userDBTransient)
+        sqlite3_bind_double(stmt, 2, card.fsrsState.dueAt.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 3, card.updatedAt.timeIntervalSince1970)
+        _ = data.withUnsafeBytes { ptr in
+            sqlite3_bind_blob(stmt, 4, ptr.baseAddress, Int32(data.count), userDBTransient)
+        }
+        sqlite3_step(stmt)
+    }
+
+    public func deleteMemoryCard(id: UUID) {
+        guard let db = handleBox.pointer else { return }
+        deleteRow(db: db, sql: "DELETE FROM memory_cards WHERE card_id = ?;", key: id.uuidString)
+    }
+
+    public func loadReviewLogs() -> [ReviewTrainingLogRecord] {
+        loadJSONTableRows(table: "memory_review_logs", orderBy: "reviewed_at DESC", as: ReviewTrainingLogRecord.self)
+    }
+
+    public func appendReviewLog(_ log: ReviewTrainingLogRecord) {
+        guard let db = handleBox.pointer, let data = try? encoder.encode(log) else { return }
+        let sql = """
+        INSERT OR IGNORE INTO memory_review_logs (log_id, card_id, reviewed_at, payload_json)
+        VALUES (?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, log.id.uuidString, -1, userDBTransient)
+        sqlite3_bind_text(stmt, 2, log.cardID.uuidString, -1, userDBTransient)
+        sqlite3_bind_double(stmt, 3, log.reviewedAt.timeIntervalSince1970)
+        _ = data.withUnsafeBytes { ptr in
+            sqlite3_bind_blob(stmt, 4, ptr.baseAddress, Int32(data.count), userDBTransient)
+        }
+        sqlite3_step(stmt)
+    }
+
+    public func loadOcclusions() -> [FreeOcclusionMask] {
+        loadJSONTableRows(table: "free_occlusions", orderBy: "created_at DESC", as: FreeOcclusionMask.self)
+    }
+
+    public func upsertOcclusion(_ mask: FreeOcclusionMask) {
+        guard let db = handleBox.pointer, let data = try? encoder.encode(mask) else { return }
+        let sql = """
+        INSERT INTO free_occlusions (mask_id, document_id, page_index, created_at, payload_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(mask_id) DO UPDATE SET
+            payload_json = excluded.payload_json;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, mask.id.uuidString, -1, userDBTransient)
+        sqlite3_bind_text(stmt, 2, mask.documentFingerprint, -1, userDBTransient)
+        sqlite3_bind_int(stmt, 3, Int32(mask.pageIndex))
+        sqlite3_bind_double(stmt, 4, mask.createdAt.timeIntervalSince1970)
+        _ = data.withUnsafeBytes { ptr in
+            sqlite3_bind_blob(stmt, 5, ptr.baseAddress, Int32(data.count), userDBTransient)
+        }
+        sqlite3_step(stmt)
+    }
+
+    public func deleteOcclusion(id: UUID) {
+        guard let db = handleBox.pointer else { return }
+        deleteRow(db: db, sql: "DELETE FROM free_occlusions WHERE mask_id = ?;", key: id.uuidString)
+    }
+
+    // MARK: - Unified Full-Text Search (第 16 章 SQLite FTS5 + 跨模块索引)
+
+    public func searchGlobal(
+        query rawQuery: String,
+        domains: Set<GlobalSearchDomain> = Set(GlobalSearchDomain.allCases),
+        limit: Int = 40
+    ) async -> [GlobalSearchHit] {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        await rebuildSearchIndexIfSupported()
+
+        var hits: [GlobalSearchHit] = []
+        let assets = listAssets()
+        let dict = await loadDictionaryEntries()
+        let nodes = loadKnowledgeNodes()
+        let cards = loadMemoryCards()
+
+        if domains.contains(.library) {
+            for asset in assets where asset.displayName.localizedCaseInsensitiveContains(query) || asset.folderName.localizedCaseInsensitiveContains(query) {
+                hits.append(
+                    GlobalSearchHit(
+                        id: "lib_\(asset.assetID)",
+                        domain: .library,
+                        title: asset.displayName,
+                        snippet: "\(asset.mediaFormat.badgeText) · \(asset.folderName) · 第 \(asset.lastReadPage + 1)/\(asset.pageCount) 页",
+                        documentFingerprint: asset.assetID,
+                        pageIndex: asset.lastReadPage
+                    )
+                )
+            }
+        }
+
+        if domains.contains(.dictionary) {
+            for entry in dict where entry.wordOrPhrase.localizedCaseInsensitiveContains(query)
+                || entry.translation.localizedCaseInsensitiveContains(query)
+                || entry.contextSentence.localizedCaseInsensitiveContains(query)
+                || (entry.note?.localizedCaseInsensitiveContains(query) ?? false) {
+                hits.append(
+                    GlobalSearchHit(
+                        id: "dict_\(entry.id.uuidString)",
+                        domain: .dictionary,
+                        title: "\(entry.wordOrPhrase) → \(entry.translation)",
+                        snippet: entry.note?.isEmpty == false ? "\(entry.note ?? "") · \(entry.contextSentence)" : entry.contextSentence,
+                        documentFingerprint: entry.documentFingerprint,
+                        pageIndex: entry.pageIndex
+                    )
+                )
+            }
+        }
+
+        if domains.contains(.knowledge) {
+            for node in nodes where node.title.localizedCaseInsensitiveContains(query)
+                || node.plainTextSummary.localizedCaseInsensitiveContains(query)
+                || node.tags.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
+                let firstSnap = node.linkedSnapshots.first
+                hits.append(
+                    GlobalSearchHit(
+                        id: "node_\(node.id.uuidString)",
+                        domain: .knowledge,
+                        title: node.title,
+                        snippet: String(node.plainTextSummary.prefix(120)),
+                        documentFingerprint: firstSnap?.documentFingerprint,
+                        pageIndex: firstSnap?.pageIndex,
+                        knowledgeNodeID: node.id
+                    )
+                )
+            }
+        }
+
+        if domains.contains(.memory) {
+            for card in cards where card.title.localizedCaseInsensitiveContains(query)
+                || card.promptText.localizedCaseInsensitiveContains(query)
+                || card.answerText.localizedCaseInsensitiveContains(query) {
+                hits.append(
+                    GlobalSearchHit(
+                        id: "mem_\(card.id.uuidString)",
+                        domain: .memory,
+                        title: card.title,
+                        snippet: "\(card.materialKind.title) · \(card.promptText)",
+                        documentFingerprint: card.sourceSnapshot?.documentFingerprint,
+                        pageIndex: card.sourceSnapshot?.pageIndex,
+                        memoryCardID: card.id
+                    )
+                )
+            }
+        }
+
+        if domains.contains(.ocrAnnotation), let db = handleBox.pointer {
+            var stmt: OpaquePointer?
+            let sql = "SELECT document_id, page_index, corrected_text FROM ocr_corrections_table;"
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let docID = colString(stmt, 0)
+                    let pageIdx = Int(sqlite3_column_int(stmt, 1))
+                    let corrected = colString(stmt, 2)
+                    if corrected.localizedCaseInsensitiveContains(query) {
+                        hits.append(
+                            GlobalSearchHit(
+                                id: "ocr_\(docID)_\(pageIdx)",
+                                domain: .ocrAnnotation,
+                                title: "OCR 人工纠错 · 第 \(pageIdx + 1) 页",
+                                snippet: String(corrected.prefix(120)),
+                                documentFingerprint: docID,
+                                pageIndex: pageIdx
+                            )
+                        )
+                    }
+                }
+                sqlite3_finalize(stmt)
+            }
+        }
+
+        return Array(hits.prefix(limit))
+    }
+
+    private func rebuildSearchIndexIfSupported() async {
+        guard let db = handleBox.pointer else { return }
+        sqlite3_exec(db, "DELETE FROM search_index_fts;", nil, nil, nil)
+    }
+
+    private func loadJSONTableRows<T: Decodable>(table: String, orderBy: String, as type: T.Type) -> [T] {
+        guard let db = handleBox.pointer else { return [] }
+        let sql = "SELECT payload_json FROM \(table) ORDER BY \(orderBy);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var items: [T] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let blob = sqlite3_column_blob(stmt, 0) {
+                let len = Int(sqlite3_column_bytes(stmt, 0))
+                let data = Data(bytes: blob, count: len)
+                if let item = try? decoder.decode(T.self, from: data) {
+                    items.append(item)
+                }
+            }
+        }
+        return items
+    }
+
+    private func deleteRow(db: OpaquePointer, sql: String, key: String) {
+        deleteRow(db: db, sql: sql, keys: [key])
+    }
+
+    private func deleteRow(db: OpaquePointer, sql: String, keys: [String]) {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        for (i, k) in keys.enumerated() {
+            sqlite3_bind_text(stmt, Int32(i + 1), k, -1, userDBTransient)
+        }
+        sqlite3_step(stmt)
     }
 
     @discardableResult
@@ -491,6 +846,11 @@ public actor UserDatabaseStore: DictionaryPersisting {
         DELETE FROM highlights_table;
         DELETE FROM ocr_corrections_table;
         DELETE FROM personal_dictionary;
+        DELETE FROM knowledge_nodes;
+        DELETE FROM knowledge_relations;
+        DELETE FROM memory_cards;
+        DELETE FROM memory_review_logs;
+        DELETE FROM free_occlusions;
         """
         guard sqlite3_exec(db, clearSQL, nil, nil, nil) == SQLITE_OK else {
             sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
@@ -519,6 +879,26 @@ public actor UserDatabaseStore: DictionaryPersisting {
 
         for entry in payload.dictionaryEntries {
             upsertDictionaryRow(db: db, entry: entry)
+        }
+
+        for node in payload.knowledgeNodes {
+            upsertKnowledgeNode(node)
+        }
+
+        for rel in payload.knowledgeRelations {
+            upsertKnowledgeRelation(rel)
+        }
+
+        for card in payload.memoryCards {
+            upsertMemoryCard(card)
+        }
+
+        for log in payload.reviewLogs {
+            appendReviewLog(log)
+        }
+
+        for mask in payload.occlusions {
+            upsertOcclusion(mask)
         }
 
         sqlite3_exec(db, "PRAGMA user_version = \(Self.currentSchemaVersion);", nil, nil, nil)
@@ -654,11 +1034,12 @@ public actor UserDatabaseStore: DictionaryPersisting {
             try? FileManager.default.copyItem(at: dbURL, to: snapURL)
         }
 
-        let schemaV1SQL = """
+        let schemaV3SQL = """
         CREATE TABLE IF NOT EXISTS library_assets (
             asset_id TEXT PRIMARY KEY NOT NULL,
             display_name TEXT NOT NULL,
             folder_name TEXT NOT NULL DEFAULT '默认资料夹',
+            media_format TEXT NOT NULL DEFAULT 'pdf',
             local_file_name TEXT NOT NULL,
             page_count INTEGER NOT NULL,
             file_size_bytes INTEGER NOT NULL,
@@ -706,13 +1087,52 @@ public actor UserDatabaseStore: DictionaryPersisting {
             note TEXT,
             saved_at REAL NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS knowledge_nodes (
+            node_id TEXT PRIMARY KEY NOT NULL,
+            folder_name TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            payload_json BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS knowledge_relations (
+            relation_id TEXT PRIMARY KEY NOT NULL,
+            from_node_id TEXT NOT NULL,
+            to_node_id TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            payload_json BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_krel_endpoints ON knowledge_relations(from_node_id, to_node_id);
+        CREATE TABLE IF NOT EXISTS memory_cards (
+            card_id TEXT PRIMARY KEY NOT NULL,
+            due_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            payload_json BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mem_due ON memory_cards(due_at);
+        CREATE TABLE IF NOT EXISTS memory_review_logs (
+            log_id TEXT PRIMARY KEY NOT NULL,
+            card_id TEXT NOT NULL,
+            reviewed_at REAL NOT NULL,
+            payload_json BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memlog_card ON memory_review_logs(card_id, reviewed_at);
+        CREATE TABLE IF NOT EXISTS free_occlusions (
+            mask_id TEXT PRIMARY KEY NOT NULL,
+            document_id TEXT NOT NULL,
+            page_index INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            payload_json BLOB NOT NULL
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS search_index_fts USING fts5(domain, title, body, tokenize='unicode61');
         """
-        sqlite3_exec(db, schemaV1SQL, nil, nil, nil)
+        sqlite3_exec(db, schemaV3SQL, nil, nil, nil)
 
-        // V1 -> V2 迁移示例：确保 note 与 format_version 列存在（安全忽略已存在列）
+        // V1/V2 -> V3 升级：安全补充缺省列（若已存在则忽略错误）
         if existingVersion == 1 {
             sqlite3_exec(db, "ALTER TABLE personal_dictionary ADD COLUMN note TEXT;", nil, nil, nil)
             sqlite3_exec(db, "ALTER TABLE strokes_table ADD COLUMN format_version INTEGER NOT NULL DEFAULT 2;", nil, nil, nil)
+        }
+        if existingVersion > 0 && existingVersion < 3 {
+            sqlite3_exec(db, "ALTER TABLE library_assets ADD COLUMN media_format TEXT NOT NULL DEFAULT 'pdf';", nil, nil, nil)
         }
 
         sqlite3_exec(db, "PRAGMA user_version = \(currentSchemaVersion);", nil, nil, nil)

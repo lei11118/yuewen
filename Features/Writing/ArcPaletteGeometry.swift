@@ -45,8 +45,8 @@ public struct PencilGesturePreferences: Codable, Hashable, Sendable {
 }
 
 /// 弧形工具盘圆盘上的 8 个功能槽位（每槽 45°，8 槽组成完美 360° 圆盘）。
-/// 初始张角 180° 仅显露前 4 个核心书写工具；剩余 4 个隐藏于未展开半圆，
-/// 仅当 Apple Pencil 悬浮触及当前弧盘边缘并沿圆周滑延时逐步显露。
+/// 面向持笔手势方向（右下方留白开口），初始 180° 弧弯包裹左上方至右上方（仅显露 4 个核心工具），
+/// 剩余 4 个隐藏于右下半圆；仅当 Apple Pencil 悬浮触碰初始弧盘边缘并沿圆周延展扫掠时逐一显现。
 public enum ArcPaletteSlotKind: String, CaseIterable, Identifiable, Sendable {
     case neutralPen = "neutralPen"
     case highlighter = "highlighter"
@@ -61,7 +61,7 @@ public enum ArcPaletteSlotKind: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .neutralPen: return "中性笔"
+        case .neutralPen: return "书写笔"
         case .highlighter: return "荧光笔"
         case .eraser: return "橡皮"
         case .lasso: return "套索"
@@ -76,10 +76,10 @@ public enum ArcPaletteSlotKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .neutralPen: return "pencil.tip"
         case .highlighter: return "highlighter"
-        case .eraser: return "eraser.fill"
+        case .eraser: return "eraser"
         case .lasso: return "lasso"
         case .readSelect: return "text.cursor"
-        case .cycleInkColor: return "paintpalette.fill"
+        case .cycleInkColor: return "paintpalette"
         case .undo: return "arrow.uturn.backward"
         case .redo: return "arrow.uturn.forward"
         }
@@ -89,32 +89,37 @@ public enum ArcPaletteSlotKind: String, CaseIterable, Identifiable, Sendable {
 public struct ArcPaletteSlotDescriptor: Identifiable, Hashable, Sendable {
     public let index: Int
     public let kind: ArcPaletteSlotKind
-    /// 相对圆心正右方(0°)顺时针角度（iPadOS 屏幕坐标系：-90° 为正上方）。
+    /// 相对圆心正右方(0°)顺时针角度（范围覆盖 [-215°, +145°]，按 45°/槽 组成 360° 完整圆盘）。
     public let baseAngleDegrees: CGFloat
 
     public var id: String { kind.id }
 }
 
-/// 还原苹果原版 PencilKit 挤捏弧盘几何比例与边缘悬浮伸长物理状态机。
-/// 所有尺寸、角度与悬浮触发边界均为确定性纯数值模型，供界面渲染与单元测试共用。
+/// 还原苹果原版 PencilKit 挤捏弧盘几何比例 + 视频级「悬浮独立圆盘、边缘悬浮渐进伸长、离场弹性回缩」状态机。
+/// 所有角度以「正左下方 (-215° / 8点钟)」经「正上方 (-90° / 12点钟)」到「正右上方 (-35° / 2点钟)」为初始 180° 弧，
+/// 将右下角 (2~8点钟之间) 天然留给右手持笔手腕，避免手掌和笔杆遮挡任何图标。
 public struct ArcPaletteStateMachine: Hashable, Sendable {
-    /// 还原苹果原版挤压弧盘环带半径：内径 76pt（中央留白不遮挡笔尖书写区）、外径 138pt（环厚 62pt）。
-    public static let innerRadius: CGFloat = 76.0
-    public static let outerRadius: CGFloat = 138.0
-    public static var midRadius: CGFloat { (innerRadius + outerRadius) * 0.5 }
-    public static var ringThickness: CGFloat { outerRadius - innerRadius }
+    /// 苹果原版比例：内留白半径 70pt，外圈包络 128pt，环道中心半径 99pt，浮动圆形按键直径 42pt。
+    public static let innerRadius: CGFloat = 70.0
+    public static let outerRadius: CGFloat = 128.0
+    public static var midRadius: CGFloat { (innerRadius + outerRadius) * 0.5 } // 99.0pt
+    public static var ringThickness: CGFloat { outerRadius - innerRadius }    // 58.0pt
+    public static let discDiameter: CGFloat = 42.0
 
     /// 8 等分完美圆盘（45°/槽）与初始 180°（前 4 槽可见）角度范围。
     public static let slotAngularStepDegrees: CGFloat = 45.0
     public static let initialVisibleCount: Int = 4
-    public static let initialStartDegrees: CGFloat = -180.0
-    public static let initialEndDegrees: CGFloat = 0.0
+    public static let initialStartDegrees: CGFloat = -215.0 // 8 点钟方向（面向右下留白的左底缘）
+    public static let initialEndDegrees: CGFloat = -35.0    // 2 点钟方向（面向右下留白的右上缘）
 
+    /// 8 个工具槽位角度：
+    /// - 初始可见 (前4槽): -192.5°, -147.5°, -102.5°, -57.5°（精准落于 [-215°, -35°] 内）
+    /// - 初始隐藏 (后4槽): -12.5°, +32.5°, +77.5°, +122.5°（补齐 [-35°, +145°]，与 -192.5° 相差整 360°）
     public static let allSlots: [ArcPaletteSlotDescriptor] = ArcPaletteSlotKind.allCases.enumerated().map { idx, kind in
         ArcPaletteSlotDescriptor(
             index: idx,
             kind: kind,
-            baseAngleDegrees: -157.5 + CGFloat(idx) * slotAngularStepDegrees
+            baseAngleDegrees: -192.5 + CGFloat(idx) * slotAngularStepDegrees
         )
     }
 
@@ -125,22 +130,24 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
 
     public private(set) var isPresented: Bool = false
     public private(set) var anchorCenter: CGPoint = CGPoint(x: 512, y: 500)
-    /// 顺时针越过 0° 的延展角（0°...180°）
+    /// 顺时针越过 -35° 的延展角（0°...180°）
     public private(set) var trailingExtensionDegrees: CGFloat = 0
-    /// 逆时针越过 -180° 的延展角（0°...180°）
+    /// 逆时针越过 -215° 的延展角（0°...180°）
     public private(set) var leadingExtensionDegrees: CGFloat = 0
     public private(set) var hoveredSlotIndex: Int?
     public private(set) var activeEdgeSide: ExtensionSide?
     public private(set) var isHoveringEdgeZone: Bool = false
+    /// Pencil 相对圆心的实时指向角（用于在界面绘制类似视频的柔和笔影投射）
+    public private(set) var pencilHoverVectorDegrees: CGFloat?
 
     public init() {}
 
-    /// 当前弧盘起始角（向逆时针扩展时减小，最小可到 -360°）。
+    /// 当前弧盘起始角（向逆时针扩展时减小，最小可到 -395°）。
     public var currentStartDegrees: CGFloat {
         Self.initialStartDegrees - leadingExtensionDegrees
     }
 
-    /// 当前弧盘结束角（向顺时针扩展时增大，最大可到 +180°）。
+    /// 当前弧盘结束角（向顺时针扩展时增大，最大可到 +145°）。
     public var currentEndDegrees: CGFloat {
         Self.initialEndDegrees + trailingExtensionDegrees
     }
@@ -161,6 +168,7 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         hoveredSlotIndex = nil
         activeEdgeSide = nil
         isHoveringEdgeZone = false
+        pencilHoverVectorDegrees = nil
         isPresented = true
     }
 
@@ -171,6 +179,17 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         hoveredSlotIndex = nil
         activeEdgeSide = nil
         isHoveringEdgeZone = false
+        pencilHoverVectorDegrees = nil
+    }
+
+    /// 像视频一样当 Pencil 悬浮离开外延区或离开弧盘时，轻柔回缩临时伸出的半圆翼回到初始 180°。
+    public mutating func retractTemporaryWings() {
+        trailingExtensionDegrees = 0
+        leadingExtensionDegrees = 0
+        hoveredSlotIndex = nil
+        activeEdgeSide = nil
+        isHoveringEdgeZone = false
+        pencilHoverVectorDegrees = nil
     }
 
     /// 检查给定编号工具是否已被延展出的弧盘囊括可见。
@@ -179,12 +198,12 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         if index < Self.initialVisibleCount {
             return true
         }
-        let slotAngle = Self.allSlots[index].baseAngleDegrees // +22.5, +67.5, +112.5, +157.5
-        // 顺时针越过 0° 进入 [0, +180]
+        let slotAngle = Self.allSlots[index].baseAngleDegrees // -12.5, +32.5, +77.5, +122.5
+        // 顺时针越过 -35° 进入 (-35°, +145°]
         if slotAngle <= currentEndDegrees {
             return true
         }
-        // 逆时针越过 -180° 进入 [-360, -180]
+        // 逆时针越过 -215° 进入 [-395°, -215°)
         let ccwEquivalent = slotAngle - 360.0
         if ccwEquivalent >= currentStartDegrees {
             return true
@@ -197,9 +216,9 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
     }
 
     /// 根据当前 Pencil 悬浮坐标更新高亮槽位及边缘伸长。
-    /// 关键规则：只有当悬浮位置位于当前弧盘两端边缘检测区内并向外围滑延时，弧盘才逐步伸长并显现下一个工具；
-    /// 悬浮在中心空白或初始 4 个工具中部时，不会提前展开隐藏工具。
-    /// - Returns: 本次是否新解锁了一个之前隐藏的工具槽位（可用于触发触觉反馈）。
+    /// - 初始态悬浮中间槽位（第 0~3 个按钮中部或圆心留白）绝不提前展开隐藏工具；
+    /// - 当且仅当 Pencil 悬浮触碰左端 (-215°) 或右端 (-35°) 边缘激活区并向外扫掠时，弧盘渐进伸长并显现下一工具；
+    /// - 一旦延展出新槽位且笔尖停留于已展出的槽位范围内，状态保持稳定方便用户点按选用。
     @discardableResult
     public mutating func updatePencilHover(at point: CGPoint, isPencilHover: Bool) -> Bool {
         guard isPresented else { return false }
@@ -209,16 +228,16 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         let dy = point.y - anchorCenter.y
         let distance = hypot(dx, dy)
 
-        // 离开面板安全半径（或中心空白区过远）时保留已伸出状态但取消高亮和边缘激活
-        let radialInBand = (distance >= Self.innerRadius - 18.0) && (distance <= Self.outerRadius + 30.0)
+        let rawAngle = atan2(dy, dx) * 180.0 / .pi // [-180, +180]
+        pencilHoverVectorDegrees = isPencilHover ? rawAngle : nil
+
+        let radialInBand = (distance >= Self.innerRadius - 22.0) && (distance <= Self.outerRadius + 34.0)
         guard radialInBand else {
             hoveredSlotIndex = nil
             isHoveringEdgeZone = false
             activeEdgeSide = nil
             return false
         }
-
-        let rawAngle = atan2(dy, dx) * 180.0 / .pi // [-180, +180]
 
         if isPencilHover && !isFullCircleCompleted {
             updateEdgeExtension(rawAngle: rawAngle)
@@ -238,7 +257,7 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         let dx = point.x - anchorCenter.x
         let dy = point.y - anchorCenter.y
         let distance = hypot(dx, dy)
-        guard distance >= Self.innerRadius - 12.0 && distance <= Self.outerRadius + 16.0 else {
+        guard distance >= Self.innerRadius - 14.0 && distance <= Self.outerRadius + 18.0 else {
             return nil
         }
         let rawAngle = atan2(dy, dx) * 180.0 / .pi
@@ -253,25 +272,27 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         guard bounds.width > outerRadius * 2 + 24, bounds.height > outerRadius * 2 + 24 else {
             return CGPoint(x: bounds.midX, y: bounds.midY)
         }
-        let pad = outerRadius + 16.0
+        let pad = outerRadius + 18.0
         let x = min(max(rawPoint.x, bounds.minX + pad), bounds.maxX - pad)
         let y = min(max(rawPoint.y, bounds.minY + pad), bounds.maxY - pad)
         return CGPoint(x: x, y: y)
     }
 
     private mutating func updateEdgeExtension(rawAngle: CGFloat) {
-        // 严格限定在当前弧盘末端帽区（±14°），保证悬浮第 1/4 个工具图标中心（±22.5°）时绝不误触发伸长
-        let edgeActivationTolerance: CGFloat = 14.0
-        let edgeLeadPreview: CGFloat = 12.0
+        // 严格限定在当前弧盘末端边缘区（±16°），保证悬浮第 0 个(-192.5°)或第 3 个(-57.5°)图标正中心（距离边缘 22.5°）时绝不误触发伸长
+        let edgeActivationTolerance: CGFloat = 16.0
+        let edgeLeadPreview: CGFloat = 14.0
 
-        let endEdgeAngle = normalizeSignedAngle(currentEndDegrees)
-        let cwDeltaFromEnd = normalizeSignedAngle(rawAngle - endEdgeAngle)
-        let cwProgress = Self.normalizePositiveCW(rawAngle) // 0°...360° starting clockwise from 0°
+        // 顺时针偏移：从初始上/右端 -35° 顺时针扫向 -35° + [0°..180°]
+        let cwProgress = Self.positiveDelta(from: Self.initialEndDegrees, to: rawAngle)
+        // 逆时针偏移：从初始下/左端 -215° (+145°) 逆时针扫向 +145° - [0°..180°]
+        let ccwProgress = Self.positiveDelta(from: rawAngle, to: Self.initialStartDegrees)
 
-        let startEdgeAngle = normalizeSignedAngle(currentStartDegrees)
-        let ccwDeltaFromStart = normalizeSignedAngle(startEdgeAngle - rawAngle)
-        let ccwProgress = (180.0 - rawAngle).truncatingRemainder(dividingBy: 360.0)
-        let normalizedCCW = ccwProgress < 0 ? ccwProgress + 360.0 : ccwProgress
+        let cwEndEdgeAngle = normalizeSignedAngle(currentEndDegrees)
+        let cwDeltaFromEnd = normalizeSignedAngle(rawAngle - cwEndEdgeAngle)
+
+        let ccwStartEdgeAngle = normalizeSignedAngle(currentStartDegrees)
+        let ccwDeltaFromStart = normalizeSignedAngle(ccwStartEdgeAngle - rawAngle)
 
         let maxTrailingAvailable = 180.0 - leadingExtensionDegrees
         let maxLeadingAvailable = 180.0 - trailingExtensionDegrees
@@ -286,17 +307,13 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
 
         switch activeEdgeSide {
         case .trailingClockwise:
+            // 允许沿顺时针持续跟随 (+100° 前瞻窗口)，进入反向扇区之前保持激活
             let inTrailingFollowZone = abs(cwDeltaFromEnd) <= edgeActivationTolerance
-                || (cwProgress > 0 && cwProgress <= min(maxTrailingAvailable + 22.0, trailingExtensionDegrees + 95.0))
+                || (cwProgress > 0 && cwProgress <= min(maxTrailingAvailable + 24.0, trailingExtensionDegrees + 100.0))
             if inTrailingFollowZone {
                 isHoveringEdgeZone = true
-                let desired: CGFloat
-                if rawAngle >= -edgeActivationTolerance && rawAngle <= 180.0 {
-                    let forwardAngle = max(0.0, rawAngle)
-                    desired = min(maxTrailingAvailable, max(trailingExtensionDegrees, forwardAngle + edgeLeadPreview))
-                } else {
-                    desired = min(maxTrailingAvailable, max(trailingExtensionDegrees, edgeLeadPreview))
-                }
+                let effectiveSweep = cwProgress <= maxTrailingAvailable + 24.0 ? cwProgress : 0.0
+                let desired = min(maxTrailingAvailable, max(trailingExtensionDegrees, effectiveSweep + edgeLeadPreview))
                 trailingExtensionDegrees = desired
             } else {
                 isHoveringEdgeZone = false
@@ -305,11 +322,11 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
 
         case .leadingCounterClockwise:
             let inLeadingFollowZone = abs(ccwDeltaFromStart) <= edgeActivationTolerance
-                || (normalizedCCW > 0 && normalizedCCW <= min(maxLeadingAvailable + 22.0, leadingExtensionDegrees + 95.0) && rawAngle >= 0)
+                || (ccwProgress > 0 && ccwProgress <= min(maxLeadingAvailable + 24.0, leadingExtensionDegrees + 100.0))
             if inLeadingFollowZone {
                 isHoveringEdgeZone = true
-                let forwardCCW = Self.ccwSweepPastLeftEdge(rawAngle: rawAngle, tolerance: edgeActivationTolerance)
-                let desired = min(maxLeadingAvailable, max(leadingExtensionDegrees, forwardCCW + edgeLeadPreview))
+                let effectiveSweep = ccwProgress <= maxLeadingAvailable + 24.0 ? ccwProgress : 0.0
+                let desired = min(maxLeadingAvailable, max(leadingExtensionDegrees, effectiveSweep + edgeLeadPreview))
                 leadingExtensionDegrees = desired
             } else {
                 isHoveringEdgeZone = false
@@ -322,7 +339,7 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
     }
 
     private func slotIndex(atPolarAngle rawAngle: CGFloat, radialDistance: CGFloat) -> Int? {
-        guard radialDistance >= Self.innerRadius - 12.0 && radialDistance <= Self.outerRadius + 16.0 else {
+        guard radialDistance >= Self.innerRadius - 14.0 && radialDistance <= Self.outerRadius + 18.0 else {
             return nil
         }
         var bestIdx: Int?
@@ -345,12 +362,10 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         return a
     }
 
-    private static func normalizePositiveCW(_ rawAngle: CGFloat) -> CGFloat {
-        rawAngle >= 0 ? rawAngle : (360.0 + rawAngle)
-    }
-
-    private static func ccwSweepPastLeftEdge(rawAngle: CGFloat, tolerance: CGFloat) -> CGFloat {
-        _ = tolerance
-        return rawAngle >= 0 ? (180.0 - rawAngle) : 0.0
+    /// 计算沿正顺时针方向从 `originDeg` 到 `targetDeg` 的非负角位移 `[0, 360)`。
+    private static func positiveDelta(from originDeg: CGFloat, to targetDeg: CGFloat) -> CGFloat {
+        var diff = (targetDeg - originDeg).truncatingRemainder(dividingBy: 360.0)
+        if diff < 0 { diff += 360.0 }
+        return diff
     }
 }

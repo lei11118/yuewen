@@ -1,3 +1,4 @@
+import Compression
 import CryptoKit
 import Foundation
 
@@ -236,6 +237,8 @@ public enum BackupManager {
             restoredStrokeCount: payload.strokes.count,
             restoredHighlightCount: payload.highlights.count,
             restoredDictionaryCount: payload.dictionaryEntries.count,
+            restoredKnowledgeNodeCount: payload.knowledgeNodes.count,
+            restoredMemoryCardCount: payload.memoryCards.count,
             migratedFromSchemaVersion: payload.schemaVersion,
             migratedToSchemaVersion: UserDatabaseStore.currentSchemaVersion,
             requiresCredentialReentry: true
@@ -247,8 +250,9 @@ public enum BackupManager {
     }
 }
 
-/// 纯 Swift 无外部依赖的标准 ZIP（Store + IEEE 802.3 CRC-32 + UTF-8）编解码器。
-enum PureZIPArchive {
+/// 纯 Swift 无外部依赖的标准 ZIP（Store + DEFLATE 解压 + IEEE 802.3 CRC-32 + UTF-8）编解码器，
+/// 统一服务完整安全备份归档与商业级 EPUB 文档容器解析。
+public enum PureZIPArchive {
     private static let crcTable: [UInt32] = (0..<256).map { i in
         var c = UInt32(i)
         for _ in 0..<8 {
@@ -257,7 +261,7 @@ enum PureZIPArchive {
         return c
     }
 
-    static func crc32(_ data: Data) -> UInt32 {
+    public static func crc32(_ data: Data) -> UInt32 {
         var crc: UInt32 = 0xFFFFFFFF
         for byte in data {
             crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
@@ -265,7 +269,7 @@ enum PureZIPArchive {
         return crc ^ 0xFFFFFFFF
     }
 
-    static func encode(entries: [(name: String, data: Data)]) -> Data {
+    public static func encode(entries: [(name: String, data: Data)]) -> Data {
         var archive = Data()
         var centralDir = Data()
 
@@ -328,7 +332,7 @@ enum PureZIPArchive {
         return archive
     }
 
-    static func decode(_ data: Data) throws -> [String: Data] {
+    public static func decode(_ data: Data) throws -> [String: Data] {
         guard data.count >= 22 else {
             throw BackupError.invalidArchiveFormat("文件过短")
         }
@@ -361,11 +365,12 @@ enum PureZIPArchive {
                 throw BackupError.invalidArchiveFormat("中央目录条目损坏")
             }
             let method = readUInt16(data, at: cursor + 10)
-            guard method == 0 else {
-                throw BackupError.invalidArchiveFormat("不支持非 STORE 压缩方式(\(method))")
+            guard method == 0 || method == 8 else {
+                throw BackupError.invalidArchiveFormat("不支持的 ZIP 压缩方式(\(method))")
             }
             let expectedCRC = readUInt32(data, at: cursor + 16)
             let compSize = Int(readUInt32(data, at: cursor + 20))
+            let uncompSize = Int(readUInt32(data, at: cursor + 24))
             let nameLen = Int(readUInt16(data, at: cursor + 28))
             let extraLen = Int(readUInt16(data, at: cursor + 30))
             let commentLen = Int(readUInt16(data, at: cursor + 32))
@@ -388,13 +393,40 @@ enum PureZIPArchive {
             guard payloadEnd <= data.count else {
                 throw BackupError.invalidArchiveFormat("文件数据区截断: \(entryName)")
             }
-            let payload = data.subdata(in: payloadStart..<payloadEnd)
+            let rawSlice = data.subdata(in: payloadStart..<payloadEnd)
+            let payload: Data
+            if method == 0 {
+                payload = rawSlice
+            } else {
+                payload = try inflateDeflateRaw(rawSlice, expectedUncompressedSize: uncompSize, entryName: entryName)
+            }
             guard crc32(payload) == expectedCRC else {
                 throw BackupError.checksumMismatch(entry: entryName)
             }
             result[entryName] = payload
         }
         return result
+    }
+
+    private static func inflateDeflateRaw(_ compressed: Data, expectedUncompressedSize: Int, entryName: String) throws -> Data {
+        guard expectedUncompressedSize >= 0 && expectedUncompressedSize <= 256 * 1024 * 1024 else {
+            throw BackupError.invalidArchiveFormat("解压体积异常: \(entryName)")
+        }
+        if expectedUncompressedSize == 0 {
+            return Data()
+        }
+        var output = Data(count: expectedUncompressedSize)
+        let decodedCount: Int = output.withUnsafeMutableBytes { outPtr in
+            guard let dst = outPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compressed.withUnsafeBytes { inPtr in
+                guard let src = inPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dst, expectedUncompressedSize, src, compressed.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard decodedCount == expectedUncompressedSize else {
+            throw BackupError.invalidArchiveFormat("DEFLATE 解压长度不匹配: \(entryName)")
+        }
+        return output
     }
 
     private static func appendUInt16(_ v: UInt16, to data: inout Data) {

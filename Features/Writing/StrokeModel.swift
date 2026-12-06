@@ -5,11 +5,15 @@ import simd
 
 public enum StrokeBrushKind: String, Codable, CaseIterable, Sendable {
     case neutralPen = "neutralPen"
+    case fountainPen = "fountainPen"
+    case graphitePencil = "graphitePencil"
     case highlighter = "highlighter"
 
     public var displayName: String {
         switch self {
         case .neutralPen: return "中性笔 (L1)"
+        case .fountainPen: return "钢笔 (L2)"
+        case .graphitePencil: return "铅笔 (L2)"
         case .highlighter: return "荧光笔 (L1)"
         }
     }
@@ -250,12 +254,21 @@ public enum StrokeGeometryBuilder {
             let cur = deduped[i]
             let pt = smoothedPoints[i]
             let speed: CGFloat
+            let directionAngle: CGFloat
             if i > 0 {
                 let prevPt = smoothedPoints[i - 1]
                 let dt = max(0.0005, cur.timestamp - deduped[i - 1].timestamp)
-                speed = hypot(pt.x - prevPt.x, pt.y - prevPt.y) / CGFloat(dt)
+                let dx = pt.x - prevPt.x
+                let dy = pt.y - prevPt.y
+                speed = hypot(dx, dy) / CGFloat(dt)
+                directionAngle = atan2(dy, dx)
             } else {
                 speed = 0
+                if deduped.count >= 2 {
+                    directionAngle = atan2(smoothedPoints[1].y - pt.y, smoothedPoints[1].x - pt.x)
+                } else {
+                    directionAngle = 0
+                }
             }
 
             let sharp = sharpMask[i]
@@ -266,16 +279,20 @@ public enum StrokeGeometryBuilder {
                 force: smoothedForce,
                 speed: speed,
                 altitude: cur.altitude,
-                roll: cur.roll
+                roll: cur.roll,
+                directionAngle: directionAngle
             )
 
-            // 中性笔起笔与收锋自然锥度（收锋平滑不突变）
-            if brush == .neutralPen && deduped.count >= 2 {
+            // 笔锋起收锥度与微粒修饰
+            if (brush == .neutralPen || brush == .fountainPen) && deduped.count >= 2 {
                 if i == 0 {
-                    width *= 0.68
+                    width *= (brush == .fountainPen ? 0.48 : 0.68)
                 } else if i == deduped.count - 1 && predictedTail.isEmpty {
-                    width *= 0.58
+                    width *= (brush == .fountainPen ? 0.36 : 0.58)
                 }
+            } else if brush == .graphitePencil {
+                let grain = 0.90 + 0.14 * abs(sin(pt.x * 1.13 + pt.y * 0.91))
+                width *= grain
             }
 
             evaluated.append(DenseNode(pt: pt, halfWidth: max(0.45, width * 0.5), isSharpCorner: sharp))
@@ -485,13 +502,27 @@ public enum StrokeGeometryBuilder {
         force: CGFloat,
         speed: CGFloat,
         altitude: CGFloat,
-        roll: CGFloat = 0
+        roll: CGFloat = 0,
+        directionAngle: CGFloat = 0
     ) -> CGFloat {
         switch brush {
         case .highlighter:
             let rollMod = 1.0 + 0.12 * sin(roll)
             let tiltMod = 1.0 + max(0.0, (1.1 - altitude) * 0.08)
             return max(6.0, baseWidth * 4.5 * rollMod * tiltMod)
+        case .fountainPen:
+            let clampedForce = max(0.06, min(1.0, force))
+            let nibAngle = (.pi / 4.0) + roll
+            let directionalRatio = 0.42 + 0.68 * abs(sin(directionAngle - nibAngle))
+            let pressureFactor = 0.46 + 1.12 * pow(clampedForce, 0.78)
+            let speedNorm = min(1.0, speed / 1200.0)
+            let speedFactor = 1.0 - 0.24 * speedNorm
+            return max(0.7, baseWidth * 1.18 * directionalRatio * pressureFactor * speedFactor)
+        case .graphitePencil:
+            let clampedForce = max(0.05, min(1.0, force))
+            let tiltShading = 1.0 + max(0.0, (1.15 - altitude) * 1.35)
+            let pressureFactor = 0.62 + 0.64 * clampedForce
+            return max(0.9, baseWidth * 0.92 * pressureFactor * tiltShading)
         case .neutralPen:
             let clampedForce = max(0.05, min(1.0, force))
             let pressureFactor = 0.54 + 0.86 * pow(clampedForce, 0.85)
@@ -640,6 +671,156 @@ public enum StrokeCoreGraphicsRenderer {
                 }
             }
             context.restoreGState()
+        }
+    }
+}
+
+/// 第 4.2 节基础几何绘图规整器（在开启几何辅助模式后，将手绘直线、矩形或圆/椭圆平滑规整为干净矢量采样）。
+public enum StrokeGeometrySnapper {
+    public enum DetectedShapeKind: String, Sendable {
+        case line
+        case rectangle
+        case ellipse
+    }
+
+    public struct SnapResult: Sendable {
+        public let kind: DetectedShapeKind
+        public let samples: [RawTouchSample]
+    }
+
+    public static func snapIfRecognizable(samples: [RawTouchSample]) -> SnapResult? {
+        guard samples.count >= 6 else { return nil }
+        let start = samples[0].pagePoint
+        let end = samples[samples.count - 1].pagePoint
+        let chord = hypot(end.x - start.x, end.y - start.y)
+
+        var pathLen: CGFloat = 0
+        var minX = start.x
+        var maxX = start.x
+        var minY = start.y
+        var maxY = start.y
+        for i in 1..<samples.count {
+            let p0 = samples[i - 1]
+            let p1 = samples[i]
+            pathLen += hypot(p1.x - p0.x, p1.y - p0.y)
+            minX = min(minX, p1.x)
+            maxX = max(maxX, p1.x)
+            minY = min(minY, p1.y)
+            maxY = max(maxY, p1.y)
+        }
+        guard pathLen >= 24.0 else { return nil }
+
+        // 1. 直线检测：首尾弦长接近路径总长，且各点到直线的最大偏离可控
+        if chord >= 24.0, chord / pathLen >= 0.92 {
+            let maxDeviation = maxDistanceFromSegment(samples: samples, a: start, b: end)
+            if maxDeviation <= max(7.0, chord * 0.045) {
+                let interpolated = interpolatePolyline([start, end], pointsPerEdge: 18, baseSample: samples[0], endTimestamp: samples[samples.count - 1].timestamp)
+                return SnapResult(kind: .line, samples: interpolated)
+            }
+        }
+
+        // 闭合形状判定：首尾距离相对外接框对角线足够接近
+        let diag = hypot(maxX - minX, maxY - minY)
+        guard diag >= 30.0, chord <= max(28.0, diag * 0.28) else { return nil }
+
+        // 2. 椭圆/圆检测：各点到外接中心椭圆方程均方根误差极小
+        let cx = (minX + maxX) * 0.5
+        let cy = (minY + maxY) * 0.5
+        let rx = max(6.0, (maxX - minX) * 0.5)
+        let ry = max(6.0, (maxY - minY) * 0.5)
+        var radialErrors: [CGFloat] = []
+        radialErrors.reserveCapacity(samples.count)
+        for s in samples {
+            let nx = (s.x - cx) / rx
+            let ny = (s.y - cy) / ry
+            radialErrors.append(abs(hypot(nx, ny) - 1.0))
+        }
+        let meanRadialErr = radialErrors.reduce(0, +) / CGFloat(radialErrors.count)
+        if meanRadialErr < 0.145 {
+            var ellipsePts: [PDFPagePoint] = []
+            let count = 36
+            let startTheta = atan2(start.y - cy, start.x - cx)
+            for k in 0...count {
+                let theta = startTheta + CGFloat(k) * (.pi * 2.0) / CGFloat(count)
+                ellipsePts.append(PDFPagePoint(x: cx + cos(theta) * rx, y: cy + sin(theta) * ry))
+            }
+            let snapped = resamplePoints(ellipsePts, baseSample: samples[0], endTimestamp: samples[samples.count - 1].timestamp)
+            return SnapResult(kind: .ellipse, samples: snapped)
+        }
+
+        // 3. 矩形检测：各点贴近外接框四条边
+        var edgeErrors: CGFloat = 0
+        for s in samples {
+            let dxEdge = min(abs(s.x - minX), abs(s.x - maxX))
+            let dyEdge = min(abs(s.y - minY), abs(s.y - maxY))
+            edgeErrors += min(dxEdge, dyEdge)
+        }
+        if (edgeErrors / CGFloat(samples.count)) <= max(7.5, diag * 0.06) {
+            let corners = [
+                PDFPagePoint(x: minX, y: minY),
+                PDFPagePoint(x: maxX, y: minY),
+                PDFPagePoint(x: maxX, y: maxY),
+                PDFPagePoint(x: minX, y: maxY),
+                PDFPagePoint(x: minX, y: minY)
+            ]
+            let snapped = interpolatePolyline(corners, pointsPerEdge: 10, baseSample: samples[0], endTimestamp: samples[samples.count - 1].timestamp)
+            return SnapResult(kind: .rectangle, samples: snapped)
+        }
+
+        return nil
+    }
+
+    private static func maxDistanceFromSegment(samples: [RawTouchSample], a: PDFPagePoint, b: PDFPagePoint) -> CGFloat {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lenSq = dx * dx + dy * dy
+        guard lenSq > 1e-6 else { return 0 }
+        var maxDist: CGFloat = 0
+        for s in samples {
+            let t = max(0, min(1, ((s.x - a.x) * dx + (s.y - a.y) * dy) / lenSq))
+            let px = a.x + t * dx
+            let py = a.y + t * dy
+            maxDist = max(maxDist, hypot(s.x - px, s.y - py))
+        }
+        return maxDist
+    }
+
+    private static func interpolatePolyline(
+        _ vertices: [PDFPagePoint],
+        pointsPerEdge: Int,
+        baseSample: RawTouchSample,
+        endTimestamp: TimeInterval
+    ) -> [RawTouchSample] {
+        var pts: [PDFPagePoint] = []
+        for i in 0..<(vertices.count - 1) {
+            let a = vertices[i]
+            let b = vertices[i + 1]
+            let count = (i == vertices.count - 2) ? pointsPerEdge : max(1, pointsPerEdge - 1)
+            for s in 0...count {
+                if i > 0 && s == 0 { continue }
+                let t = CGFloat(s) / CGFloat(pointsPerEdge)
+                pts.append(PDFPagePoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            }
+        }
+        return resamplePoints(pts, baseSample: baseSample, endTimestamp: endTimestamp)
+    }
+
+    private static func resamplePoints(
+        _ points: [PDFPagePoint],
+        baseSample: RawTouchSample,
+        endTimestamp: TimeInterval
+    ) -> [RawTouchSample] {
+        let total = max(1, points.count - 1)
+        let span = max(0.05, endTimestamp - baseSample.timestamp)
+        return points.enumerated().map { idx, pt in
+            RawTouchSample(
+                point: pt,
+                timestamp: baseSample.timestamp + span * (Double(idx) / Double(total)),
+                force: max(0.45, baseSample.force),
+                altitudeAngle: .pi / 2,
+                azimuthAngle: baseSample.azimuthAngle,
+                rollAngle: baseSample.rollAngle
+            )
         }
     }
 }

@@ -1,11 +1,21 @@
 import CoreGraphics
 import Foundation
 
+public enum DocumentMediaFormat: String, CaseIterable, Codable, Sendable {
+    case pdf = "pdf"
+    case epub = "epub"
+
+    public var badgeText: String {
+        rawValue.uppercased()
+    }
+}
+
 /// 第 6.2 节最小公共身份与资料契约（不引入万能 ContentObject）。
 public struct LibraryAssetRecord: Identifiable, Hashable, Codable, Sendable {
     public let assetID: String
     public var displayName: String
     public var folderName: String
+    public var mediaFormat: DocumentMediaFormat
     public let localFileName: String
     public let pageCount: Int
     public let fileSizeBytes: Int64
@@ -18,10 +28,16 @@ public struct LibraryAssetRecord: Identifiable, Hashable, Codable, Sendable {
 
     public var id: String { assetID }
 
+    enum CodingKeys: String, CodingKey {
+        case assetID, displayName, folderName, mediaFormat, localFileName, pageCount
+        case fileSizeBytes, sha256, importedAt, lastOpenedAt, lastReadPage, lastZoomScale, bookmarks
+    }
+
     public init(
         assetID: String,
         displayName: String,
         folderName: String = "默认资料夹",
+        mediaFormat: DocumentMediaFormat = .pdf,
         localFileName: String,
         pageCount: Int,
         fileSizeBytes: Int64,
@@ -35,6 +51,7 @@ public struct LibraryAssetRecord: Identifiable, Hashable, Codable, Sendable {
         self.assetID = assetID
         self.displayName = displayName
         self.folderName = folderName
+        self.mediaFormat = mediaFormat
         self.localFileName = localFileName
         self.pageCount = pageCount
         self.fileSizeBytes = fileSizeBytes
@@ -44,6 +61,23 @@ public struct LibraryAssetRecord: Identifiable, Hashable, Codable, Sendable {
         self.lastReadPage = lastReadPage
         self.lastZoomScale = lastZoomScale
         self.bookmarks = bookmarks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        assetID = try c.decode(String.self, forKey: .assetID)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        folderName = try c.decodeIfPresent(String.self, forKey: .folderName) ?? "默认资料夹"
+        mediaFormat = try c.decodeIfPresent(DocumentMediaFormat.self, forKey: .mediaFormat) ?? .pdf
+        localFileName = try c.decode(String.self, forKey: .localFileName)
+        pageCount = try c.decode(Int.self, forKey: .pageCount)
+        fileSizeBytes = try c.decode(Int64.self, forKey: .fileSizeBytes)
+        sha256 = try c.decode(String.self, forKey: .sha256)
+        importedAt = try c.decode(Date.self, forKey: .importedAt)
+        lastOpenedAt = try c.decode(Date.self, forKey: .lastOpenedAt)
+        lastReadPage = try c.decodeIfPresent(Int.self, forKey: .lastReadPage) ?? 0
+        lastZoomScale = try c.decodeIfPresent(Double.self, forKey: .lastZoomScale) ?? 0
+        bookmarks = try c.decodeIfPresent([Int].self, forKey: .bookmarks) ?? []
     }
 }
 
@@ -83,7 +117,7 @@ public struct BackupAssetChecksum: Hashable, Codable, Sendable {
 
 /// 第 15.5 / 7.5 节：可校验、含版本号且剥离敏感凭据的完整备份清单。
 public struct BackupManifest: Hashable, Codable, Sendable {
-    public static let currentBackupFormatVersion = 2
+    public static let currentBackupFormatVersion = 3
 
     public let backupFormatVersion: Int
     public let databaseSchemaVersion: Int
@@ -117,6 +151,8 @@ public struct BackupRestoreReport: Hashable, Sendable {
     public let restoredStrokeCount: Int
     public let restoredHighlightCount: Int
     public let restoredDictionaryCount: Int
+    public let restoredKnowledgeNodeCount: Int
+    public let restoredMemoryCardCount: Int
     public let migratedFromSchemaVersion: Int
     public let migratedToSchemaVersion: Int
     public let requiresCredentialReentry: Bool
@@ -126,6 +162,8 @@ public struct BackupRestoreReport: Hashable, Sendable {
         restoredStrokeCount: Int,
         restoredHighlightCount: Int,
         restoredDictionaryCount: Int,
+        restoredKnowledgeNodeCount: Int = 0,
+        restoredMemoryCardCount: Int = 0,
         migratedFromSchemaVersion: Int,
         migratedToSchemaVersion: Int,
         requiresCredentialReentry: Bool = true
@@ -134,6 +172,8 @@ public struct BackupRestoreReport: Hashable, Sendable {
         self.restoredStrokeCount = restoredStrokeCount
         self.restoredHighlightCount = restoredHighlightCount
         self.restoredDictionaryCount = restoredDictionaryCount
+        self.restoredKnowledgeNodeCount = restoredKnowledgeNodeCount
+        self.restoredMemoryCardCount = restoredMemoryCardCount
         self.migratedFromSchemaVersion = migratedFromSchemaVersion
         self.migratedToSchemaVersion = migratedToSchemaVersion
         self.requiresCredentialReentry = requiresCredentialReentry

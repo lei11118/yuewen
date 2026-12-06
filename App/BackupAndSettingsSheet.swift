@@ -173,6 +173,12 @@ struct BackupAndSettingsSheet: View {
                         Task { await model.translationEngine.purgeTemporaryCacheOnly() }
                     }
                 }
+
+                Section("六、工程诊断与验证工具（仅供调试验收）") {
+                    Button("打开 B1 / B2 / B3 工程诊断实验台") {
+                        onOpenLabB2()
+                    }
+                }
             }
             .navigationTitle("设置 · 手势 · 备份与导出")
             .navigationBarTitleDisplayMode(.inline)

@@ -11,6 +11,7 @@ public struct ImportedPDFRecord: Identifiable, Hashable, Sendable {
     public let localURL: URL
     public let pageCount: Int
     public let fingerprint: String
+    public let mediaFormat: DocumentMediaFormat
     public let importedAt: Date
 
     public init(
@@ -19,6 +20,7 @@ public struct ImportedPDFRecord: Identifiable, Hashable, Sendable {
         localURL: URL,
         pageCount: Int,
         fingerprint: String,
+        mediaFormat: DocumentMediaFormat = .pdf,
         importedAt: Date = Date()
     ) {
         self.id = id
@@ -26,6 +28,7 @@ public struct ImportedPDFRecord: Identifiable, Hashable, Sendable {
         self.localURL = localURL
         self.pageCount = pageCount
         self.fingerprint = fingerprint
+        self.mediaFormat = mediaFormat
         self.importedAt = importedAt
     }
 }
@@ -51,6 +54,71 @@ public enum LocalPDFImporter {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return docs.appendingPathComponent("ImportedPDFs", isDirectory: true)
+    }
+
+    public static func importDocument(from sourceURL: URL, destinationDirectory: URL? = nil) throws -> ImportedPDFRecord {
+        if sourceURL.pathExtension.lowercased() == "epub" {
+            return try importEPUB(from: sourceURL, destinationDirectory: destinationDirectory)
+        }
+        return try importPDF(from: sourceURL, destinationDirectory: destinationDirectory)
+    }
+
+    public static func importEPUB(from sourceURL: URL, destinationDirectory: URL? = nil) throws -> ImportedPDFRecord {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let targetDir = destinationDirectory ?? defaultImportDirectory()
+        do {
+            try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        } catch {
+            throw PDFImportError.unreadableSourceFile(error.localizedDescription)
+        }
+
+        let originalName = sourceURL.lastPathComponent
+        let sanitized = originalName.isEmpty ? "Imported.epub" : originalName
+        let uniqueName = "\(UUID().uuidString.prefix(8))_\(sanitized)"
+        let destinationURL = targetDir.appendingPathComponent(uniqueName)
+
+        do {
+            var coordinatorError: NSError?
+            var copyError: Error?
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: sourceURL, options: [.withoutChanges], error: &coordinatorError) { readableURL in
+                do {
+                    if FileManager.default.fileExists(atPath: destinationURL.path) {
+                        try FileManager.default.removeItem(at: destinationURL)
+                    }
+                    try FileManager.default.copyItem(at: readableURL, to: destinationURL)
+                } catch {
+                    copyError = error
+                }
+            }
+            if let coordinatorError { throw coordinatorError }
+            if let copyError { throw copyError }
+        } catch {
+            throw PDFImportError.unreadableSourceFile(error.localizedDescription)
+        }
+
+        let parsed: EPUBBookContent
+        do {
+            parsed = try EPUBDocumentService.parseBook(at: destinationURL)
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw PDFImportError.invalidPDFDocument("\(sanitized) (\(error.localizedDescription))")
+        }
+
+        let fingerprint = sha256Hex(for: destinationURL)
+        return ImportedPDFRecord(
+            displayName: parsed.title.isEmpty ? sanitized : parsed.title,
+            localURL: destinationURL,
+            pageCount: parsed.chapters.count,
+            fingerprint: fingerprint,
+            mediaFormat: .epub
+        )
     }
 
     public static func importPDF(from sourceURL: URL, destinationDirectory: URL? = nil) throws -> ImportedPDFRecord {
@@ -168,6 +236,7 @@ public enum LocalPDFImporter {
             assetID: record.fingerprint,
             displayName: record.displayName,
             folderName: folderName,
+            mediaFormat: record.mediaFormat,
             localFileName: record.localURL.lastPathComponent,
             pageCount: record.pageCount,
             fileSizeBytes: fileSizeBytes(of: record.localURL),
@@ -180,6 +249,7 @@ public enum LocalPDFImporter {
 
 public enum PickerContentMode {
     case pdfImport
+    case documentImport
     case backupArchiveImport
     case folderAuthorization
 }
@@ -228,6 +298,9 @@ public struct SystemDocumentPicker: UIViewControllerRepresentable {
         switch mode {
         case .pdfImport:
             picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
+        case .documentImport:
+            let epubType = UTType(filenameExtension: "epub") ?? .data
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, epubType], asCopy: true)
         case .backupArchiveImport:
             picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip, .data], asCopy: true)
         case .folderAuthorization:

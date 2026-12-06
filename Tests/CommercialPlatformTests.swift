@@ -1,0 +1,308 @@
+import Foundation
+import XCTest
+@testable import YuewenPrototype
+
+@MainActor
+final class CommercialPlatformTests: XCTestCase {
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yuewen_commercial_test_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testFountainPenGraphitePencilAndGeometryShapeSnapping() {
+        // 1. 钢笔方向笔锋宽度变化（撇捺斜角显著宽于平行笔尖方向）
+        let parallelNib = StrokeGeometryBuilder.effectiveWidth(
+            brush: .fountainPen,
+            baseWidth: 2.4,
+            force: 0.7,
+            speed: 120,
+            altitude: 1.0,
+            roll: 0,
+            directionAngle: .pi / 4.0
+        )
+        let perpendicularNib = StrokeGeometryBuilder.effectiveWidth(
+            brush: .fountainPen,
+            baseWidth: 2.4,
+            force: 0.7,
+            speed: 120,
+            altitude: 1.0,
+            roll: 0,
+            directionAngle: -.pi / 4.0
+        )
+        XCTAssertGreaterThan(perpendicularNib, parallelNib * 1.35)
+
+        // 2. 铅笔侧锋倾斜粗细调节
+        let uprightPencil = StrokeGeometryBuilder.effectiveWidth(
+            brush: .graphitePencil,
+            baseWidth: 2.4,
+            force: 0.6,
+            speed: 100,
+            altitude: .pi / 2.0
+        )
+        let tiltedPencil = StrokeGeometryBuilder.effectiveWidth(
+            brush: .graphitePencil,
+            baseWidth: 2.4,
+            force: 0.6,
+            speed: 100,
+            altitude: 0.35
+        )
+        XCTAssertGreaterThan(tiltedPencil, uprightPencil * 1.5)
+
+        // 3. 基础几何图形规整器：识别抖动直线与手绘圆/椭圆
+        var lineSamples: [RawTouchSample] = []
+        for i in 0...16 {
+            let x = 20.0 + CGFloat(i) * 10.0
+            let jitterY = 100.0 + sin(CGFloat(i)) * 1.2
+            lineSamples.append(RawTouchSample(point: PDFPagePoint(x: x, y: jitterY), timestamp: Double(i) * 0.01, force: 0.5))
+        }
+        let snappedLine = StrokeGeometrySnapper.snapIfRecognizable(samples: lineSamples)
+        XCTAssertEqual(snappedLine?.kind, .line)
+        XCTAssertNotNil(snappedLine?.samples.first)
+
+        var circleSamples: [RawTouchSample] = []
+        for i in 0...32 {
+            let theta = CGFloat(i) * (.pi * 2.0) / 32.0
+            let pt = PDFPagePoint(x: 200.0 + cos(theta) * 60.0 + sin(theta * 3) * 1.8, y: 200.0 + sin(theta) * 60.0)
+            circleSamples.append(RawTouchSample(point: pt, timestamp: Double(i) * 0.01, force: 0.6))
+        }
+        let snappedEllipse = StrokeGeometrySnapper.snapIfRecognizable(samples: circleSamples)
+        XCTAssertEqual(snappedEllipse?.kind, .ellipse)
+    }
+
+    func testKnowledgeManagerManualRelationsSnapshotsAndGraphLayout() {
+        let manager = KnowledgeManager()
+        let snap = KnowledgeSourceSnapshot(
+            documentFingerprint: "deleted_doc_sha256",
+            documentTitle: "Real Analysis Textbook",
+            pageIndex: 41,
+            quotedText: "Every bounded sequence in R has a convergent subsequence.",
+            contextSentence: "The Bolzano-Weierstrass theorem characterizes sequential compactness."
+        )
+        let n1 = manager.createNodeFromSourceSnapshot(
+            title: "Bolzano-Weierstrass Theorem",
+            snapshot: snap,
+            userCommentary: "核心前提：有界数列必有收敛子列",
+            folderName: "数学分析",
+            tags: ["紧致性", "定理"]
+        )
+        let n2 = manager.createNode(
+            title: "Heine-Borel Theorem",
+            folderName: "数学分析",
+            tags: ["紧致性"],
+            initialBlocks: [KnowledgeContentBlock(payload: .paragraph(text: "闭区间上的有界闭集即紧集"))]
+        )
+
+        XCTAssertTrue(n1.authoredByUser)
+        XCTAssertEqual(n1.linkedSnapshots.first?.pageIndex, 41)
+
+        // 版本编辑与历史快照回滚（第 12.8 节）
+        var editedN2 = n2
+        editedN2.title = "Heine-Borel (Edited)"
+        manager.updateNode(editedN2)
+        XCTAssertEqual(manager.nodes.first(where: { $0.id == n2.id })?.title, "Heine-Borel (Edited)")
+        XCTAssertTrue(manager.restorePreviousRevision(for: n2.id))
+        XCTAssertEqual(manager.nodes.first(where: { $0.id == n2.id })?.title, "Heine-Borel Theorem")
+
+        // 人工关系：防自环、支持有向与图谱布局
+        XCTAssertNil(manager.createManualRelation(from: n1.id, to: n1.id, label: "自环"))
+        let rel = manager.createManualRelation(from: n1.id, to: n2.id, label: "等价于", isDirected: false)
+        XCTAssertNotNil(rel)
+        XCTAssertEqual(manager.relatedNodes(for: n1.id).count, 1)
+
+        let graph = manager.buildGraphLayout(focusNodeID: n1.id, canvasSize: CGSize(width: 400, height: 400))
+        XCTAssertEqual(graph.vertices.count, 2)
+        XCTAssertEqual(graph.edges.count, 1)
+        XCTAssertTrue(graph.vertices.first(where: { $0.id == n1.id })?.isFocusCenter == true)
+    }
+
+    func testFSRS5SchedulingActiveRecallHintsAndEvidenceBasedAbilityAssessment() {
+        // 1. 验证 FSRS-5 忘却曲线锚点恒等性：t == S 时提取概率 R(S, S) == 0.90
+        let rAtS = FSRSScheduler.currentRetrievability(stability: 12.5, elapsedDays: 12.5)
+        XCTAssertEqual(rAtS, 0.90, accuracy: 0.0001)
+
+        let manager = MemoryManager()
+        let knowledge = KnowledgeManager()
+        let knA = knowledge.createNode(title: "Lagrange Mean Value")
+        let knB = knowledge.createNode(title: "Rolle's Theorem")
+        _ = knowledge.createManualRelation(from: knB.id, to: knA.id, label: "前置基础")
+
+        let card = manager.createCard(
+            title: "拉格朗日中值定理",
+            promptText: "写出连续可微函数在闭区间 [a, b] 上的中值结论",
+            hints: ["先利用两端点线性辅助函数构造新函数", "套用罗尔定理得导数为零点"],
+            answerText: "f'(ξ) = (f(b) - f(a)) / (b - a)",
+            materialKind: .theorem,
+            targetDimension: .independentDerivation,
+            linkedNodeID: knA.id
+        )
+
+        // 只读图谱协同（第 13.17 节）：可读取前置概念但绝不修改稳定性
+        let prereqs = manager.relatedPrerequisiteContext(for: card, knowledge: knowledge)
+        XCTAssertEqual(prereqs.count, 1)
+        XCTAssertEqual(card.fsrsState.stability, 0.0)
+
+        // 无训练记录的维度必须真实返回「尚未评估」
+        let initialAbilities = manager.evaluateAbilityDimensions()
+        if case .unassessed = initialAbilities[.transfer] {} else {
+            XCTFail("未练习维度绝不能虚构分数")
+        }
+
+        // 第 1 次复习：使用提示后选择 Good -> 记录提示等级并排期正间隔
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let log1 = manager.recordReview(
+            cardID: card.id,
+            rating: .good,
+            hintLevelUsed: .keywords,
+            hadHandwrittenAttempt: true,
+            now: t0
+        )
+        XCTAssertEqual(log1?.recalledSuccessfully, true)
+        XCTAssertEqual(log1?.hintLevelUsed, .keywords)
+        XCTAssertGreaterThan(manager.cards[0].fsrsState.scheduledDays, 0)
+
+        // 达到稳定性天数后无提示独立顺利通过 -> 稳定性继续显著增长
+        let t1 = t0.addingTimeInterval(Double(manager.cards[0].fsrsState.scheduledDays) * 86400.0)
+        let prevS = manager.cards[0].fsrsState.stability
+        let log2 = manager.recordReview(
+            cardID: card.id,
+            rating: .good,
+            hintLevelUsed: .none,
+            hadHandwrittenAttempt: true,
+            now: t1
+        )
+        XCTAssertGreaterThan(manager.cards[0].fsrsState.stability, prevS)
+        XCTAssertEqual(log2?.hintLevelUsed, .none)
+
+        // 失败重练 (.again)：recalledSuccessfully 必须为 false，且立即进入重学队列（scheduledNextDays == 0）
+        let t2 = t1.addingTimeInterval(10 * 86400.0)
+        let log3 = manager.recordReview(
+            cardID: card.id,
+            rating: .again,
+            hintLevelUsed: .none,
+            hadHandwrittenAttempt: false,
+            now: t2
+        )
+        XCTAssertEqual(log3?.recalledSuccessfully, false)
+        XCTAssertEqual(log3?.scheduledNextDays, 0)
+        XCTAssertEqual(manager.cards[0].fsrsState.phase, .relearning)
+
+        // 检验循证能力评价严格区分独立提取 vs 提示辅助
+        let updatedEval = manager.evaluateAbilityDimensions()
+        if case let .assessed(samples, indepRate, assistedRate) = updatedEval[.independentDerivation] {
+            XCTAssertEqual(samples, 3)
+            XCTAssertEqual(indepRate, 1.0 / 3.0, accuracy: 0.01)
+            XCTAssertEqual(assistedRate, 1.0 / 3.0, accuracy: 0.01)
+        } else {
+            XCTFail("应统计出 independentDerivation 维度真实样本")
+        }
+    }
+
+    func testEPUBParsingChapterSelectionFullPersistenceAndFTS5GlobalSearch() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. 生成标准 EPUB 电子书并走真实导入管线（沙盒复制 + SHA-256 指纹 + 文档格式标注）
+        let epubData = EPUBDocumentService.buildSampleEPUBData(
+            title: "Cognitive Psychology & Retrieval",
+            author: "H. L. Roediger",
+            chapters: [
+                (title: "Testing Effect Overview", bodyHTML: "<p>Repeated testing stabilizes long-term recall in scientific domains.</p>"),
+                (title: "Transfer Phenomena", bodyHTML: "<p>Desirable difficulties promote schema transfer across domains.</p>")
+            ]
+        )
+        let sourceEPUB = dir.appendingPathComponent("cognitive.epub")
+        try epubData.write(to: sourceEPUB)
+
+        let assetsDir = dir.appendingPathComponent("Assets", isDirectory: true)
+        let imported = try LocalPDFImporter.importDocument(from: sourceEPUB, destinationDirectory: assetsDir)
+        XCTAssertEqual(imported.mediaFormat, .epub)
+        XCTAssertEqual(imported.pageCount, 2)
+
+        let parsed = try EPUBDocumentService.parseBook(at: imported.localURL)
+        XCTAssertEqual(parsed.title, "Cognitive Psychology & Retrieval")
+        XCTAssertEqual(parsed.chapters.count, 2)
+        let layer1 = EPUBDocumentService.makePageTextLayer(for: parsed.chapters[0], documentFingerprint: imported.fingerprint)
+        XCTAssertTrue(layer1.normalizedText.contains("Repeated testing stabilizes"))
+
+        // 2. 将 EPUB 资产、知识节点、人工关联、记忆卡片、训练日志及自由遮挡写入 SQLite v3 并验证全文搜索
+        let db = UserDatabaseStore(databaseURL: dir.appendingPathComponent("yuewen_v3.sqlite"))
+        let ver = await db.readSchemaVersion()
+        XCTAssertEqual(ver, 3)
+
+        let asset = LocalPDFImporter.makeLibraryAsset(from: imported, folderName: "认知科学")
+        await db.upsertAsset(asset)
+
+        let node = KnowledgeNodeRecord(
+            title: "Testing Effect",
+            folderName: "认知科学",
+            tags: ["检索练习"],
+            blocks: [
+                KnowledgeContentBlock(payload: .paragraph(text: "Testing stabilizes memory far better than passive restudy."))
+            ]
+        )
+        await db.upsertKnowledgeNode(node)
+
+        let card = MemoryCardRecord(
+            title: "Testing Effect Mechanism",
+            promptText: "Why does testing beat passive re-reading?",
+            answerText: "Active retrieval strengthens retrieval routes.",
+            linkedNodeID: node.id
+        )
+        await db.upsertMemoryCard(card)
+
+        let mask = FreeOcclusionMask(
+            documentFingerprint: imported.fingerprint,
+            pageIndex: 1,
+            normalizedX: 0.1,
+            normalizedY: 0.2,
+            normalizedWidth: 0.6,
+            normalizedHeight: 0.15,
+            label: "Desirable Difficulty",
+            answerNote: "Desirable difficulties promote transfer.",
+            linkedCardID: card.id
+        )
+        await db.upsertOcclusion(mask)
+
+        let hits = await db.searchGlobal(query: "Testing")
+        XCTAssertTrue(hits.contains { $0.domain == .knowledge && $0.knowledgeNodeID == node.id })
+        XCTAssertTrue(hits.contains { $0.domain == .memory && $0.memoryCardID == card.id })
+
+        let libHits = await db.searchGlobal(query: "Cognitive")
+        XCTAssertTrue(libHits.contains { $0.domain == .library && $0.documentFingerprint == imported.fingerprint })
+
+        // 3. 验证全量 .yuewenbackup.zip 备份与全新目标库恢复（完整还原 PDF/EPUB + 智库 + 记忆 + 遮挡）
+        let backupOut = dir.appendingPathComponent("full_v3.yuewenbackup.zip")
+        let (archiveURL, manifest) = try await BackupManager.createBackupArchive(
+            database: db,
+            assetsDirectory: assetsDir,
+            preferences: StoredBackupPreferences(),
+            destinationURL: backupOut
+        )
+        XCTAssertFalse(manifest.containsCredentials)
+        XCTAssertEqual(manifest.assets.count, 1)
+
+        let cleanDir = dir.appendingPathComponent("RestoredContainer", isDirectory: true)
+        let restoredDB = UserDatabaseStore(databaseURL: cleanDir.appendingPathComponent("restored.sqlite"))
+        let restoredAssetsDir = cleanDir.appendingPathComponent("Assets", isDirectory: true)
+        let report = try await BackupManager.restoreBackupArchive(
+            from: archiveURL,
+            into: restoredDB,
+            assetsDirectory: restoredAssetsDir,
+            applyPreferences: { _ in }
+        )
+
+        XCTAssertEqual(report.restoredAssetCount, 1)
+        XCTAssertEqual(report.restoredKnowledgeNodeCount, 1)
+        XCTAssertEqual(report.restoredMemoryCardCount, 1)
+
+        let reloadedAssets = await restoredDB.listAssets()
+        XCTAssertEqual(reloadedAssets.first?.mediaFormat, .epub)
+        let reloadedNodes = await restoredDB.loadKnowledgeNodes()
+        XCTAssertEqual(reloadedNodes.first?.title, "Testing Effect")
+        let reloadedOcclusions = await restoredDB.loadOcclusions()
+        XCTAssertEqual(reloadedOcclusions.first?.label, "Desirable Difficulty")
+    }
+}

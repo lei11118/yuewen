@@ -3,6 +3,8 @@ import Foundation
 
 public enum WritingToolMode: String, CaseIterable, Identifiable, Sendable {
     case neutralPen = "neutralPen"
+    case fountainPen = "fountainPen"
+    case graphitePencil = "graphitePencil"
     case highlighter = "highlighter"
     case eraser = "eraser"
     case lasso = "lasso"
@@ -12,9 +14,21 @@ public enum WritingToolMode: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .neutralPen: return "中性笔"
+        case .fountainPen: return "钢笔"
+        case .graphitePencil: return "铅笔"
         case .highlighter: return "荧光笔"
         case .eraser: return "橡皮擦"
         case .lasso: return "套索移动"
+        }
+    }
+
+    public var brushKind: StrokeBrushKind? {
+        switch self {
+        case .neutralPen: return .neutralPen
+        case .fountainPen: return .fountainPen
+        case .graphitePencil: return .graphitePencil
+        case .highlighter: return .highlighter
+        case .eraser, .lasso: return nil
         }
     }
 }

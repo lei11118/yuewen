@@ -4,12 +4,80 @@ import Observation
 import PDFKit
 import UIKit
 
+public enum YuewenAppSpace: String, CaseIterable, Identifiable, Sendable {
+    case reader = "reader"
+    case library = "library"
+    case knowledge = "knowledge"
+    case memory = "memory"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .reader: return "阅览"
+        case .library: return "文库"
+        case .knowledge: return "智库"
+        case .memory: return "记忆"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .reader: return "book.pages"
+        case .library: return "books.vertical"
+        case .knowledge: return "point.3.connected.trianglepath.dotted"
+        case .memory: return "brain.head.profile"
+        }
+    }
+}
+
+public struct OpenDocumentTab: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var title: String
+    public var fileURL: URL
+    public var mediaFormat: DocumentMediaFormat
+    public var fingerprint: String
+    public var pageIndex: Int
+    public var zoomScale: Double
+    public var bookmarks: Set<Int>
+
+    public init(
+        id: String,
+        title: String,
+        fileURL: URL,
+        mediaFormat: DocumentMediaFormat,
+        fingerprint: String,
+        pageIndex: Int = 0,
+        zoomScale: Double = 0,
+        bookmarks: Set<Int> = []
+    ) {
+        self.id = id
+        self.title = title
+        self.fileURL = fileURL
+        self.mediaFormat = mediaFormat
+        self.fingerprint = fingerprint
+        self.pageIndex = pageIndex
+        self.zoomScale = zoomScale
+        self.bookmarks = bookmarks
+    }
+}
+
 @MainActor
 @Observable
 public final class PrototypeWorkspaceModel {
+    // 顶层工作空间与多文档标签页（第 4.2 / 17.4 节）
+    public var activeSpace: YuewenAppSpace = .reader
+    public var isZenImmersionMode: Bool = false
+    public var showingInspectorDrawer: Bool = false
+    public var selectedKnowledgeNodeID: UUID?
+    public var openTabs: [OpenDocumentTab] = []
+    public var activeTabID: String?
+
     // 文档与资料库状态
     public var libraryAssets: [LibraryAssetRecord] = []
     public var currentPDFURL: URL?
+    public var currentMediaFormat: DocumentMediaFormat = .pdf
+    public var currentEPUBBook: EPUBBookContent?
     public var currentDocumentTitle: String = "内置样本：单栏英文"
     public var currentDocumentFingerprint: String = ""
     public var currentDocumentPageCount: Int = 1
@@ -40,24 +108,32 @@ public final class PrototypeWorkspaceModel {
     public var isTranslating: Bool = false
 
     // 书写、手势与弧形工具盘状态
+    public var activePenSubBrush: WorkspaceTool = .neutralPen
     public var workspaceTool: WorkspaceTool = .neutralPen {
         didSet {
             if workspaceTool != oldValue {
                 previousNonEraserOrOtherTool = oldValue
+                if workspaceTool == .neutralPen || workspaceTool == .fountainPen || workspaceTool == .graphitePencil {
+                    activePenSubBrush = workspaceTool
+                }
                 if let slot = ArcPaletteSlotKind(rawValue: workspaceTool.rawValue) {
                     arcController.selectedSlot = slot
+                } else if workspaceTool == .fountainPen || workspaceTool == .graphitePencil {
+                    arcController.selectedSlot = .neutralPen
                 }
             }
         }
     }
     public var previousNonEraserOrOtherTool: WorkspaceTool = .neutralPen
     public var allowFingerWriting: Bool = false
-    public var brushHexColor: String = "#1E293B" {
+    public var geometryAssistEnabled: Bool = false
+    public var brushHexColor: String = "#1D3557" {
         didSet { arcController.currentInkHex = brushHexColor }
     }
     public var baseStrokeWidth: CGFloat = 2.4
     public var gesturePreferences: PencilGesturePreferences = PencilGesturePreferences()
     public var canvasRevisionToken: Int = 0
+    public var isAddingOcclusionMask: Bool = false
 
     // 导出与备份反馈状态
     public var defaultExportFolderName: String?
@@ -81,9 +157,14 @@ public final class PrototypeWorkspaceModel {
     public let selectionEngine = RangeSelectionEngine()
     public let strokeEditor = StrokeEditor()
     public let arcController = ArcPaletteController()
+    public let knowledgeManager = KnowledgeManager()
+    public let memoryManager = MemoryManager()
     public let databaseStore: UserDatabaseStore
     public let assetsDirectory: URL
     public var translationEngine: ContextTranslationEngine
+
+    // 全文检索状态
+    public var searchResults: [GlobalSearchHit] = []
 
     private var cachedPDFDocument: PDFDocument?
     private let speechSynthesizer = AVSpeechSynthesizer()
@@ -92,10 +173,10 @@ public final class PrototypeWorkspaceModel {
     private var shouldPersistDefaults: Bool
 
     public static let availableInkColors: [(name: String, hex: String)] = [
-        ("墨黑", "#1E293B"),
-        ("海蓝", "#2563EB"),
-        ("朱红", "#DC2626"),
-        ("森绿", "#16A34A")
+        ("松烟靛", "#1D3557"),
+        ("墨玄黑", "#1E293B"),
+        ("朱砂红", "#B84A39"),
+        ("竹青绿", "#2A775B")
     ]
 
     public static let availableStrokeWeights: [(name: String, width: CGFloat)] = [
@@ -148,10 +229,17 @@ public final class PrototypeWorkspaceModel {
         await translationEngine.loadPersistedDictionary()
         let assets = await databaseStore.listAssets()
         libraryAssets = assets
+        let nodes = await databaseStore.loadKnowledgeNodes()
+        let relations = await databaseStore.loadKnowledgeRelations()
+        knowledgeManager.replaceAll(nodes: nodes, relations: relations)
+        let cards = await databaseStore.loadMemoryCards()
+        let logs = await databaseStore.loadReviewLogs()
+        let masks = await databaseStore.loadOcclusions()
+        memoryManager.replaceAll(cards: cards, reviewLogs: logs, occlusions: masks)
         syncArcControllerUndoFlags()
     }
 
-    // MARK: - 资料库、导入与阅读状态持久化
+    // MARK: - 资料库、导入（PDF/EPUB）、多文档标签与阅读状态持久化
 
     public func loadFixturePDF(named name: String, title: String) {
         let url = Bundle.main.url(forResource: name, withExtension: "pdf", subdirectory: "Fixtures")
@@ -161,22 +249,37 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func importExternalPDF(from externalURL: URL, folderName: String = "默认资料夹") {
+        importExternalDocument(from: externalURL, folderName: folderName)
+    }
+
+    public func importExternalDocument(from externalURL: URL, folderName: String = "默认资料夹") {
         do {
-            let record = try LocalPDFImporter.importPDF(from: externalURL, destinationDirectory: assetsDirectory)
+            let record = try LocalPDFImporter.importDocument(from: externalURL, destinationDirectory: assetsDirectory)
             let asset = LocalPDFImporter.makeLibraryAsset(from: record, folderName: folderName)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.databaseStore.upsertAsset(asset)
                 self.libraryAssets = await self.databaseStore.listAssets()
             }
-            openLocalPDF(
-                at: record.localURL,
-                title: "\(record.displayName) (\(record.pageCount) 页)",
-                precomputedFingerprint: record.fingerprint,
-                restorePage: nil,
-                restoreZoom: nil,
-                bookmarks: []
-            )
+            if record.mediaFormat == .epub {
+                openLocalEPUB(
+                    at: record.localURL,
+                    title: record.displayName,
+                    precomputedFingerprint: record.fingerprint,
+                    restoreChapter: 0,
+                    bookmarks: []
+                )
+            } else {
+                openLocalPDF(
+                    at: record.localURL,
+                    title: record.displayName,
+                    precomputedFingerprint: record.fingerprint,
+                    restorePage: nil,
+                    restoreZoom: nil,
+                    bookmarks: []
+                )
+            }
+            activeSpace = .reader
             importErrorMessage = nil
         } catch {
             importErrorMessage = error.localizedDescription
@@ -189,14 +292,110 @@ public final class PrototypeWorkspaceModel {
             importErrorMessage = "沙盒文件「\(asset.displayName)」缺失，请尝试从备份恢复或重新导入。"
             return
         }
-        openLocalPDF(
-            at: fileURL,
-            title: "\(asset.displayName) (\(asset.pageCount) 页)",
-            precomputedFingerprint: asset.sha256,
-            restorePage: asset.lastReadPage,
-            restoreZoom: asset.lastZoomScale > 0.1 ? asset.lastZoomScale : nil,
-            bookmarks: Set(asset.bookmarks)
+        if asset.mediaFormat == .epub || fileURL.pathExtension.lowercased() == "epub" {
+            openLocalEPUB(
+                at: fileURL,
+                title: asset.displayName,
+                precomputedFingerprint: asset.sha256,
+                restoreChapter: asset.lastReadPage,
+                bookmarks: Set(asset.bookmarks)
+            )
+        } else {
+            openLocalPDF(
+                at: fileURL,
+                title: asset.displayName,
+                precomputedFingerprint: asset.sha256,
+                restorePage: asset.lastReadPage,
+                restoreZoom: asset.lastZoomScale > 0.1 ? asset.lastZoomScale : nil,
+                bookmarks: Set(asset.bookmarks)
+            )
+        }
+        activeSpace = .reader
+    }
+
+    public func openLocalEPUB(
+        at url: URL,
+        title: String,
+        precomputedFingerprint: String? = nil,
+        restoreChapter: Int = 0,
+        bookmarks: Set<Int> = []
+    ) {
+        annotationSaveTask?.cancel()
+        readingStateSaveTask?.cancel()
+        do {
+            let book = try EPUBDocumentService.parseBook(at: url)
+            let fingerprint = precomputedFingerprint ?? LocalPDFImporter.sha256Hex(for: url)
+            currentPDFURL = url
+            currentMediaFormat = .epub
+            currentEPUBBook = book
+            cachedPDFDocument = nil
+            currentDocumentTitle = book.title.isEmpty ? title : book.title
+            currentDocumentFingerprint = fingerprint
+            currentDocumentPageCount = max(1, book.chapters.count)
+            currentBookmarks = bookmarks
+            activePageIndex = max(0, min(book.chapters.count - 1, restoreChapter))
+            restorePageIndex = activePageIndex
+            restoreZoomScale = nil
+            activeSelection = nil
+            translationResult = nil
+            translationErrorMessage = nil
+            savedHighlights = []
+            ocrCorrectionsByPage = [:]
+            strokeEditor.replaceAllStrokes([])
+            diagnostics.updateStrokeStats(strokes: 0, samples: 0)
+            syncArcControllerUndoFlags()
+            registerOrActivateTab(
+                url: url,
+                title: currentDocumentTitle,
+                format: .epub,
+                fingerprint: fingerprint,
+                pageIndex: activePageIndex,
+                zoomScale: 1.0,
+                bookmarks: bookmarks
+            )
+            updateEPUBChapterLayer(chapterIndex: activePageIndex)
+        } catch {
+            importErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func updateEPUBChapterLayer(chapterIndex: Int) {
+        guard let book = currentEPUBBook, book.chapters.indices.contains(chapterIndex) else { return }
+        activePageIndex = chapterIndex
+        currentPageLayer = EPUBDocumentService.makePageTextLayer(
+            for: book.chapters[chapterIndex],
+            documentFingerprint: currentDocumentFingerprint
         )
+        if let tabIdx = openTabs.firstIndex(where: { $0.fingerprint == currentDocumentFingerprint }) {
+            openTabs[tabIdx].pageIndex = chapterIndex
+        }
+        updateReadingPosition(pageIndex: chapterIndex, zoomScale: 1.0)
+    }
+
+    public func selectWordInEPUB(word: String, contextSentence: String, chapterIndex: Int) {
+        let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if currentPageLayer?.pageIndex != chapterIndex {
+            updateEPUBChapterLayer(chapterIndex: chapterIndex)
+        }
+        let nextRev = (activeSelection?.selectionRevision ?? 0) + 1
+        let range = UTF16Range(location: 0, length: (trimmed as NSString).length)
+        activeSelection = PrototypeTextSelection(
+            selectionRevision: nextRev,
+            documentFingerprint: currentDocumentFingerprint,
+            pageIndex: chapterIndex,
+            granularity: .word,
+            selectedNormalizedText: trimmed,
+            selectedReadingText: trimmed,
+            normalizedRange: range,
+            readingRanges: [range],
+            pageBounds: [],
+            contextSentence: contextSentence,
+            surroundingParagraph: contextSentence,
+            sourceKind: .nativePDF
+        )
+        showingInspectorDrawer = true
+        Task { await translateCurrentSelection() }
     }
 
     public func openLocalPDF(
@@ -213,6 +412,8 @@ public final class PrototypeWorkspaceModel {
         let doc = PDFDocument(url: url)
         let fingerprint = precomputedFingerprint ?? DocumentTextExtractor.fingerprint(for: url)
         currentPDFURL = url
+        currentMediaFormat = .pdf
+        currentEPUBBook = nil
         currentDocumentTitle = title
         currentDocumentFingerprint = fingerprint
         cachedPDFDocument = doc
@@ -231,12 +432,84 @@ public final class PrototypeWorkspaceModel {
         diagnostics.updateStrokeStats(strokes: 0, samples: 0)
         syncArcControllerUndoFlags()
         canvasRevisionToken += 1
+        registerOrActivateTab(
+            url: url,
+            title: title,
+            format: .pdf,
+            fingerprint: fingerprint,
+            pageIndex: activePageIndex,
+            zoomScale: restoreZoom ?? 1.0,
+            bookmarks: bookmarks
+        )
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.loadAnnotationsAndCorrections(forDocumentID: fingerprint)
             await self.loadPageLayer(pageIndex: self.activePageIndex)
         }
+    }
+
+    public func switchTab(to tabID: String) {
+        guard let tab = openTabs.first(where: { $0.id == tabID }), tabID != activeTabID else { return }
+        if tab.mediaFormat == .epub {
+            openLocalEPUB(
+                at: tab.fileURL,
+                title: tab.title,
+                precomputedFingerprint: tab.fingerprint,
+                restoreChapter: tab.pageIndex,
+                bookmarks: tab.bookmarks
+            )
+        } else {
+            openLocalPDF(
+                at: tab.fileURL,
+                title: tab.title,
+                precomputedFingerprint: tab.fingerprint,
+                restorePage: tab.pageIndex,
+                restoreZoom: tab.zoomScale > 0.1 ? tab.zoomScale : nil,
+                bookmarks: tab.bookmarks
+            )
+        }
+    }
+
+    public func closeTab(id tabID: String) {
+        guard openTabs.count > 1 else { return }
+        openTabs.removeAll { $0.id == tabID }
+        if activeTabID == tabID, let next = openTabs.first {
+            switchTab(to: next.id)
+        }
+    }
+
+    private func registerOrActivateTab(
+        url: URL,
+        title: String,
+        format: DocumentMediaFormat,
+        fingerprint: String,
+        pageIndex: Int,
+        zoomScale: Double,
+        bookmarks: Set<Int>
+    ) {
+        let tabID = fingerprint.isEmpty ? url.lastPathComponent : fingerprint
+        if let idx = openTabs.firstIndex(where: { $0.id == tabID }) {
+            openTabs[idx].title = title
+            openTabs[idx].fileURL = url
+            openTabs[idx].mediaFormat = format
+        } else {
+            let tab = OpenDocumentTab(
+                id: tabID,
+                title: title,
+                fileURL: url,
+                mediaFormat: format,
+                fingerprint: fingerprint,
+                pageIndex: pageIndex,
+                zoomScale: zoomScale,
+                bookmarks: bookmarks
+            )
+            openTabs.append(tab)
+            if openTabs.count > 8 {
+                openTabs.removeFirst()
+            }
+        }
+        activeTabID = tabID
     }
 
     private func loadAnnotationsAndCorrections(forDocumentID docID: String) async {
@@ -289,11 +562,19 @@ public final class PrototypeWorkspaceModel {
         let clampedPage = max(0, min(currentDocumentPageCount - 1, pageIndex))
         if activePageIndex != clampedPage {
             activePageIndex = clampedPage
-            Task { @MainActor [weak self] in
-                await self?.loadPageLayer(pageIndex: clampedPage)
+            if currentMediaFormat == .pdf {
+                Task { @MainActor [weak self] in
+                    await self?.loadPageLayer(pageIndex: clampedPage)
+                }
             }
         }
         currentZoomScale = zoomScale
+
+        if let tabIdx = openTabs.firstIndex(where: { $0.id == activeTabID }) {
+            openTabs[tabIdx].pageIndex = clampedPage
+            openTabs[tabIdx].zoomScale = Double(zoomScale)
+            openTabs[tabIdx].bookmarks = currentBookmarks
+        }
 
         let docID = currentDocumentFingerprint
         let bookmarksSnapshot = currentBookmarks.sorted()
@@ -326,6 +607,10 @@ public final class PrototypeWorkspaceModel {
 
     public func jumpToPage(_ pageIndex: Int) {
         let clamped = max(0, min(currentDocumentPageCount - 1, pageIndex))
+        if currentMediaFormat == .epub {
+            updateEPUBChapterLayer(chapterIndex: clamped)
+            return
+        }
         requestedPageIndex = clamped
         jumpToPageToken += 1
     }
@@ -523,9 +808,9 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func handleArcSlotSelection(_ slot: ArcPaletteSlotKind) {
-        switch slot {
+            switch slot {
         case .neutralPen:
-            workspaceTool = .neutralPen
+            workspaceTool = activePenSubBrush
             arcController.close()
         case .highlighter:
             workspaceTool = .highlighter
@@ -545,6 +830,232 @@ public final class PrototypeWorkspaceModel {
             undoStroke()
         case .redo:
             redoStroke()
+        }
+    }
+
+    // MARK: - 自主知识管理、科学记忆系统与全文检索协作（第 12 / 13 / 16 章）
+
+    @discardableResult
+    public func captureSelectionAsKnowledgeNode(
+        title: String? = nil,
+        commentary: String = "",
+        folderName: String = "文献摘录"
+    ) -> KnowledgeNodeRecord? {
+        guard let sel = activeSelection else { return nil }
+        let snap = KnowledgeSourceSnapshot(
+            documentFingerprint: sel.documentFingerprint,
+            documentTitle: currentDocumentTitle,
+            pageIndex: sel.pageIndex,
+            quotedText: sel.selectedNormalizedText,
+            contextSentence: sel.contextSentence
+        )
+        let nodeTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? (title ?? "")
+            : String(sel.selectedNormalizedText.prefix(36))
+        let noteParts = [
+            translationResult.map { "译注：\($0.primaryTranslation)" } ?? "",
+            commentary.trimmingCharacters(in: .whitespacesAndNewlines)
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
+
+        let node = knowledgeManager.createNodeFromSourceSnapshot(
+            title: nodeTitle,
+            snapshot: snap,
+            userCommentary: noteParts,
+            folderName: folderName,
+            tags: ["文献摘录"]
+        )
+        selectedKnowledgeNodeID = node.id
+        Task { await databaseStore.upsertKnowledgeNode(node) }
+        return node
+    }
+
+    public func persistKnowledgeNode(_ node: KnowledgeNodeRecord) {
+        knowledgeManager.updateNode(node)
+        if let updated = knowledgeManager.nodes.first(where: { $0.id == node.id }) {
+            Task { await databaseStore.upsertKnowledgeNode(updated) }
+        }
+    }
+
+    public func createNewBlankKnowledgeNode(title: String = "新知识笔记", folderName: String = "研究随笔") -> KnowledgeNodeRecord {
+        let node = knowledgeManager.createNode(title: title, folderName: folderName)
+        selectedKnowledgeNodeID = node.id
+        Task { await databaseStore.upsertKnowledgeNode(node) }
+        return node
+    }
+
+    public func deleteKnowledgeNode(id: UUID) {
+        knowledgeManager.deleteNode(id: id)
+        if selectedKnowledgeNodeID == id {
+            selectedKnowledgeNodeID = knowledgeManager.nodes.first?.id
+        }
+        Task { await databaseStore.deleteKnowledgeNode(id: id) }
+    }
+
+    public func createManualKnowledgeRelation(from: UUID, to: UUID, label: String, isDirected: Bool = true) {
+        if let rel = knowledgeManager.createManualRelation(from: from, to: to, label: label, isDirected: isDirected) {
+            Task { await databaseStore.upsertKnowledgeRelation(rel) }
+        }
+    }
+
+    public func deleteKnowledgeRelation(id: UUID) {
+        knowledgeManager.deleteRelation(id: id)
+        Task { await databaseStore.deleteKnowledgeRelation(id: id) }
+    }
+
+    @discardableResult
+    public func createMemoryCardFromSelection(
+        materialKind: MemoryMaterialKind = .concept,
+        dimension: MemoryAbilityDimension = .activeRecall
+    ) -> MemoryCardRecord? {
+        guard let sel = activeSelection else { return nil }
+        let snap = KnowledgeSourceSnapshot(
+            documentFingerprint: sel.documentFingerprint,
+            documentTitle: currentDocumentTitle,
+            pageIndex: sel.pageIndex,
+            quotedText: sel.selectedNormalizedText,
+            contextSentence: sel.contextSentence
+        )
+        let answer = translationResult?.primaryTranslation ?? sel.selectedNormalizedText
+        let card = memoryManager.createCard(
+            title: String(sel.selectedNormalizedText.prefix(40)),
+            promptText: "请独立回忆「\(sel.selectedNormalizedText)」的释义或核心要点",
+            hints: [sel.contextSentence.isEmpty ? "" : "语境句：\(sel.contextSentence)"].filter { !$0.isEmpty },
+            answerText: answer,
+            materialKind: materialKind,
+            targetDimension: dimension,
+            sourceSnapshot: snap,
+            linkedNodeID: nil
+        )
+        Task { await databaseStore.upsertMemoryCard(card) }
+        return card
+    }
+
+    public func saveMemoryCard(_ card: MemoryCardRecord) {
+        if memoryManager.cards.contains(where: { $0.id == card.id }) {
+            memoryManager.updateCard(card)
+        }
+        Task { await databaseStore.upsertMemoryCard(card) }
+    }
+
+    @discardableResult
+    public func addCustomMemoryCard(
+        title: String,
+        promptText: String,
+        hints: [String],
+        answerText: String,
+        materialKind: MemoryMaterialKind,
+        dimension: MemoryAbilityDimension,
+        linkedNodeID: UUID? = nil
+    ) -> MemoryCardRecord {
+        let card = memoryManager.createCard(
+            title: title,
+            promptText: promptText,
+            hints: hints,
+            answerText: answerText,
+            materialKind: materialKind,
+            targetDimension: dimension,
+            linkedNodeID: linkedNodeID
+        )
+        Task { await databaseStore.upsertMemoryCard(card) }
+        return card
+    }
+
+    public func deleteMemoryCard(id: UUID) {
+        memoryManager.deleteCard(id: id)
+        Task { await databaseStore.deleteMemoryCard(id: id) }
+    }
+
+    @discardableResult
+    public func submitMemoryReview(
+        cardID: UUID,
+        rating: MemoryReviewRating,
+        hintLevelUsed: HintDisclosureLevel,
+        hadHandwrittenAttempt: Bool
+    ) -> ReviewTrainingLogRecord? {
+        guard let log = memoryManager.recordReview(
+            cardID: cardID,
+            rating: rating,
+            hintLevelUsed: hintLevelUsed,
+            hadHandwrittenAttempt: hadHandwrittenAttempt
+        ) else {
+            return nil
+        }
+        if let updatedCard = memoryManager.cards.first(where: { $0.id == cardID }) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.databaseStore.upsertMemoryCard(updatedCard)
+                await self.databaseStore.appendReviewLog(log)
+            }
+        }
+        return log
+    }
+
+    @discardableResult
+    public func addOcclusionOnCurrentPage(
+        normalizedRect: (x: Double, y: Double, width: Double, height: Double),
+        label: String,
+        answerNote: String
+    ) -> FreeOcclusionMask {
+        let mask = memoryManager.createOcclusionMask(
+            documentFingerprint: currentDocumentFingerprint,
+            pageIndex: activePageIndex,
+            normalizedRect: normalizedRect,
+            label: label,
+            answerNote: answerNote,
+            alsoCreateReviewCard: true
+        )
+        let createdCard = mask.linkedCardID.flatMap { cid in memoryManager.cards.first { $0.id == cid } }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.databaseStore.upsertOcclusion(mask)
+            if let createdCard {
+                await self.databaseStore.upsertMemoryCard(createdCard)
+            }
+        }
+        return mask
+    }
+
+    public func removeOcclusionMask(id: UUID) {
+        memoryManager.deleteOcclusion(id: id)
+        Task { await databaseStore.deleteOcclusion(id: id) }
+    }
+
+    public func performGlobalSearch(_ query: String) async {
+        searchResults = await databaseStore.searchGlobal(query: query)
+    }
+
+    public func navigateToSourceCitation(documentFingerprint: String?, pageIndex: Int?) {
+        if let fp = documentFingerprint, !fp.isEmpty {
+            if fp == currentDocumentFingerprint {
+                activeSpace = .reader
+                if let p = pageIndex {
+                    jumpToPage(p)
+                }
+                return
+            }
+            if let asset = libraryAssets.first(where: { $0.assetID == fp }) {
+                openLibraryAsset(asset)
+                if let p = pageIndex {
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        self?.jumpToPage(p)
+                    }
+                }
+                return
+            }
+        }
+        activeSpace = .reader
+    }
+
+    public func openSearchHit(_ hit: GlobalSearchHit) {
+        switch hit.domain {
+        case .knowledge:
+            selectedKnowledgeNodeID = hit.knowledgeNodeID
+            activeSpace = .knowledge
+        case .memory:
+            activeSpace = .memory
+        case .library, .dictionary, .ocrAnnotation:
+            navigateToSourceCitation(documentFingerprint: hit.documentFingerprint, pageIndex: hit.pageIndex)
         }
     }
 
@@ -717,8 +1228,15 @@ public final class PrototypeWorkspaceModel {
             await translationEngine.loadPersistedDictionary()
             libraryAssets = await databaseStore.listAssets()
             await loadAnnotationsAndCorrections(forDocumentID: currentDocumentFingerprint)
+            let nodes = await databaseStore.loadKnowledgeNodes()
+            let relations = await databaseStore.loadKnowledgeRelations()
+            knowledgeManager.replaceAll(nodes: nodes, relations: relations)
+            let cards = await databaseStore.loadMemoryCards()
+            let logs = await databaseStore.loadReviewLogs()
+            let masks = await databaseStore.loadOcclusions()
+            memoryManager.replaceAll(cards: cards, reviewLogs: logs, occlusions: masks)
             restoreReportNeedingCredentialAlert = report
-            backupStatusMessage = "备份恢复成功：资料 \(report.restoredAssetCount) 份，笔迹 \(report.restoredStrokeCount) 条，高亮 \(report.restoredHighlightCount) 条，词典 \(report.restoredDictionaryCount) 条。"
+            backupStatusMessage = "备份恢复成功：资料 \(report.restoredAssetCount) 份，笔迹 \(report.restoredStrokeCount) 条，高亮 \(report.restoredHighlightCount) 条，词典 \(report.restoredDictionaryCount) 条，知识节点 \(report.restoredKnowledgeNodeCount) 个，记忆卡片 \(report.restoredMemoryCardCount) 张。"
         } catch {
             importErrorMessage = error.localizedDescription
         }

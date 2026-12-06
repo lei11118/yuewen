@@ -131,8 +131,9 @@ public final class PencilCanvasView: UIView {
             applyInputPolicyToGesture()
         }
     }
-    public var brushHexColor: String = "#1E293B"
+    public var brushHexColor: String = "#1D3557"
     public var baseStrokeWidth: CGFloat = 2.4
+    public var geometryAssistEnabled: Bool = false
     public var onCanvasMutated: (() -> Void)?
 
     public weak var diagnostics: DiagnosticsTracker? {
@@ -315,10 +316,15 @@ public final class PencilCanvasView: UIView {
         let pagePoint = convertTouchToPagePoint(touch)
 
         switch toolMode {
-        case .neutralPen, .highlighter:
-            let brush: StrokeBrushKind = toolMode == .highlighter ? .highlighter : .neutralPen
+        case .neutralPen, .fountainPen, .graphitePencil, .highlighter:
+            let brush = toolMode.brushKind ?? .neutralPen
             let colorHex = toolMode == .highlighter ? "#FACC15" : brushHexColor
-            let alpha: CGFloat = toolMode == .highlighter ? 0.34 : 1.0
+            let alpha: CGFloat
+            switch toolMode {
+            case .highlighter: alpha = 0.34
+            case .graphitePencil: alpha = 0.84
+            default: alpha = 1.0
+            }
 
             let initialSamples = extractCoalescedSamples(touch: touch, event: event)
             recordedSamples = initialSamples
@@ -359,7 +365,7 @@ public final class PencilCanvasView: UIView {
         let pagePoint = convertTouchToPagePoint(touch)
 
         switch toolMode {
-        case .neutralPen, .highlighter:
+        case .neutralPen, .fountainPen, .graphitePencil, .highlighter:
             guard var stroke = activeStroke else { return }
             let newSamples = extractCoalescedSamples(touch: touch, event: event)
             stroke.samples.append(contentsOf: newSamples)
@@ -402,11 +408,14 @@ public final class PencilCanvasView: UIView {
         }
 
         switch toolMode {
-        case .neutralPen, .highlighter:
+        case .neutralPen, .fountainPen, .graphitePencil, .highlighter:
             guard var stroke = activeStroke else { return }
             let finalSamples = extractCoalescedSamples(touch: touch, event: event)
             stroke.samples.append(contentsOf: finalSamples)
             recordedSamples.append(contentsOf: finalSamples)
+            if geometryAssistEnabled, let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: stroke.samples) {
+                stroke.samples = snapped.samples
+            }
             editor.addStroke(stroke)
             syncFromEditor(forceInvalidate: true)
             onCanvasMutated?()

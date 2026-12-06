@@ -229,11 +229,12 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         XCTAssertTrue(model.arcController.machine.isPresented)
         XCTAssertEqual(model.arcController.machine.revealedSlotIndices, [0, 1, 2, 3])
 
-        let edgePoint = CGPoint(x: paletteCenter.x + ArcPaletteStateMachine.midRadius, y: paletteCenter.y)
+        let radEdge = -35.0 * .pi / 180.0
+        let edgePoint = CGPoint(x: paletteCenter.x + cos(radEdge) * ArcPaletteStateMachine.midRadius, y: paletteCenter.y + sin(radEdge) * ArcPaletteStateMachine.midRadius)
         model.arcController.handlePencilHover(at: edgePoint, isPencilHover: true)
-        let rad35 = 35.0 * .pi / 180.0
+        let radMinus10 = -10.0 * .pi / 180.0
         model.arcController.handlePencilHover(
-            at: CGPoint(x: paletteCenter.x + cos(rad35) * ArcPaletteStateMachine.midRadius, y: paletteCenter.y + sin(rad35) * ArcPaletteStateMachine.midRadius),
+            at: CGPoint(x: paletteCenter.x + cos(radMinus10) * ArcPaletteStateMachine.midRadius, y: paletteCenter.y + sin(radMinus10) * ArcPaletteStateMachine.midRadius),
             isPencilHover: true
         )
         pumpMainRunLoop(seconds: 0.02)
@@ -284,10 +285,25 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         let labElapsed = CFAbsoluteTimeGetCurrent() - labStart
         XCTAssertLessThan(labElapsed, 2.0, "实验室面板切换出现卡顿或死循环（耗时 \(labElapsed)s）")
 
-        // 验证资料库、个人词典、备份与手势设置弹窗均可在真实 UIWindow 顺畅挂载且零阻塞
+        // 切换 4 大商业工作空间 + 检查抽屉 + 专注模式 + 检索浮层（全界面零阻塞）
+        for space in YuewenAppSpace.allCases {
+            model.activeSpace = space
+            pumpMainRunLoop(seconds: 0.02)
+        }
+        model.activeSpace = .reader
+        model.showingInspectorDrawer = true
+        pumpMainRunLoop(seconds: 0.02)
+        model.isZenImmersionMode = true
+        pumpMainRunLoop(seconds: 0.02)
+        model.isZenImmersionMode = false
+        model.showingInspectorDrawer = false
+        pumpMainRunLoop(seconds: 0.02)
+
+        // 验证资料库、个人词典、全局检索、备份与手势设置弹窗均可在真实 UIWindow 顺畅挂载且零阻塞
         let sheets: [(String, AnyView)] = [
             ("Library", AnyView(LibrarySheetView(model: model, onOpenImporter: {}))),
             ("Dictionary", AnyView(PersonalDictionarySheet(model: model))),
+            ("Search", AnyView(GlobalSearchSheet(model: model))),
             ("Settings", AnyView(BackupAndSettingsSheet(model: model, onOpenLabB2: {})))
         ]
         for (name, view) in sheets {

@@ -117,8 +117,9 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
     let diagnostics: DiagnosticsTracker
     var toolMode: WritingToolMode = .neutralPen
     var inputPolicy: TouchInputPolicy = .pencilOnly
-    var brushHexColor: String = "#1E293B"
+    var brushHexColor: String = "#1D3557"
     var baseWidth: CGFloat = 2.4
+    var geometryAssistEnabled: Bool = false
     var activeSelection: PrototypeTextSelection?
     var savedHighlights: [TextHighlightAnnotation] = []
     var onCanvasMutated: (() -> Void)?
@@ -181,6 +182,7 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
             overlay.pencilCanvasView.inputPolicy = inputPolicy
             overlay.pencilCanvasView.brushHexColor = brushHexColor
             overlay.pencilCanvasView.baseStrokeWidth = baseWidth
+            overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
             overlay.pencilCanvasView.onCanvasMutated = onCanvasMutated
         }
     }
@@ -221,6 +223,7 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
         overlay.pencilCanvasView.inputPolicy = inputPolicy
         overlay.pencilCanvasView.brushHexColor = brushHexColor
         overlay.pencilCanvasView.baseStrokeWidth = baseWidth
+        overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
         overlay.pencilCanvasView.onCanvasMutated = onCanvasMutated
     }
 
@@ -248,6 +251,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let inputPolicy: TouchInputPolicy
     public let brushHexColor: String
     public let baseWidth: CGFloat
+    public let geometryAssistEnabled: Bool
     public let granularity: SelectionGranularity
     public let activeSelection: PrototypeTextSelection?
     public let savedHighlights: [TextHighlightAnnotation]
@@ -270,6 +274,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         inputPolicy: TouchInputPolicy,
         brushHexColor: String,
         baseWidth: CGFloat,
+        geometryAssistEnabled: Bool = false,
         granularity: SelectionGranularity,
         activeSelection: PrototypeTextSelection?,
         savedHighlights: [TextHighlightAnnotation],
@@ -291,6 +296,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.inputPolicy = inputPolicy
         self.brushHexColor = brushHexColor
         self.baseWidth = baseWidth
+        self.geometryAssistEnabled = geometryAssistEnabled
         self.granularity = granularity
         self.activeSelection = activeSelection
         self.savedHighlights = savedHighlights
@@ -334,6 +340,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private var lastToolMode: WritingToolMode?
         private var lastBrushHexColor: String?
         private var lastBaseWidth: CGFloat?
+        private var lastGeometryAssist: Bool?
         private var lastActiveSelection: PrototypeTextSelection?
         private var lastSavedHighlights: [TextHighlightAnnotation] = []
         private var lastRevisionToken: Int = -1
@@ -354,7 +361,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             pdfView.displayMode = .singlePageContinuous
             pdfView.displayDirection = .vertical
             pdfView.displaysPageBreaks = true
-            pdfView.backgroundColor = .secondarySystemBackground
+            pdfView.backgroundColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.06, green: 0.07, blue: 0.08, alpha: 1.0)
+                    : UIColor(red: 0.949, green: 0.937, blue: 0.914, alpha: 1.0)
+            }
             // 恒定开启 isInMarkupMode + pageOverlayViewProvider，选词由 B1 自定义点按/长按手势驱动；
             // 避免运行时来回翻转 isInMarkupMode 触发整页视图重构。
             pdfView.isInMarkupMode = true
@@ -435,7 +446,10 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
             let policyChanged = isInitialSetup || (lastInputPolicy != newParent.inputPolicy)
             let toolChanged = isInitialSetup || (lastToolMode != newParent.toolMode)
-            let brushChanged = isInitialSetup || (lastBrushHexColor != newParent.brushHexColor) || (lastBaseWidth != newParent.baseWidth)
+            let brushChanged = isInitialSetup
+                || (lastBrushHexColor != newParent.brushHexColor)
+                || (lastBaseWidth != newParent.baseWidth)
+                || (lastGeometryAssist != newParent.geometryAssistEnabled)
             let highlightsChanged = isInitialSetup || (lastActiveSelection != newParent.activeSelection) || (lastSavedHighlights != newParent.savedHighlights)
             let revisionChanged = isInitialSetup || (lastRevisionToken != newParent.revisionToken)
 
@@ -449,6 +463,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             overlayProvider.inputPolicy = newParent.inputPolicy
             overlayProvider.brushHexColor = newParent.brushHexColor
             overlayProvider.baseWidth = newParent.baseWidth
+            overlayProvider.geometryAssistEnabled = newParent.geometryAssistEnabled
             overlayProvider.activeSelection = newParent.activeSelection
             overlayProvider.savedHighlights = newParent.savedHighlights
             overlayProvider.onCanvasMutated = newParent.onCanvasMutated
@@ -463,6 +478,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 lastToolMode = newParent.toolMode
                 lastBrushHexColor = newParent.brushHexColor
                 lastBaseWidth = newParent.baseWidth
+                lastGeometryAssist = newParent.geometryAssistEnabled
             }
 
             if highlightsChanged {
@@ -776,6 +792,9 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
             }
         case .ended, .cancelled:
             hoverNibLayer.isHidden = true
+            if arcController.machine.isPresented {
+                arcController.handlePencilHover(at: pt, isPencilHover: false)
+            }
         default:
             break
         }
