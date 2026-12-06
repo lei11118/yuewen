@@ -36,7 +36,7 @@ struct BackupAndSettingsSheet: View {
         }
         .sheet(isPresented: $showingFolderPicker) {
             SystemDocumentPicker(
-                mode: .folderSelect,
+                mode: .folderAuthorization,
                 onPick: { url in
                     showingFolderPicker = false
                     model.setDefaultExportFolder(url)
@@ -46,7 +46,7 @@ struct BackupAndSettingsSheet: View {
         }
         .sheet(isPresented: $showingRestorePicker) {
             SystemDocumentPicker(
-                mode: .backupImport,
+                mode: .backupArchiveImport,
                 onPick: { url in
                     showingRestorePicker = false
                     Task { await model.restoreFullBackup(from: url) }
