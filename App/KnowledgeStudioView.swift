@@ -110,6 +110,7 @@ public struct KnowledgeStudioView: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("knowledge.studio")
         .onAppear { loadDrafts(from: activeNode) }
         .onChange(of: activeNode?.id) { oldID, newID in

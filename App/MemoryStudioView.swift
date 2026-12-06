@@ -70,6 +70,7 @@ public struct MemoryStudioView: View {
             }
         }
         .background(YuewenTheme.Colors.deskBackground)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("memory.studio")
         .sheet(isPresented: $showAddCardSheet) {
             NavigationStack {

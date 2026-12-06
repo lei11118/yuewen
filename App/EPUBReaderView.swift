@@ -54,7 +54,10 @@ public struct EPUBReaderView: View {
                                     }
                                     .padding(.bottom, 6)
 
-                                    ForEach(Array(ch.paragraphs.enumerated()), id: \.offset) { pIdx, para in
+                                    let bodyParagraphs = Array(ch.paragraphs.drop(while: {
+                                        $0.trimmingCharacters(in: .whitespacesAndNewlines) == ch.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    }))
+                                    ForEach(Array(bodyParagraphs.enumerated()), id: \.offset) { pIdx, para in
                                         let isFocused = selectedParagraphIndex == pIdx
                                         VStack(alignment: .leading, spacing: 10) {
                                             Text(para)
@@ -144,7 +147,6 @@ public struct EPUBReaderView: View {
                         .background(YuewenTheme.Colors.deskBackground)
                     }
                 }
-                .accessibilityIdentifier("epub.bookSheet")
             } else {
                 ContentUnavailableView(
                     "未加载 EPUB 文档",

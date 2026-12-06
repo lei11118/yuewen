@@ -113,6 +113,7 @@ public struct LibraryStudioView: View {
             }
         }
         .background(YuewenTheme.Colors.deskBackground)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.studio")
         .alert("修改所属资料夹", isPresented: Binding(
             get: { editingFolderAsset != nil },
