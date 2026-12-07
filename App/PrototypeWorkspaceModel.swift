@@ -748,11 +748,7 @@ public final class PrototypeWorkspaceModel {
         guard docID == currentDocumentFingerprint else { return }
         strokeEditor.replaceAllStrokes(loadedStrokes)
         savedHighlights = loadedHighlights
-        var correctionMap: [Int: OCRPageCorrection] = [:]
-        for corr in loadedCorrections {
-            correctionMap[corr.pageIndex] = corr
-        }
-        ocrCorrectionsByPage = correctionMap
+        ocrCorrectionsByPage = loadedCorrections
         diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)
         syncArcControllerUndoFlags()
         canvasRevisionToken += 1
@@ -806,7 +802,7 @@ public final class PrototypeWorkspaceModel {
             guard !Task.isCancelled, let self, !docID.isEmpty else { return }
             await self.databaseStore.updateReadingState(
                 assetID: docID,
-                pageIndex: clampedPage,
+                page: clampedPage,
                 zoomScale: Double(zoomScale),
                 bookmarks: bookmarksSnapshot
             )
@@ -1181,12 +1177,12 @@ public final class PrototypeWorkspaceModel {
         let entry = SavedDictionaryEntry(
             wordOrPhrase: sel.selectedNormalizedText,
             translation: trans,
-            note: note,
+            contextSentence: sel.contextSentence,
             sourceLanguage: ContextTranslationEngine.detectLanguageCode(for: sel.selectedNormalizedText),
             targetLanguage: targetLanguage,
-            contextSentence: sel.contextSentence,
             documentFingerprint: sel.documentFingerprint,
-            pageIndex: sel.pageIndex
+            pageIndex: sel.pageIndex,
+            note: note
         )
         translationEngine.upsertEntry(entry)
         translationResult = ContextTranslationResult(
