@@ -360,7 +360,38 @@ public struct FluidReaderStageView: View {
 
             // 向外散发弹出的液态工具瓣与核心水滴胶囊置于同一 GlassEffectContainer，支持真实液态融合形变
             GlassEffectContainer(spacing: 28) {
-                ZStack {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .frame(width: viewport.width, height: viewport.height)
+                        .allowsHitTesting(false)
+
+                    // 1. 唯一的常驻可移动圆矩形液态水滴主控（置于底层且保持紧凑命中热区，绝不遮挡花瓣点击）
+                    capsulePillBody
+                        .glassEffect(
+                            .regular.tint(YuewenTheme.Colors.swissCobalt.opacity(0.05)).interactive(),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+                        .glassEffectID("reader.capsule", in: glassMorphNamespace)
+                        .gesture(
+                            DragGesture(minimumDistance: 6)
+                                .updating($capsuleDragTranslation) { val, state, _ in
+                                    state = val.translation
+                                }
+                                .onEnded { val in
+                                    let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
+                                    let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
+                                    capsuleRippleDate = Date()
+                                    withAnimation(YuewenMotion.gentleSettle) {
+                                        capsulePosition = CGPoint(x: nx, y: ny)
+                                    }
+                                }
+                        )
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("reader.capsule")
+                        .alignmentGuide(.leading) { d in -(livePos.x - d.width * 0.5) }
+                        .alignmentGuide(.top) { d in -(livePos.y - d.height * 0.5) }
+
+                    // 2. 向外散发弹出的液态工具瓣（置于顶层且使用紧凑 offset，确保点击事件精确命中对应按钮）
                     if model.isCapsuleExpanded {
                         ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
                             let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5 // -0.5 ... +0.5
@@ -384,6 +415,7 @@ public struct FluidReaderStageView: View {
                                 }
                                 .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
                                 .frame(width: 60, height: 50)
+                                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .glassEffect(
@@ -396,35 +428,11 @@ public struct FluidReaderStageView: View {
                             .transition(.scale(scale: 0.25).combined(with: .opacity))
                             .accessibilityLabel(spec.title)
                             .accessibilityIdentifier("capsule.petal.\(spec.id)")
-                            .position(x: px, y: py)
+                            .offset(x: px - 30, y: py - 25)
                         }
                     }
-
-                    // 唯一的常驻可移动圆矩形液态水滴主控（拖拽与无障碍标识紧贴本体，禁止越过 .position 扩成全屏）
-                    capsulePillBody
-                        .glassEffect(
-                            .regular.tint(YuewenTheme.Colors.swissCobalt.opacity(0.05)).interactive(),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        )
-                        .glassEffectID("reader.capsule", in: glassMorphNamespace)
-                        .gesture(
-                            DragGesture(minimumDistance: 6)
-                                .updating($capsuleDragTranslation) { val, state, _ in
-                                    state = val.translation
-                                }
-                                .onEnded { val in
-                                    let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
-                                    let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
-                                    capsuleRippleDate = Date()
-                                    withAnimation(YuewenMotion.gentleSettle) {
-                                        capsulePosition = CGPoint(x: nx, y: ny)
-                                    }
-                                }
-                        )
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("reader.capsule")
-                        .position(livePos)
                 }
+                .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
             }
         }
     }
