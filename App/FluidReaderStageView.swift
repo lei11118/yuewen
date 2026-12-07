@@ -357,49 +357,48 @@ public struct FluidReaderStageView: View {
                     .accessibilityIdentifier("capsule.dismissBackdrop")
             }
 
-            // 向外散发弹出的液态工具瓣：椭圆分环错层弧散，确保永不遮挡胶囊本体
-            ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
-                let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5 // -0.5 ... +0.5
-                let offsetAngleDeg = centerDeg + t * 142.0
-                let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
-                let rx = model.isCapsuleExpanded ? ringBase * 1.44 : 0.0
-                let ry = model.isCapsuleExpanded ? ringBase * 0.96 : 0.0
-                let rad = offsetAngleDeg * .pi / 180.0
-                let rawX = livePos.x + cos(rad) * rx
-                let rawY = livePos.y + sin(rad) * ry
-                let px = max(46, min(viewport.width - 46, rawX))
-                let py = max(42, min(viewport.height - 42, rawY))
+            // 向外散发弹出的液态工具瓣：仅在展开态挂载，避免折叠期后台无谓着色
+            if model.isCapsuleExpanded {
+                ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
+                    let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5 // -0.5 ... +0.5
+                    let offsetAngleDeg = centerDeg + t * 142.0
+                    let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
+                    let rx = ringBase * 1.44
+                    let ry = ringBase * 0.96
+                    let rad = offsetAngleDeg * .pi / 180.0
+                    let rawX = livePos.x + cos(rad) * rx
+                    let rawY = livePos.y + sin(rad) * ry
+                    let px = max(46, min(viewport.width - 46, rawX))
+                    let py = max(42, min(viewport.height - 42, rawY))
 
-                Button(action: spec.action) {
-                    VStack(spacing: 3) {
-                        Image(systemName: spec.icon)
-                            .font(.system(size: 14, weight: .semibold))
-                        Text(spec.title)
-                            .font(.system(size: 9.5, weight: .bold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
-                    .frame(width: 60, height: 50)
-                    .background {
-                        if spec.active {
-                            LiquidPuddleShape(morphProgress: 1.0, cornerRadius: 14, seed: Double(idx + 3))
-                                .fill(YuewenTheme.Colors.swissCobalt)
-                        } else {
-                            LiquidPuddleSurface(
-                                accentTint: YuewenTheme.Colors.aqueousCyan,
-                                seed: UInt64(1700 + idx)
-                            )
+                    Button(action: spec.action) {
+                        VStack(spacing: 3) {
+                            Image(systemName: spec.icon)
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(spec.title)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
+                        .frame(width: 60, height: 50)
+                        .background {
+                            if spec.active {
+                                LiquidPuddleShape(morphProgress: 1.0, cornerRadius: 14, seed: Double(idx + 3))
+                                    .fill(YuewenTheme.Colors.swissCobalt)
+                            } else {
+                                LiquidPuddleSurface(
+                                    accentTint: YuewenTheme.Colors.aqueousCyan,
+                                    seed: UInt64(1700 + idx)
+                                )
+                            }
                         }
                     }
+                    .buttonStyle(.plain)
+                    .transition(.scale(scale: 0.25).combined(with: .opacity))
+                    .accessibilityLabel(spec.title)
+                    .accessibilityIdentifier("capsule.petal.\(spec.id)")
+                    .position(x: px, y: py)
                 }
-                .buttonStyle(.plain)
-                .scaleEffect(model.isCapsuleExpanded ? 1.0 : 0.15)
-                .opacity(model.isCapsuleExpanded ? 1.0 : 0.0)
-                .allowsHitTesting(model.isCapsuleExpanded)
-                .animation(.spring(response: 0.44, dampingFraction: 0.72).delay(Double(idx) * 0.018), value: model.isCapsuleExpanded)
-                .accessibilityLabel(spec.title)
-                .accessibilityIdentifier("capsule.petal.\(spec.id)")
-                .position(x: px, y: py)
             }
 
             // 唯一的常驻可移动液态水滴胶囊（拖拽与无障碍标识紧贴胶囊本体，禁止越过 .position 扩成全屏）

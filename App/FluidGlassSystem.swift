@@ -1,6 +1,14 @@
 import SwiftUI
 import UIKit
 
+#if targetEnvironment(simulator)
+private let rainBackdropFrameInterval: TimeInterval = 1.0 / 6.0
+private let dropletActiveFrameInterval: TimeInterval = 1.0 / 12.0
+#else
+private let rainBackdropFrameInterval: TimeInterval = 1.0 / 30.0
+private let dropletActiveFrameInterval: TimeInterval = 1.0 / 30.0
+#endif
+
 /// 白色磨砂微纹理生成器（启动期生成一次并缓存为可平铺 128×128 Mineral Frosted Texture，零实时能耗）。
 public enum FrostedGrainTextureProvider {
     public static let tileImage: UIImage = {
@@ -242,6 +250,7 @@ public struct FrostedBackdropCanvas: View {
     public let customImageToken: Int
     public let frostDensity: Double
     public let rainIntensity: Double
+    public let isPaused: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animationEpoch = Date()
@@ -251,13 +260,15 @@ public struct FrostedBackdropCanvas: View {
         customImageURL: URL? = nil,
         customImageToken: Int = 0,
         frostDensity: Double = 0.72,
-        rainIntensity: Double = 0.78
+        rainIntensity: Double = 0.78,
+        isPaused: Bool = false
     ) {
         self.preset = preset
         self.customImageURL = customImageURL
         self.customImageToken = customImageToken
         self.frostDensity = frostDensity
         self.rainIntensity = rainIntensity
+        self.isPaused = isPaused
     }
 
     private var moodKind: Float {
@@ -271,7 +282,7 @@ public struct FrostedBackdropCanvas: View {
     }
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: rainBackdropFrameInterval, paused: reduceMotion || isPaused)) { timeline in
             let elapsed = max(0.0, timeline.date.timeIntervalSince(animationEpoch))
             GeometryReader { geo in
                 ZStack {
@@ -460,98 +471,126 @@ public struct RigidToLiquidMorphSurface: View {
         let clamped = max(0.0, min(1.0, morphProgress))
         let seedFloat = Float(rainSeed % 997) * 0.017
 
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
-            let elapsed = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(animationEpoch))
-            let rippleAge: Double = {
-                guard !reduceMotion, let rippleDate else { return -1.0 }
-                let dt = timeline.date.timeIntervalSince(rippleDate)
-                return (dt >= 0.0 && dt <= 1.85) ? dt : -1.0
-            }()
-
-            let puddleShape = LiquidPuddleShape(
-                morphProgress: clamped,
-                cornerRadius: cornerRadius,
-                shear: shear,
-                seed: Double(seedFloat),
-                phase: elapsed * 0.75
+        if clamped < 0.05 {
+            renderSurface(
+                clamped: clamped,
+                seedFloat: seedFloat,
+                elapsed: Double(rainSeed % 97) * 0.37,
+                rippleAge: -1.0
             )
+        } else {
+            let isRippling = rippleDate.map { Date().timeIntervalSince($0) < 1.95 } ?? false
+            let isMorphing = clamped > 0.05 && clamped < 0.99 && abs(clamped - 0.92) > 0.01 && abs(clamped - 0.90) > 0.01
+            let isDragging = shear != .zero
+            let shouldTick = !reduceMotion && (isRippling || isMorphing || isDragging)
 
-            GeometryReader { geo in
-                let w = Float(max(1.0, geo.size.width))
-                let h = Float(max(1.0, geo.size.height))
+            TimelineView(.animation(minimumInterval: dropletActiveFrameInterval, paused: !shouldTick)) { timeline in
+                let elapsed = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(animationEpoch))
+                let rippleAge: Double = {
+                    guard !reduceMotion, let rippleDate else { return -1.0 }
+                    let dt = timeline.date.timeIntervalSince(rippleDate)
+                    return (dt >= 0.0 && dt <= 1.85) ? dt : -1.0
+                }()
+                renderSurface(
+                    clamped: clamped,
+                    seedFloat: seedFloat,
+                    elapsed: elapsed,
+                    rippleAge: rippleAge
+                )
+            }
+        }
+    }
 
-                ZStack {
-                    // 1. 光学磨砂底层与液态折光透底
-                    glassBody(puddleShape: puddleShape, clamped: clamped)
-                        .modifier(
-                            GlassOpticalShaderModifier(
-                                size: SIMD2<Float>(w, h),
-                                elapsed: Float(elapsed),
-                                morphProgress: Float(clamped),
-                                shear: shear,
-                                rippleAge: Float(rippleAge),
-                                rippleOrigin: rippleOrigin,
-                                seed: seedFloat,
-                                rainIntensity: Float(rainIntensity)
-                            )
-                        )
+    @ViewBuilder
+    private func renderSurface(
+        clamped: CGFloat,
+        seedFloat: Float,
+        elapsed: Double,
+        rippleAge: Double
+    ) -> some View {
+        let puddleShape = LiquidPuddleShape(
+            morphProgress: clamped,
+            cornerRadius: cornerRadius,
+            shear: shear,
+            seed: Double(seedFloat),
+            phase: elapsed * 0.75
+        )
 
-                    // 2. 边缘汇聚小雨滴微珠（显性呈现“小雨滴组合成大水滴”的表面张力融并氛围）
-                    if clamped > 0.08 {
-                        CoalescingSatelliteDropsOverlay(
-                            morphProgress: clamped,
+        GeometryReader { geo in
+            let w = Float(max(1.0, geo.size.width))
+            let h = Float(max(1.0, geo.size.height))
+
+            ZStack {
+                // 1. 光学磨砂底层与液态折光透底
+                glassBody(puddleShape: puddleShape, clamped: clamped)
+                    .modifier(
+                        GlassOpticalShaderModifier(
+                            size: SIMD2<Float>(w, h),
+                            elapsed: Float(elapsed),
+                            morphProgress: Float(clamped),
                             shear: shear,
-                            time: elapsed,
-                            seed: rainSeed
+                            rippleAge: Float(rippleAge),
+                            rippleOrigin: rippleOrigin,
+                            seed: seedFloat,
+                            rainIntensity: Float(rainIntensity)
                         )
-                        .allowsHitTesting(false)
-                    }
+                    )
 
-                    // 3. 边缘倒角高光 / 液态张力弯液面反射（Meniscus Specular Rim）
+                // 2. 边缘汇聚小雨滴微珠（显性呈现“小雨滴组合成大水滴”的表面张力融并氛围）
+                if clamped > 0.08 {
+                    CoalescingSatelliteDropsOverlay(
+                        morphProgress: clamped,
+                        shear: shear,
+                        time: elapsed,
+                        seed: rainSeed
+                    )
+                    .allowsHitTesting(false)
+                }
+
+                // 3. 边缘倒角高光 / 液态张力弯液面反射（Meniscus Specular Rim）
+                puddleShape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.96),
+                                Color(red: 0.70, green: 0.87, blue: 1.0).opacity(0.58 + 0.24 * clamped),
+                                Color(red: 0.12, green: 0.22, blue: 0.34).opacity(0.18 - 0.06 * clamped)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.05 + 0.65 * clamped
+                    )
+
+                // 4. 液态内部次级焦散高光（液体摊平在玻璃上的润湿折射感）
+                if clamped > 0.20 {
                     puddleShape
-                        .strokeBorder(
+                        .strokeBorder(Color.white.opacity(0.52 * clamped), lineWidth: 2.2)
+                        .blur(radius: 1.3)
+                        .padding(1.5)
+                        .mask(
                             LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.96),
-                                    Color(red: 0.70, green: 0.87, blue: 1.0).opacity(0.58 + 0.24 * clamped),
-                                    Color(red: 0.12, green: 0.22, blue: 0.34).opacity(0.18 - 0.06 * clamped)
-                                ],
+                                colors: [Color.white, Color.clear, Color.white.opacity(0.42)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.05 + 0.65 * clamped
-                        )
-
-                    // 4. 液态内部次级焦散高光（液体摊平在玻璃上的润湿折射感）
-                    if clamped > 0.20 {
-                        puddleShape
-                            .strokeBorder(Color.white.opacity(0.52 * clamped), lineWidth: 2.2)
-                            .blur(radius: 1.3)
-                            .padding(1.5)
-                            .mask(
-                                LinearGradient(
-                                    colors: [Color.white, Color.clear, Color.white.opacity(0.42)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
                             )
-                            .allowsHitTesting(false)
-                    }
+                        )
+                        .allowsHitTesting(false)
                 }
             }
-            .shadow(
-                color: Color(red: 0.06, green: 0.12, blue: 0.20).opacity(0.11 + 0.06 * clamped),
-                radius: 4 + 7 * clamped,
-                x: 0,
-                y: 2 + 3 * clamped
-            )
-            .shadow(
-                color: Color(red: 0.04, green: 0.09, blue: 0.16).opacity(0.06),
-                radius: 1.5,
-                x: 0,
-                y: 1
-            )
         }
+        .shadow(
+            color: Color(red: 0.06, green: 0.12, blue: 0.20).opacity(0.11 + 0.06 * clamped),
+            radius: 4 + 7 * clamped,
+            x: 0,
+            y: 2 + 3 * clamped
+        )
+        .shadow(
+            color: Color(red: 0.04, green: 0.09, blue: 0.16).opacity(0.06),
+            radius: 1.5,
+            x: 0,
+            y: 1
+        )
     }
 
     @ViewBuilder

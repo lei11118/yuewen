@@ -24,7 +24,8 @@ public struct PrototypeRootView: View {
                 customImageURL: model.customBackdropImageURL,
                 customImageToken: model.customBackdropVersionToken,
                 frostDensity: model.backdropFrostDensity,
-                rainIntensity: model.rainIntensity
+                rainIntensity: model.rainIntensity,
+                isPaused: model.isReaderActive
             )
 
             if !model.isReaderActive {
