@@ -208,7 +208,8 @@ public enum HoverLookupEngine {
                 savedEntries: savedEntries
             )
             let unionRect = wordItems.map(\.pageRect).reduce(CGRect.null) { $0.union($1) }
-            let primaryRect = unionRect.isNull ? (phrase.selection.pageBounds.first ?? .zero) : unionRect
+            let fallbackRect = phrase.selection.pageBounds.first?.cgRect ?? .zero
+            let primaryRect = unionRect.isNull ? fallbackRect : unionRect
             return HoverLookupResult(
                 kind: .phrase,
                 pageIndex: layer.pageIndex,
@@ -224,7 +225,7 @@ public enum HoverLookupEngine {
             )
         }
 
-        let rect = wordSel.pageBounds.reduce(CGRect.null) { $0.union($1) }
+        let rect = wordSel.pageBounds.map(\.cgRect).reduce(CGRect.null) { $0.union($1) }
         guard !rect.isNull else { return nil }
         let dual = dualMeanings(
             for: hoveredToken,
@@ -364,24 +365,24 @@ public enum HoverLookupEngine {
     }
 
     private static func rectsForNormalizedRange(_ range: UTF16Range, in layer: PageTextLayer) -> [CGRect] {
+        let (readingRanges, _) = layer.resolveSource(forNormalizedRange: range)
         var rects: [CGRect] = []
-        let targetNS = NSRange(location: range.location, length: range.length)
-        for run in layer.runs {
-            let runNS = NSRange(location: run.normalizedRange.location, length: run.normalizedRange.length)
-            let overlap = NSIntersectionRange(runNS, targetNS)
-            guard overlap.length > 0 else { continue }
-            if !run.characterBounds.isEmpty, runNS.length > 0 {
-                let startRatio = Double(overlap.location - runNS.location) / Double(runNS.length)
-                let endRatio = Double(NSMaxRange(overlap) - runNS.location) / Double(runNS.length)
-                let startIdx = max(0, min(run.characterBounds.count - 1, Int(floor(startRatio * Double(run.characterBounds.count)))))
-                let endIdx = max(startIdx, min(run.characterBounds.count - 1, Int(ceil(endRatio * Double(run.characterBounds.count))) - 1))
-                let sliceRect = run.characterBounds[startIdx...endIdx].reduce(CGRect.null) { $0.union($1) }
-                if !sliceRect.isNull {
-                    rects.append(sliceRect)
-                    continue
-                }
+        for run in layer.originalRuns {
+            for rRange in readingRanges where rRange.intersects(run.readingRange) {
+                let overlapStart = max(rRange.location, run.readingRange.location)
+                let overlapEnd = min(rRange.upperBound, run.readingRange.upperBound)
+                let totalLen = max(1, run.readingRange.length)
+                let startRatio = CGFloat(overlapStart - run.readingRange.location) / CGFloat(totalLen)
+                let endRatio = CGFloat(overlapEnd - run.readingRange.location) / CGFloat(totalLen)
+                let box = run.bounds.cgRect
+                let subRect = CGRect(
+                    x: box.minX + box.width * startRatio,
+                    y: box.minY,
+                    width: max(8.0, box.width * (endRatio - startRatio)),
+                    height: box.height
+                )
+                rects.append(subRect)
             }
-            rects.append(run.boundingBox)
         }
         return rects
     }
@@ -396,7 +397,8 @@ public enum HoverLookupEngine {
         let lowerCtx = contextSentence.lowercased()
 
         if let saved = savedEntries.first(where: { $0.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }) {
-            let dict = saved.note.isEmpty ? "已收藏词典释义：\(saved.translation)" : "\(saved.translation) · \(saved.note)"
+            let trimmedNote = (saved.note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let dict = trimmedNote.isEmpty ? "已收藏词典释义：\(saved.translation)" : "\(saved.translation) · \(trimmedNote)"
             return GlossProfile(
                 contextMeaning: saved.translation,
                 dictionarySummary: dict,

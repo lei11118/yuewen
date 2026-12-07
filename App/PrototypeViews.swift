@@ -166,13 +166,13 @@ public struct PrototypeRootView: View {
 
         if args.contains("-YUEWEN_SCENE_SINGLE_HOVER"),
            let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
-           let bankRun = layer.runs.first(where: { $0.text.lowercased().contains("bank") && !$0.text.lowercased().contains("central") }) {
-            let pt = PDFPagePoint(x: bankRun.boundingBox.midX, y: bankRun.boundingBox.midY)
+           let bankRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("bank") && !$0.text.lowercased().contains("central") }) {
+            let pt = PDFPagePoint(x: bankRun.bounds.cgRect.midX, y: bankRun.bounds.cgRect.midY)
             model.updateHoverLookup(pageIndex: 0, pagePoint: pt)
         } else if args.contains("-YUEWEN_SCENE_PHRASE_HOVER"),
                   let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
-                  let riverRun = layer.runs.first(where: { $0.text.lowercased().contains("river") }) {
-            let pt = PDFPagePoint(x: riverRun.boundingBox.midX, y: riverRun.boundingBox.midY)
+                  let riverRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("river") }) {
+            let pt = PDFPagePoint(x: riverRun.bounds.cgRect.midX, y: riverRun.bounds.cgRect.midY)
             model.updateHoverLookup(pageIndex: 0, pagePoint: pt)
         } else if args.contains("-YUEWEN_SCENE_RULER_CROSSPAGE") {
             model.rulerState.isVisible = true

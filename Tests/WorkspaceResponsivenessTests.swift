@@ -225,9 +225,9 @@ final class WorkspaceResponsivenessTests: XCTestCase {
 
         // 验证 Squeeze 优先朗读语义与弧盘隔离：悬停有词时不唤起弧盘，离开悬停时按捏才召唤双层弧盘
         await model.loadPageLayer(pageIndex: 0)
-        if let firstWord = model.currentPageLayer?.runs.first(where: { $0.text.count > 3 }) {
+        if let firstWord = model.currentPageLayer?.originalRuns.first(where: { $0.text.count > 3 }) {
             let hoverResult = HoverLookupEngine.resolveHover(
-                at: PDFPagePoint(x: firstWord.boundingBox.midX, y: firstWord.boundingBox.midY),
+                at: PDFPagePoint(x: firstWord.bounds.cgRect.midX, y: firstWord.bounds.cgRect.midY),
                 in: model.currentPageLayer!,
                 documentFingerprint: model.currentDocumentFingerprint
             )

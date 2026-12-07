@@ -554,6 +554,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         // 跨页即时墨迹追踪状态（不落盘直到落笔结束切成每页无损切片）
         fileprivate weak var liveStrokeOverlayLayer: CAShapeLayer?
         fileprivate weak var stageHostView: UIView?
+        private var scrollOffsetObservation: NSKeyValueObservation?
         private struct StageSample {
             let stagePoint: CGPoint
             let timestamp: TimeInterval
@@ -628,13 +629,18 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 name: .PDFViewScaleChanged,
                 object: pdfView
             )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleScrollViewDidScroll(_:)),
+                name: .PDFViewVisiblePagesChanged,
+                object: pdfView
+            )
             if let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first {
-                NotificationCenter.default.addObserver(
-                    self,
-                    selector: #selector(handleScrollViewDidScroll(_:)),
-                    name: UIScrollView.didEndDraggingNotification,
-                    object: scrollView
-                )
+                scrollOffsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.emitScreenGeometrySnapshot()
+                    }
+                }
             }
         }
 
@@ -1062,10 +1068,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             if gestureRecognizer === tapRecognizer || gestureRecognizer === doubleTapRecognizer {
                 return true
             }
-            if gestureRecognizer === longPressRecognizer,
-               let viewName = String(describing: type(of: otherGestureRecognizer)),
-               viewName.contains("ScrollView") {
-                return false
+            if gestureRecognizer === longPressRecognizer {
+                let viewName = String(describing: type(of: otherGestureRecognizer))
+                if viewName.contains("ScrollView") {
+                    return false
+                }
             }
             return false
         }
