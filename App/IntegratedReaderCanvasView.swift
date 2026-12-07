@@ -283,6 +283,10 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         overlay.pencilCanvasView.releaseOffscreenCache()
     }
 
+    public func overlayViewIfCreated(forPageIndex pageIndex: Int) -> PageCompositeOverlayView? {
+        pageViews[pageIndex]
+    }
+
     func applyInteractionSettings() {
         for overlay in pageViews.values {
             overlay.pencilCanvasView.toolMode = toolMode
@@ -676,10 +680,28 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         func applyUpdate(_ newParent: IntegratedPDFWorkspaceView, pdfView: PDFView, isInitialSetup: Bool) {
+            let urlChanged = (loadedURL != newParent.documentURL)
+            let jumpChanged = (newParent.jumpToPageToken != lastJumpToken)
+            let zoomChanged = (newParent.zoomRequestToken != lastZoomToken)
+            let settingsChanged = isInitialSetup
+                || (lastInputPolicy != newParent.inputPolicy)
+                || (lastToolMode != newParent.toolMode)
+                || (lastBrushHexColor != newParent.brushHexColor)
+                || (lastBaseWidth != newParent.baseWidth)
+                || (lastGeometryAssist != newParent.geometryAssistEnabled)
+            let highlightsChanged = isInitialSetup
+                || (lastActiveSelection != newParent.activeSelection)
+                || (lastSavedHighlights != newParent.savedHighlights)
+            let hoverChanged = isInitialSetup || (lastHoverLookup != newParent.hoverLookup)
+            let revisionChanged = isInitialSetup || urlChanged || (lastRevisionToken != newParent.revisionToken)
+
+            guard isInitialSetup || urlChanged || jumpChanged || zoomChanged || settingsChanged || highlightsChanged || hoverChanged || revisionChanged else {
+                return
+            }
+
             updateInvocationCount += 1
             self.parent = newParent
 
-            let urlChanged = (loadedURL != newParent.documentURL)
             if isInitialSetup || urlChanged {
                 loadedURL = newParent.documentURL
                 if let url = newParent.documentURL {
@@ -690,7 +712,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 }
             }
 
-            if newParent.jumpToPageToken != lastJumpToken {
+            if jumpChanged {
                 lastJumpToken = newParent.jumpToPageToken
                 if let doc = pdfView.document, let page = doc.page(at: newParent.requestedPageIndex) {
                     isProgrammaticNavigation = true
@@ -703,7 +725,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 }
             }
 
-            if newParent.zoomRequestToken != lastZoomToken {
+            if zoomChanged {
                 lastZoomToken = newParent.zoomRequestToken
                 if let requestedZoom = newParent.requestedZoomScale {
                     isProgrammaticNavigation = true
@@ -724,19 +746,6 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                     }
                 }
             }
-
-            let settingsChanged = isInitialSetup
-                || (lastInputPolicy != newParent.inputPolicy)
-                || (lastToolMode != newParent.toolMode)
-                || (lastBrushHexColor != newParent.brushHexColor)
-                || (lastBaseWidth != newParent.baseWidth)
-                || (lastGeometryAssist != newParent.geometryAssistEnabled)
-
-            let highlightsChanged = isInitialSetup
-                || (lastActiveSelection != newParent.activeSelection)
-                || (lastSavedHighlights != newParent.savedHighlights)
-
-            let hoverChanged = isInitialSetup || (lastHoverLookup != newParent.hoverLookup)
 
             if settingsChanged {
                 overlayProvider.toolMode = newParent.toolMode
@@ -856,14 +865,13 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
         private func configureScrollRouting(pdfView: PDFView, inputPolicy: TouchInputPolicy) {
             guard let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first else { return }
-            scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = (inputPolicy == .pencilOrFinger) ? 2 : 1
             scrollView.isScrollEnabled = true
             // 仅允许手指滑动滚屏；Apple Pencil 永不误触发滚屏
             scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             if let pinch = scrollView.pinchGestureRecognizer {
                 pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             }
-            _ = inputPolicy
         }
 
         // MARK: - 跨页直尺贴边 & 无压缩切片处理

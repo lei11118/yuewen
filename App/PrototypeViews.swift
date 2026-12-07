@@ -9,11 +9,13 @@ private struct WorkspaceShareItem: Identifiable {
 /// 跃文 V5.0 根入口视图：
 /// 白色磨砂纹理 + 自定义背景打底 -> 首页「打开资料」极简架 -> 超净阅读舞台（单液态胶囊）。
 public struct PrototypeRootView: View {
-    @State private var model = PrototypeWorkspaceModel()
+    @State private var model: PrototypeWorkspaceModel
     @State private var showingImporter = false
     @State private var pendingShareItem: WorkspaceShareItem?
 
-    public init() {}
+    public init(model: PrototypeWorkspaceModel? = nil) {
+        _model = State(initialValue: model ?? PrototypeWorkspaceModel())
+    }
 
     public var body: some View {
         ZStack {

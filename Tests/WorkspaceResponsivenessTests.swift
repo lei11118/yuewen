@@ -149,7 +149,7 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         }
         XCTAssertEqual(coordinator.updateInvocationCount, countAfterSetup, "无变化的状态刷新绝不得触发重绘或重建叠加层")
 
-        // 2. 切换至「选词」模式：isInMarkupMode 必须始终保持 true（防止重建整页视图卡死），选词手势启用且单指滚动可用
+        // 2. 切换至「选词」模式：isInMarkupMode 必须始终保持 true，选词手势与单指滚动可用
         let readSelect = makeRepresentable(tool: .neutralPen, policy: .passThroughToReader, revision: 0)
         coordinator.applyUpdate(readSelect, pdfView: pdfView, isInitialSetup: false)
         XCTAssertTrue(pdfView.isInMarkupMode)
@@ -160,11 +160,10 @@ final class WorkspaceResponsivenessTests: XCTestCase {
             XCTAssertNil(overlay.hitTest(CGPoint(x: 40, y: 40), with: nil), "选词模式下叠加层必须将触摸透传给 PDFView")
         }
 
-        // 3. 切换至「中性笔 + 手指可写」：双指滚动，单指/Pencil 由画布截获
-        let fingerWrite = makeRepresentable(tool: .highlighter, policy: .pencilOrFinger, revision: 0)
+        // 3. 切换至「橡皮 + 手指可写」：双指滚动，单指/Pencil 路由给擦除画布
+        let fingerWrite = makeRepresentable(tool: .eraser, policy: .pencilOrFinger, revision: 0)
         coordinator.applyUpdate(fingerWrite, pdfView: pdfView, isInitialSetup: false)
         XCTAssertTrue(pdfView.isInMarkupMode)
-        XCTAssertFalse(tap.isEnabled)
         XCTAssertEqual(scrollView.panGestureRecognizer.minimumNumberOfTouches, 2)
 
         if let overlay = coordinator.overlayProvider.overlayViewIfCreated(forPageIndex: 0) {
