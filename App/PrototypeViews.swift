@@ -84,7 +84,10 @@ public struct PrototypeRootView: View {
                         .zIndex(34)
                     }
                 }
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.985)),
+                    removal: .opacity
+                ))
             } else {
                 FluidReaderStageView(
                     model: model,
@@ -93,7 +96,10 @@ public struct PrototypeRootView: View {
                         pendingShareItem = WorkspaceShareItem(items: [exportedURL])
                     }
                 )
-                .transition(.opacity.combined(with: .scale(scale: 0.99)))
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.99)),
+                    removal: .opacity
+                ))
             }
         }
         .sheet(isPresented: $showingImporter) {

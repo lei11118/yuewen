@@ -305,7 +305,7 @@ public struct FluidReaderStageView: View {
         let petalSpecs: [(id: String, title: String, icon: String, active: Bool, action: () -> Void)] = [
             ("home", "首页/文件", "house", false, {
                 model.isCapsuleExpanded = false
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                withAnimation(YuewenMotion.fluidMorph) {
                     model.returnHome()
                 }
             }),
@@ -314,13 +314,13 @@ public struct FluidReaderStageView: View {
                 onTapOpenDocumentPicker()
             }),
             ("ruler", "直尺", "ruler", model.rulerState.isVisible, {
-                withAnimation(.spring(response: 0.40, dampingFraction: 0.78)) {
+                withAnimation(YuewenMotion.fluidMorph) {
                     model.toggleRuler(in: viewport)
                 }
             }),
             ("ink", "笔刷盒", "paintbrush.pointed", model.isInkDrawerOpen, {
                 model.isCapsuleExpanded = false
-                withAnimation(.spring(response: 0.46, dampingFraction: 0.76)) {
+                withAnimation(YuewenMotion.fluidMorph) {
                     model.isInkDrawerOpen.toggle()
                 }
             }),
@@ -350,7 +350,7 @@ public struct FluidReaderStageView: View {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                        withAnimation(YuewenMotion.fluidMorph) {
                             model.isCapsuleExpanded = false
                         }
                     }
@@ -431,7 +431,7 @@ public struct FluidReaderStageView: View {
                                     let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
                                     let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
                                     capsuleRippleDate = Date()
-                                    withAnimation(.spring(response: 0.44, dampingFraction: 0.70)) {
+                                    withAnimation(YuewenMotion.gentleSettle) {
                                         capsulePosition = CGPoint(x: nx, y: ny)
                                     }
                                 }
@@ -447,7 +447,7 @@ public struct FluidReaderStageView: View {
     private var capsulePillBody: some View {
         Button {
             capsuleRippleDate = Date()
-            withAnimation(.spring(response: 0.44, dampingFraction: 0.70)) {
+            withAnimation(YuewenMotion.fluidMorph) {
                 model.isCapsuleExpanded.toggle()
             }
         } label: {
@@ -507,7 +507,7 @@ public struct FluidReaderStageView: View {
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
                 Spacer()
                 Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    withAnimation(YuewenMotion.windowPresent) {
                         model.isInkDrawerOpen = false
                     }
                 } label: {
@@ -659,7 +659,7 @@ public struct FluidReaderStageView: View {
         .onAppear {
             inkDrawerMorphProgress = 0.0
             inkDrawerRippleDate = Date()
-            withAnimation(.spring(response: 0.52, dampingFraction: 0.68)) {
+            withAnimation(YuewenMotion.windowPresent) {
                 inkDrawerMorphProgress = 0.90
             }
         }

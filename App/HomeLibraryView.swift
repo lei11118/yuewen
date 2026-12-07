@@ -48,23 +48,30 @@ public struct HomeLibraryView: View {
     // MARK: - 顶部硬质雨玻主视觉面板 + 「打开资料」核心入口
 
     private var heroHeaderPanel: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 22) {
             HStack(alignment: .center, spacing: 14) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(YuewenTheme.Colors.swissCobalt.opacity(0.14))
-                        .frame(width: 46, height: 46)
-                    Image(systemName: "drop.halffull")
-                        .font(.system(size: 22, weight: .semibold))
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(YuewenTheme.Colors.swissCobalt.opacity(0.11))
+                        .frame(width: 48, height: 48)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(YuewenTheme.Colors.swissCobalt.opacity(0.22), lineWidth: 0.75)
+                        )
+                    Image(systemName: "text.book.closed")
+                        .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(YuewenTheme.Colors.swissCobalt)
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("跃文 · YUEWEN")
-                        .font(.system(size: 26, weight: .black))
-                        .tracking(-0.5)
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    Text("纯净阅读 · 无压缩矢量书写 · 悬停多窗消歧与物理光学直尺")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        Text("跃文")
+                            .font(.system(size: 30, weight: .bold, design: .serif))
+                            .tracking(0.6)
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        YuewenBadge("YUEWEN STUDIO", tint: YuewenTheme.Colors.swissCobalt, filled: false)
+                    }
+                    Text("静心阅读 · 无压缩矢量书写 · 语境双轨消歧与物理光学直尺")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 }
@@ -73,7 +80,7 @@ public struct HomeLibraryView: View {
 
                 if model.currentPDFURL != nil {
                     Button {
-                        withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) {
+                        withAnimation(YuewenMotion.fluidMorph) {
                             model.isReaderActive = true
                         }
                     } label: {
@@ -84,18 +91,18 @@ public struct HomeLibraryView: View {
                 }
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 16) {
                 // 核心首要按钮：打开资料（直接弹出系统文件挑选器）
                 Button(action: onTapOpenDocuments) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 17, weight: .bold))
-                        VStack(alignment: .leading, spacing: 1) {
+                            .font(.system(size: 17, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("打开资料")
                                 .font(.system(size: 16, weight: .bold))
-                            Text("导入本地 PDF / EPUB 文献并直接进入极简阅读")
-                                .font(.system(size: 11))
-                                .opacity(0.85)
+                            Text("导入本地 PDF / EPUB 文献并直接进入沉浸阅读")
+                                .font(.system(size: 11.5))
+                                .opacity(0.88)
                         }
                         Spacer(minLength: 10)
                         Image(systemName: "arrow.up.right")
@@ -105,21 +112,22 @@ public struct HomeLibraryView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .fill(
                                 LinearGradient(
                                     colors: [
                                         YuewenTheme.Colors.swissCobalt,
-                                        Color(red: 0.08, green: 0.31, blue: 0.68)
+                                        Color(red: 0.07, green: 0.29, blue: 0.65)
                                     ],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.55), lineWidth: 1.0)
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
                             )
+                            .shadow(color: YuewenTheme.Colors.swissCobalt.opacity(0.22), radius: 10, x: 0, y: 4)
                     )
                 }
                 .buttonStyle(.plain)
@@ -127,24 +135,26 @@ public struct HomeLibraryView: View {
                 .accessibilityIdentifier("home.openDocumentsBtn")
 
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button(action: onOpenBackdropSettings) {
-                            Label("背景与磨砂", systemImage: "photo.artframe")
-                        }
-                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
-                        .accessibilityIdentifier("home.backdropBtn")
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Button(action: onOpenBackdropSettings) {
+                                Label("背景与纸感", systemImage: "photo.artframe")
+                            }
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                            .accessibilityIdentifier("home.backdropBtn")
 
-                        Button(action: onOpenDictionary) {
-                            Label("词典", systemImage: "character.book.closed")
-                        }
-                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
-                        .accessibilityIdentifier("home.dictionaryBtn")
+                            Button(action: onOpenDictionary) {
+                                Label("词典", systemImage: "character.book.closed")
+                            }
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                            .accessibilityIdentifier("home.dictionaryBtn")
 
-                        Button(action: onOpenBackupSettings) {
-                            Label("设置与备份", systemImage: "gearshape")
+                            Button(action: onOpenBackupSettings) {
+                                Label("设置与备份", systemImage: "gearshape")
+                            }
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                            .accessibilityIdentifier("home.settingsBtn")
                         }
-                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
-                        .accessibilityIdentifier("home.settingsBtn")
                     }
 
                     Text("已收藏词典 \(model.translationEngine.savedEntries.count) 条 · 已存资料 \(model.libraryAssets.count) 份")
@@ -153,8 +163,8 @@ public struct HomeLibraryView: View {
                 }
             }
         }
-        .padding(24)
-        .background(HardRainGlassSurface(cornerRadius: 16, accentTint: YuewenTheme.Colors.swissCobalt, rainSeed: 0x484F_4D45))
+        .padding(26)
+        .background(HardRainGlassSurface(cornerRadius: 18, accentTint: YuewenTheme.Colors.swissCobalt, rainSeed: 0x484F_4D45))
     }
 
     // MARK: - 沙盒已导入资料货架
@@ -162,21 +172,25 @@ public struct HomeLibraryView: View {
     private var importedLibrarySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("近期导入的资料")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 15, weight: .bold, design: .serif))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
                 ForEach(model.libraryAssets) { asset in
                     Button {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                        withAnimation(YuewenMotion.fluidMorph) {
                             model.openLibraryAsset(asset)
                         }
                     } label: {
                         HStack(spacing: 12) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(asset.mediaFormat == .epub ? YuewenTheme.Colors.aqueousCyan.opacity(0.16) : YuewenTheme.Colors.swissCobalt.opacity(0.14))
+                                    .fill(asset.mediaFormat == .epub ? YuewenTheme.Colors.aqueousCyan.opacity(0.14) : YuewenTheme.Colors.swissCobalt.opacity(0.12))
                                     .frame(width: 40, height: 48)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(YuewenTheme.Colors.hairlineBorder.opacity(0.45), lineWidth: 0.6)
+                                    )
                                 Text(asset.mediaFormat.badgeText)
                                     .font(.system(size: 10.5, weight: .black, design: .monospaced))
                                     .foregroundStyle(YuewenTheme.Colors.swissCobalt)
@@ -198,7 +212,7 @@ public struct HomeLibraryView: View {
                                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                         }
                         .padding(14)
-                        .background(HardRainGlassSurface(cornerRadius: 12, rainSeed: UInt64(abs(asset.assetID.hashValue))))
+                        .background(HardRainGlassSurface(cornerRadius: 13, rainSeed: UInt64(abs(asset.assetID.hashValue))))
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
@@ -216,7 +230,7 @@ public struct HomeLibraryView: View {
     private var builtInSamplesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("内置学术阅读样本（点击直达超净阅读）")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 15, weight: .bold, design: .serif))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
@@ -227,7 +241,7 @@ public struct HomeLibraryView: View {
                     accent: YuewenTheme.Colors.swissCobalt,
                     id: "home.sample.multiPage"
                 ) {
-                    withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) {
+                    withAnimation(YuewenMotion.fluidMorph) {
                         model.loadBuiltInMultiPageSamplePDF()
                     }
                 }
@@ -240,7 +254,7 @@ public struct HomeLibraryView: View {
                     id: "home.sample.singleColumn"
                 ) {
                     model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
-                    withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) {
+                    withAnimation(YuewenMotion.fluidMorph) {
                         model.isReaderActive = true
                     }
                 }
@@ -253,7 +267,7 @@ public struct HomeLibraryView: View {
                     id: "home.sample.twoColumn"
                 ) {
                     model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版")
-                    withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) {
+                    withAnimation(YuewenMotion.fluidMorph) {
                         model.isReaderActive = true
                     }
                 }
@@ -265,7 +279,7 @@ public struct HomeLibraryView: View {
                     accent: YuewenTheme.Colors.swissRed,
                     id: "home.sample.epub"
                 ) {
-                    withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) {
+                    withAnimation(YuewenMotion.fluidMorph) {
                         model.loadBuiltInDemoEPUB()
                     }
                 }
@@ -282,13 +296,13 @@ public struct HomeLibraryView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     YuewenBadge(badge, tint: accent, filled: true)
                     Spacer()
-                    Image(systemName: "arrow.forward.circle")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(accent)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(accent.opacity(0.85))
                 }
 
                 Text(title)
@@ -302,9 +316,9 @@ public struct HomeLibraryView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .lineLimit(2)
             }
-            .padding(14)
+            .padding(15)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(HardRainGlassSurface(cornerRadius: 12, accentTint: accent, rainSeed: UInt64(abs(id.hashValue))))
+            .background(HardRainGlassSurface(cornerRadius: 13, accentTint: accent, rainSeed: UInt64(abs(id.hashValue))))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)

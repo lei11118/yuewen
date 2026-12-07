@@ -74,7 +74,10 @@ public struct HoverTranslationPopupsView: View {
             alignment: canPlaceAbove ? .bottom : .top
         )
         .offset(x: leftX, y: canPlaceAbove ? 0 : primaryScreenRect.maxY + 8)
-        .transition(.scale(scale: 0.90).combined(with: .opacity))
+        .transition(.asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.94)).combined(with: .offset(y: 6)),
+            removal: .opacity
+        ))
     }
 
     // MARK: - 词组多窗协同（逐词小窗 + 统领大窗）
@@ -187,7 +190,10 @@ public struct HoverTranslationPopupsView: View {
                 .offset(x: clampedLargeLeftX, y: canPlaceAbove ? 0 : miniRowY + 28)
             }
         }
-        .transition(.scale(scale: 0.90).combined(with: .opacity))
+        .transition(.asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.94)).combined(with: .offset(y: 6)),
+            removal: .opacity
+        ))
     }
 
     // MARK: - 单词双层自适应窗体卡片

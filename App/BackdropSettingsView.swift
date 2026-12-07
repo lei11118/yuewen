@@ -22,8 +22,8 @@ public struct BackdropSettingsView: View {
     public var body: some View {
         ResizableFloatingWindow(
             windowID: "backdropSettings",
-            title: "磨砂背景与观感定制",
-            subtitle: "FROSTED GLASS",
+            title: "阅读纸感与氛围定制",
+            subtitle: "PAPER & LIQUID GLASS",
             minSize: CGSize(width: 340, height: 320),
             defaultSize: CGSize(width: 460, height: 480),
             initialNormalizedOrigin: CGPoint(x: 0.72, y: 0.50),
@@ -88,7 +88,7 @@ public struct BackdropSettingsView: View {
                             .onChange(of: model.backdropFrostDensity) { _, _ in
                                 model.persistPreferences()
                             }
-                        Text("白色微颗粒磨砂层会柔化底图色彩，确保硬质雨滴玻璃与摊平液态水滴轮廓始终清澈可读。")
+                        Text("细腻纸张微纹理会柔和底图色彩，确保各类文献正文与液态玻璃控件清晰舒适。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
                     }
@@ -97,7 +97,7 @@ public struct BackdropSettingsView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("窗面雨滴与水雾动态")
+                            Text("玻璃光泽与天光通透度")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                             Spacer()
@@ -111,7 +111,7 @@ public struct BackdropSettingsView: View {
                             .onChange(of: model.rainIntensity) { _, _ in
                                 model.persistPreferences()
                             }
-                        Text("调节玻璃外表面重力滑落雨滴、湿痕清雾轨迹与凸透镜折射光影的丰富度。")
+                        Text("调节书斋顶部漫射天光与圆矩形液态玻璃边缘的高光通透感。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
                     }
@@ -161,7 +161,7 @@ public struct BackdropSettingsView: View {
         }
 
         return Button {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            withAnimation(YuewenMotion.fluidMorph) {
                 model.setBackdropPreset(preset)
             }
         } label: {

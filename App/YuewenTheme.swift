@@ -1,33 +1,41 @@
 import SwiftUI
 import UIKit
 
-/// 跃文 V5.0 · 白色磨砂纹理 + 硬质雨滴玻璃 + 液态水滴设计语言：
+/// 跃文 · 统一弹簧动效语义令牌（轻快点击、液态形变、浮窗落定、柔和归位）。
+public enum YuewenMotion {
+    public static let snappyTap = Animation.spring(response: 0.24, dampingFraction: 0.82)
+    public static let fluidMorph = Animation.spring(response: 0.38, dampingFraction: 0.78)
+    public static let windowPresent = Animation.spring(response: 0.34, dampingFraction: 0.84)
+    public static let gentleSettle = Animation.spring(response: 0.46, dampingFraction: 0.86)
+}
+
+/// 跃文 V6.0 · 澄纸墨韵（Calm Editorial Paper & Native iOS 26 Liquid Glass）：
 /// - 保留既有语义令牌名以便现有Sheet兼容；
-/// - 视觉重心收敛为“素白磨砂底布 + 高对比深墨字阶 + 硬质雨玻/液态水膜双重材质”，彻底摆脱僵硬纯黑边框堆砌。
+/// - 采用档案馆素宣温润中性色阶与高对比墨韵文字，浮动控件严格采用原生连续圆矩形 Liquid Glass。
 public enum YuewenTheme {
     public enum Colors {
         public static let deskBackground = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.075, green: 0.105, blue: 0.138, alpha: 1.0)
-                : UIColor(red: 0.941, green: 0.955, blue: 0.976, alpha: 1.0)
+                ? UIColor(red: 0.063, green: 0.078, blue: 0.102, alpha: 1.0)
+                : UIColor(red: 0.961, green: 0.953, blue: 0.933, alpha: 1.0)
         })
 
         public static let paperSurface = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.112, green: 0.152, blue: 0.192, alpha: 0.92)
-                : UIColor(red: 0.992, green: 0.995, blue: 1.000, alpha: 0.94)
+                ? UIColor(red: 0.098, green: 0.122, blue: 0.153, alpha: 0.90)
+                : UIColor(red: 0.988, green: 0.984, blue: 0.973, alpha: 0.92)
         })
 
         public static let elevatedCard = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.125, green: 0.168, blue: 0.214, alpha: 0.90)
-                : UIColor(red: 0.985, green: 0.991, blue: 0.998, alpha: 0.88)
+                ? UIColor(red: 0.114, green: 0.141, blue: 0.176, alpha: 0.88)
+                : UIColor(red: 0.992, green: 0.990, blue: 0.984, alpha: 0.90)
         })
 
         public static let railSurface = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.155, green: 0.205, blue: 0.258, alpha: 0.85)
-                : UIColor(red: 0.910, green: 0.938, blue: 0.968, alpha: 0.86)
+                ? UIColor(red: 0.137, green: 0.172, blue: 0.212, alpha: 0.85)
+                : UIColor(red: 0.933, green: 0.929, blue: 0.914, alpha: 0.86)
         })
 
         /// 焦灼珊瑚信号红：仅用于紧急/清空/破坏性动作与焦距标记
@@ -172,9 +180,9 @@ public struct SwissButtonStyle: ButtonStyle {
                     Color.clear
                 }
             }
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.8), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+            .opacity(configuration.isPressed ? 0.86 : 1.0)
+            .animation(YuewenMotion.snappyTap, value: configuration.isPressed)
     }
 }
 
@@ -201,7 +209,7 @@ public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
             ForEach(Array(options.enumerated()), id: \.element.id) { _, option in
                 let isSelected = (selection == option)
                 Button {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                    withAnimation(YuewenMotion.fluidMorph) {
                         selection = option
                     }
                 } label: {

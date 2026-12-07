@@ -129,7 +129,7 @@ public struct ResizableFloatingWindow<Content: View>: View {
                                     currentOffset = CGSize(width: nextX, height: nextY)
                                     rippleOrigin = CGPoint(x: 0.5, y: 0.22)
                                     rippleDate = Date()
-                                    withAnimation(.spring(response: 0.52, dampingFraction: 0.68)) {
+                                    withAnimation(YuewenMotion.gentleSettle) {
                                         smoothedShear = .zero
                                     }
                                 }
@@ -201,11 +201,11 @@ public struct ResizableFloatingWindow<Content: View>: View {
             }
             .coordinateSpace(name: "FloatingBounds_\(windowID)")
             .onAppear {
-                // 真实硬质到液态摊平水滴的开窗演变动画（0 -> 0.92）与水滴汇聚涟漪
+                // 浮窗平稳落定动画（0 -> 0.92）
                 morphProgress = 0.0
                 rippleOrigin = CGPoint(x: 0.5, y: 0.5)
                 rippleDate = Date()
-                withAnimation(.spring(response: 0.52, dampingFraction: 0.68)) {
+                withAnimation(YuewenMotion.windowPresent) {
                     morphProgress = 0.92
                 }
             }
