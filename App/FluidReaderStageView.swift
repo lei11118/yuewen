@@ -23,6 +23,7 @@ public struct FluidReaderStageView: View {
     @State private var inkDrawerMorphProgress: CGFloat = 0.0
     @State private var capsuleRippleDate: Date?
     @State private var inkDrawerRippleDate: Date?
+    @Namespace private var glassMorphNamespace
 
     public init(
         model: PrototypeWorkspaceModel,
@@ -357,77 +358,89 @@ public struct FluidReaderStageView: View {
                     .accessibilityIdentifier("capsule.dismissBackdrop")
             }
 
-            // 向外散发弹出的液态工具瓣：仅在展开态挂载，避免折叠期后台无谓着色
-            if model.isCapsuleExpanded {
-                ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
-                    let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5 // -0.5 ... +0.5
-                    let offsetAngleDeg = centerDeg + t * 142.0
-                    let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
-                    let rx = ringBase * 1.44
-                    let ry = ringBase * 0.96
-                    let rad = offsetAngleDeg * .pi / 180.0
-                    let rawX = livePos.x + cos(rad) * rx
-                    let rawY = livePos.y + sin(rad) * ry
-                    let px = max(46, min(viewport.width - 46, rawX))
-                    let py = max(42, min(viewport.height - 42, rawY))
+            // 向外散发弹出的液态工具瓣与核心水滴胶囊置于同一 GlassEffectContainer，支持真实液态融合形变
+            GlassEffectContainer(spacing: 28) {
+                ZStack {
+                    if model.isCapsuleExpanded {
+                        ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
+                            let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5 // -0.5 ... +0.5
+                            let offsetAngleDeg = centerDeg + t * 142.0
+                            let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
+                            let rx = ringBase * 1.44
+                            let ry = ringBase * 0.96
+                            let rad = offsetAngleDeg * .pi / 180.0
+                            let rawX = livePos.x + cos(rad) * rx
+                            let rawY = livePos.y + sin(rad) * ry
+                            let px = max(46, min(viewport.width - 46, rawX))
+                            let py = max(42, min(viewport.height - 42, rawY))
 
-                    Button(action: spec.action) {
-                        VStack(spacing: 3) {
-                            Image(systemName: spec.icon)
-                                .font(.system(size: 14, weight: .semibold))
-                            Text(spec.title)
-                                .font(.system(size: 9.5, weight: .bold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
-                        .frame(width: 60, height: 50)
-                        .background {
-                            if spec.active {
-                                LiquidPuddleShape(morphProgress: 1.0, cornerRadius: 14, seed: Double(idx + 3))
-                                    .fill(YuewenTheme.Colors.swissCobalt)
-                            } else {
-                                LiquidPuddleSurface(
-                                    accentTint: YuewenTheme.Colors.aqueousCyan,
-                                    seed: UInt64(1700 + idx)
-                                )
+                            Button(action: spec.action) {
+                                VStack(spacing: 3) {
+                                    Image(systemName: spec.icon)
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text(spec.title)
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
+                                .frame(width: 60, height: 50)
+                                .background {
+                                    if spec.active {
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(YuewenTheme.Colors.swissCobalt.opacity(0.88))
+                                            .glassEffect(
+                                                .regular.tint(YuewenTheme.Colors.swissCobalt).interactive(),
+                                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            )
+                                    } else {
+                                        LiquidPuddleSurface(
+                                            cornerRadius: 14,
+                                            accentTint: YuewenTheme.Colors.aqueousCyan,
+                                            seed: UInt64(1700 + idx)
+                                        )
+                                    }
+                                }
                             }
+                            .buttonStyle(.plain)
+                            .glassEffectID("petal.\(spec.id)", in: glassMorphNamespace)
+                            .transition(.scale(scale: 0.25).combined(with: .opacity))
+                            .accessibilityLabel(spec.title)
+                            .accessibilityIdentifier("capsule.petal.\(spec.id)")
+                            .position(x: px, y: py)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .transition(.scale(scale: 0.25).combined(with: .opacity))
-                    .accessibilityLabel(spec.title)
-                    .accessibilityIdentifier("capsule.petal.\(spec.id)")
-                    .position(x: px, y: py)
+
+                    // 唯一的常驻可移动圆矩形液态水滴主控（拖拽与无障碍标识紧贴本体，禁止越过 .position 扩成全屏）
+                    capsulePillBody
+                        .background(
+                            LiquidPuddleSurface(
+                                cornerRadius: 16,
+                                shear: capsuleDragTranslation,
+                                accentTint: YuewenTheme.Colors.swissCobalt,
+                                seed: 0x4341_5053_554C,
+                                rippleDate: capsuleRippleDate
+                            )
+                        )
+                        .glassEffectID("reader.capsule", in: glassMorphNamespace)
+                        .gesture(
+                            DragGesture(minimumDistance: 6)
+                                .updating($capsuleDragTranslation) { val, state, _ in
+                                    state = val.translation
+                                }
+                                .onEnded { val in
+                                    let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
+                                    let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
+                                    capsuleRippleDate = Date()
+                                    withAnimation(.spring(response: 0.44, dampingFraction: 0.70)) {
+                                        capsulePosition = CGPoint(x: nx, y: ny)
+                                    }
+                                }
+                        )
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("reader.capsule")
+                        .position(livePos)
                 }
             }
-
-            // 唯一的常驻可移动液态水滴胶囊（拖拽与无障碍标识紧贴胶囊本体，禁止越过 .position 扩成全屏）
-            capsulePillBody
-                .background(
-                    LiquidPuddleSurface(
-                        shear: capsuleDragTranslation,
-                        accentTint: YuewenTheme.Colors.swissCobalt,
-                        seed: 0x4341_5053_554C,
-                        rippleDate: capsuleRippleDate
-                    )
-                )
-                .gesture(
-                    DragGesture(minimumDistance: 6)
-                        .updating($capsuleDragTranslation) { val, state, _ in
-                            state = val.translation
-                        }
-                        .onEnded { val in
-                            let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
-                            let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
-                            capsuleRippleDate = Date()
-                            withAnimation(.spring(response: 0.44, dampingFraction: 0.70)) {
-                                capsulePosition = CGPoint(x: nx, y: ny)
-                            }
-                        }
-                )
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("reader.capsule")
-                .position(livePos)
         }
     }
 
@@ -439,10 +452,10 @@ public struct FluidReaderStageView: View {
             }
         } label: {
             HStack(spacing: 10) {
-                Circle()
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                     .fill(inkSwiftColor(hex: model.brushHexColor))
                     .frame(width: 11, height: 11)
-                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.4))
+                    .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(Color.white, lineWidth: 1.4))
 
                 Text(shortDocumentName)
                     .font(.system(size: 12.5, weight: .bold))
@@ -463,7 +476,7 @@ public struct FluidReaderStageView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("阅读胶囊工具控制")
@@ -486,7 +499,7 @@ public struct FluidReaderStageView: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Capsule()
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(YuewenTheme.Colors.swissCobalt)
                     .frame(width: 20, height: 4)
                 Text("书写笔型与导出")
@@ -546,11 +559,11 @@ public struct FluidReaderStageView: View {
                         Button {
                             model.brushHexColor = item.hex
                         } label: {
-                            Circle()
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .fill(inkSwiftColor(hex: item.hex))
                                 .frame(width: active ? 22 : 18, height: active ? 22 : 18)
                                 .overlay(
-                                    Circle().strokeBorder(Color.white, lineWidth: active ? 2.2 : 1.0)
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.white, lineWidth: active ? 2.2 : 1.0)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -572,7 +585,8 @@ public struct FluidReaderStageView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
-                            Capsule().fill(active ? YuewenTheme.Colors.primaryText : Color.white.opacity(0.4))
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(active ? YuewenTheme.Colors.primaryText : Color.white.opacity(0.4))
                         )
                         .buttonStyle(.plain)
                     }
@@ -624,7 +638,7 @@ public struct FluidReaderStageView: View {
         .background(
             RigidToLiquidMorphSurface(
                 morphProgress: activeMorph,
-                cornerRadius: 14,
+                cornerRadius: 18,
                 shear: inkDrawerDrag,
                 accentTint: YuewenTheme.Colors.swissCobalt,
                 rainSeed: 0x494E_4B44_5241,

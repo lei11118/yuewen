@@ -86,7 +86,7 @@ public struct ResizableFloatingWindow<Content: View>: View {
                     // 顶部液态抓握标题栏（将拖拽热区与右侧关闭键严格拆分，防止遮挡/吞并关闭点击事件）
                     HStack(spacing: 8) {
                         HStack(spacing: 10) {
-                            Capsule()
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
                                 .fill(YuewenTheme.Colors.swissCobalt)
                                 .frame(width: 24, height: 4)
 
@@ -140,10 +140,9 @@ public struct ResizableFloatingWindow<Content: View>: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 .frame(width: 28, height: 28)
-                                .background(
-                                    Circle()
-                                        .fill(Color.white.opacity(0.75))
-                                        .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
+                                .glassEffect(
+                                    .regular.interactive(),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -152,7 +151,7 @@ public struct ResizableFloatingWindow<Content: View>: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color.white.opacity(0.28))
+                    .background(Color.white.opacity(0.08))
 
                     SwissRule(weight: 0.8)
 
@@ -165,12 +164,13 @@ public struct ResizableFloatingWindow<Content: View>: View {
                 .background(
                     RigidToLiquidMorphSurface(
                         morphProgress: activeMorph,
-                        cornerRadius: 16,
+                        cornerRadius: 20,
                         shear: isActivelyMoving ? liveDragDelta : smoothedShear,
                         accentTint: YuewenTheme.Colors.swissCobalt,
                         rainSeed: UInt64(abs(windowID.hashValue)),
                         rippleDate: rippleDate,
-                        rippleOrigin: rippleOrigin
+                        rippleOrigin: rippleOrigin,
+                        clarity: .adaptive
                     )
                 )
                 .overlay(alignment: .bottomTrailing) {

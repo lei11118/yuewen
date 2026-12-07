@@ -167,7 +167,7 @@ public struct SwissButtonStyle: ButtonStyle {
                                 .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.9)
                         )
                 case .outline:
-                    HardRainGlassSurface(cornerRadius: compact ? 8 : 10)
+                    HardRainGlassSurface(cornerRadius: compact ? 10 : 12)
                 case .ghost:
                     Color.clear
                 }
@@ -214,7 +214,7 @@ public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
                         .padding(.horizontal, compact ? 8 : 12)
                         .background {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
                                     .fill(YuewenTheme.Colors.swissCobalt)
                             } else {
                                 Color.clear
@@ -225,7 +225,7 @@ public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
             }
         }
         .padding(3)
-        .background(HardRainGlassSurface(cornerRadius: 10))
+        .background(HardRainGlassSurface(cornerRadius: 12))
     }
 }
 
@@ -316,11 +316,11 @@ public struct YuewenBadge: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
             .background(
-                Capsule()
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(filled ? tint : tint.opacity(0.11))
             )
             .overlay(
-                Capsule()
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(tint.opacity(filled ? 0.0 : 0.35), lineWidth: 0.8)
             )
     }

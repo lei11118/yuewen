@@ -6,7 +6,7 @@ private let rainBackdropFrameInterval: TimeInterval = 1.0 / 6.0
 private let dropletActiveFrameInterval: TimeInterval = 1.0 / 12.0
 #else
 private let rainBackdropFrameInterval: TimeInterval = 1.0 / 30.0
-private let dropletActiveFrameInterval: TimeInterval = 1.0 / 30.0
+private let dropletActiveFrameInterval: TimeInterval = 1.0 / 60.0
 #endif
 
 /// 白色磨砂微纹理生成器（启动期生成一次并缓存为可平铺 128×128 Mineral Frosted Texture，零实时能耗）。
@@ -312,7 +312,7 @@ public struct FrostedBackdropCanvas: View {
     }
 }
 
-/// 液态摊平水滴轮廓（按有机弯液面与张力波瓣摊平在玻璃平面上，拖拽产生物理剪切形变，随 `morphProgress` 0→1 与硬质玻璃连续形变）。
+/// 连续圆矩形轮廓（保持既有参数签名兼容，统一输出连续曲率 `RoundedRectangle`）。
 public struct LiquidPuddleShape: InsettableShape {
     public var morphProgress: CGFloat
     public var cornerRadius: CGFloat
@@ -323,7 +323,7 @@ public struct LiquidPuddleShape: InsettableShape {
 
     public init(
         morphProgress: CGFloat = 1.0,
-        cornerRadius: CGFloat = 10,
+        cornerRadius: CGFloat = 14,
         shear: CGSize = .zero,
         seed: Double = 1.7,
         phase: Double = 0.0
@@ -351,86 +351,21 @@ public struct LiquidPuddleShape: InsettableShape {
 
     public func path(in rawRect: CGRect) -> Path {
         let rect = rawRect.insetBy(dx: insetAmount, dy: insetAmount)
-        let m = max(0.0, min(1.0, morphProgress))
-        if m <= 0.02 {
-            return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: rect)
-        }
-
-        let w = max(12.0, rect.width)
-        let h = max(12.0, rect.height)
-        let cx = rect.midX
-        let cy = rect.midY
-        let halfW = w * 0.5
-        let halfH = h * 0.5
-
-        // 细长胶囊保持液滴流线弯液面 (exp -> 3.4)，矩形大卡平滑圆融但四角不内陷裁切文字 (exp -> 6.4)
-        let isElongatedPill = (w / h) >= 3.1
-        let exponent = isElongatedPill ? (10.0 - 6.6 * Double(m)) : (10.0 - 3.6 * Double(m))
-        let wobbleAmplitude = min(isElongatedPill ? 4.8 : 4.2, min(w, h) * (isElongatedPill ? 0.048 : 0.036)) * Double(m)
-        let clampedShearX = Double(max(-18, min(18, shear.width * 0.14))) * Double(m)
-        let clampedShearY = Double(max(-18, min(18, shear.height * 0.14))) * Double(m)
-
-        let segments = 48
-        var points: [CGPoint] = []
-        points.reserveCapacity(segments)
-
-        for i in 0..<segments {
-            let theta = (Double(i) / Double(segments)) * .pi * 2.0
-            let cosT = cos(theta)
-            let sinT = sin(theta)
-
-            // 超椭圆基础方向半径，贴合胶囊/浮窗任意宽高比，不坍缩为正圆
-            let ax = max(0.0001, abs(cosT))
-            let ay = max(0.0001, abs(sinT))
-            let denom = pow(pow(ax, exponent) + pow(ay, exponent), 1.0 / exponent)
-            let baseX = (cosT / denom) * Double(halfW)
-            let baseY = (sinT / denom) * Double(halfH)
-
-            // 有机摊平表面张力波瓣 + 柔和呼吸相位
-            let lobe = sin(theta * 3.0 + seed + phase * 0.9) * 0.55
-                + cos(theta * 2.0 - seed * 0.6 - phase * 0.7) * 0.30
-                + sin(theta * 5.0 + seed * 1.3 + phase * 1.2) * 0.15
-            let normalLen = max(1.0, hypot(baseX / Double(halfW), baseY / Double(halfH)))
-            let nx = (baseX / Double(halfW)) / normalLen
-            let ny = (baseY / Double(halfH)) / normalLen
-
-            // 惯性尾迹拉伸：朝移动反方向微拉长弯液面
-            let flowBiasX = clampedShearX * (cosT < 0 ? 1.0 : 0.35)
-            let flowBiasY = clampedShearY * (sinT < 0 ? 1.0 : 0.35)
-
-            let px = Double(cx) + baseX + nx * wobbleAmplitude * lobe - flowBiasX
-            let py = Double(cy) + baseY + ny * wobbleAmplitude * lobe - flowBiasY
-            points.append(CGPoint(x: px, y: py))
-        }
-
-        var path = Path()
-        let count = points.count
-        guard count >= 4 else { return path }
-        path.move(to: points[0])
-        for i in 0..<count {
-            let p0 = points[(i - 1 + count) % count]
-            let p1 = points[i]
-            let p2 = points[(i + 1) % count]
-            let p3 = points[(i + 2) % count]
-
-            let cp1 = CGPoint(
-                x: p1.x + (p2.x - p0.x) / 6.0,
-                y: p1.y + (p2.y - p0.y) / 6.0
-            )
-            let cp2 = CGPoint(
-                x: p2.x - (p3.x - p1.x) / 6.0,
-                y: p2.y - (p3.y - p1.y) / 6.0
-            )
-            path.addCurve(to: p2, control1: cp1, control2: cp2)
-        }
-        path.closeSubpath()
-        return path
+        return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: rect)
     }
 }
 
-/// 硬质玻璃 <-> 液态水滴连续形态与光学材质变换器：
-/// - `morphProgress == 0.0`：不可移动组件专用的**硬质钢化玻璃 + 雨水淋溅**（Metal `hardRainGlassShader` 边缘微珠折射、45° 玻璃斜切高光、下缘焦散弧光）。
-/// - `morphProgress == 1.0`：可自由移动组件专用的**小雨滴融合大水滴**（Metal `liquidDropletWindowShader` 弯液面折射、卫星微水珠表面张力汇合、交互涟漪、下缘聚集焦散光斑）。
+/// 苹果 iOS 26 液态玻璃与物理水滴透光度层级。
+public enum GlassClarity: Sendable {
+    /// 自适应可读液态玻璃（适合大卡片、系统面板与浮动大窗）
+    case adaptive
+    /// 高通透清澈水滴液态玻璃（最大程度透出背后实景折射与色散，适合胶囊、工具瓣、浮条）
+    case clearWater
+}
+
+/// 真实物理即时演算圆矩形液态水滴玻璃：
+/// - 底层采用苹果 iOS 26 原生 `.glassEffect(_:in:)`（由系统合成器实时折射窗口背后的真实文字、PDF 与窗外光影）；
+/// - 叠加层采用自研 Metal `waterDropOpticsOverlayShader` 实时演算连续圆矩形 3D 弯液面法线、Schlick Fresnel 掠射反光、Cauchy 色散虹边、下缘聚焦焦散弧与交互阻尼毛细涟漪。
 public struct RigidToLiquidMorphSurface: View {
     public let morphProgress: CGFloat
     public let cornerRadius: CGFloat
@@ -440,19 +375,23 @@ public struct RigidToLiquidMorphSurface: View {
     public let rippleDate: Date?
     public let rippleOrigin: CGPoint
     public let rainIntensity: Double
+    public let clarity: GlassClarity
+    public let isInteractive: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animationEpoch = Date()
 
     public init(
         morphProgress: CGFloat,
-        cornerRadius: CGFloat = 10,
+        cornerRadius: CGFloat = 14,
         shear: CGSize = .zero,
         accentTint: Color = YuewenTheme.Colors.swissCobalt,
         rainSeed: UInt64 = 0x517C_C1B7_2722_0A95,
         rippleDate: Date? = nil,
         rippleOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5),
-        rainIntensity: Double = 0.78
+        rainIntensity: Double = 0.78,
+        clarity: GlassClarity = .adaptive,
+        isInteractive: Bool = true
     ) {
         self.morphProgress = morphProgress
         self.cornerRadius = cornerRadius
@@ -462,6 +401,18 @@ public struct RigidToLiquidMorphSurface: View {
         self.rippleDate = rippleDate
         self.rippleOrigin = rippleOrigin
         self.rainIntensity = rainIntensity
+        self.clarity = clarity
+        self.isInteractive = isInteractive
+    }
+
+    private var resolvedGlass: Glass {
+        let base: Glass = switch clarity {
+        case .adaptive:
+            .regular.tint(accentTint.opacity(0.04))
+        case .clearWater:
+            .clear.tint(Color.white.opacity(0.06))
+        }
+        return isInteractive ? base.interactive() : base
     }
 
     public var body: some View {
@@ -505,218 +456,44 @@ public struct RigidToLiquidMorphSurface: View {
         elapsed: Double,
         rippleAge: Double
     ) -> some View {
-        let puddleShape = LiquidPuddleShape(
-            morphProgress: clamped,
-            cornerRadius: cornerRadius,
-            shear: shear,
-            seed: Double(seedFloat),
-            phase: elapsed * 0.75
-        )
+        let rectShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        GeometryReader { geo in
-            let w = Float(max(1.0, geo.size.width))
-            let h = Float(max(1.0, geo.size.height))
+        Color.clear
+            .glassEffect(resolvedGlass, in: rectShape)
+            .overlay {
+                GeometryReader { geo in
+                    let w = Float(max(2.0, geo.size.width))
+                    let h = Float(max(2.0, geo.size.height))
 
-            ZStack {
-                // 1. 光学磨砂底层与液态折光透底
-                glassBody(puddleShape: puddleShape, clamped: clamped)
-                    .modifier(
-                        GlassOpticalShaderModifier(
-                            size: SIMD2<Float>(w, h),
-                            elapsed: Float(elapsed),
-                            morphProgress: Float(clamped),
-                            shear: shear,
-                            rippleAge: Float(rippleAge),
-                            rippleOrigin: rippleOrigin,
-                            seed: seedFloat,
-                            rainIntensity: Float(rainIntensity)
-                        )
-                    )
-
-                // 2. 边缘汇聚小雨滴微珠（显性呈现“小雨滴组合成大水滴”的表面张力融并氛围）
-                if clamped > 0.08 {
-                    CoalescingSatelliteDropsOverlay(
-                        morphProgress: clamped,
-                        shear: shear,
-                        time: elapsed,
-                        seed: rainSeed
-                    )
-                    .allowsHitTesting(false)
-                }
-
-                // 3. 边缘倒角高光 / 液态张力弯液面反射（Meniscus Specular Rim）
-                puddleShape
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(0.96),
-                                Color(red: 0.70, green: 0.87, blue: 1.0).opacity(0.58 + 0.24 * clamped),
-                                Color(red: 0.12, green: 0.22, blue: 0.34).opacity(0.18 - 0.06 * clamped)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.05 + 0.65 * clamped
-                    )
-
-                // 4. 液态内部次级焦散高光（液体摊平在玻璃上的润湿折射感）
-                if clamped > 0.20 {
-                    puddleShape
-                        .strokeBorder(Color.white.opacity(0.52 * clamped), lineWidth: 2.2)
-                        .blur(radius: 1.3)
-                        .padding(1.5)
-                        .mask(
-                            LinearGradient(
-                                colors: [Color.white, Color.clear, Color.white.opacity(0.42)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                    Rectangle()
+                        .fill(Color.white.opacity(0.001))
+                        .colorEffect(
+                            ShaderLibrary.waterDropOpticsOverlayShader(
+                                .float2(w, h),
+                                .float(Float(cornerRadius)),
+                                .float(Float(elapsed)),
+                                .float(Float(clamped)),
+                                .float2(Float(shear.width), Float(shear.height)),
+                                .float(Float(rippleAge)),
+                                .float2(Float(rippleOrigin.x), Float(rippleOrigin.y)),
+                                .float(Float(rainIntensity)),
+                                .float(seedFloat)
                             )
                         )
+                        .clipShape(rectShape)
                         .allowsHitTesting(false)
                 }
             }
-        }
-        .shadow(
-            color: Color(red: 0.06, green: 0.12, blue: 0.20).opacity(0.11 + 0.06 * clamped),
-            radius: 4 + 7 * clamped,
-            x: 0,
-            y: 2 + 3 * clamped
-        )
-        .shadow(
-            color: Color(red: 0.04, green: 0.09, blue: 0.16).opacity(0.06),
-            radius: 1.5,
-            x: 0,
-            y: 1
-        )
-    }
-
-    @ViewBuilder
-    private func glassBody(puddleShape: LiquidPuddleShape, clamped: CGFloat) -> some View {
-        puddleShape
-            .fill(.regularMaterial)
-            .overlay(
-                puddleShape.fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.64 - 0.14 * clamped),
-                            Color(red: 0.90, green: 0.95, blue: 1.0).opacity(0.42 + 0.14 * clamped),
-                            accentTint.opacity(0.03 + 0.06 * clamped)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            .shadow(
+                color: Color.black.opacity(0.10),
+                radius: 10 + 6 * clamped,
+                x: 0,
+                y: 4 + 2 * clamped
             )
     }
 }
 
-private struct GlassOpticalShaderModifier: ViewModifier {
-    let size: SIMD2<Float>
-    let elapsed: Float
-    let morphProgress: Float
-    let shear: CGSize
-    let rippleAge: Float
-    let rippleOrigin: CGPoint
-    let seed: Float
-    let rainIntensity: Float
-
-    func body(content: Content) -> some View {
-        if morphProgress < 0.05 {
-            content.layerEffect(
-                ShaderLibrary.hardRainGlassShader(
-                    .float2(size.x, size.y),
-                    .float(elapsed),
-                    .float(seed),
-                    .float(rainIntensity)
-                ),
-                maxSampleOffset: CGSize(width: 14, height: 14)
-            )
-        } else {
-            content.layerEffect(
-                ShaderLibrary.liquidDropletWindowShader(
-                    .float2(size.x, size.y),
-                    .float(elapsed),
-                    .float(morphProgress),
-                    .float2(Float(shear.width), Float(shear.height)),
-                    .float(rippleAge),
-                    .float2(Float(rippleOrigin.x), Float(rippleOrigin.y)),
-                    .float(seed)
-                ),
-                maxSampleOffset: CGSize(width: 22, height: 22)
-            )
-        }
-    }
-}
-
-/// 围绕液态窗口边缘汇聚与尾随的微水珠层：带独立高光点、下缘焦散弧与接触阴影。
-private struct CoalescingSatelliteDropsOverlay: View {
-    let morphProgress: CGFloat
-    let shear: CGSize
-    let time: Double
-    let seed: UInt64
-
-    var body: some View {
-        Canvas { ctx, size in
-            guard size.width > 24, size.height > 24 else { return }
-            let m = Double(max(0.0, min(1.0, morphProgress)))
-            let cx = size.width * 0.5
-            let cy = size.height * 0.5
-            let rx = size.width * 0.5
-            let ry = size.height * 0.5
-            let dragLagX = max(-18.0, min(18.0, Double(shear.width) * 0.24))
-            let dragLagY = max(-18.0, min(18.0, Double(shear.height) * 0.24))
-
-            var state = seed == 0 ? 0x243F_6A88_85A3_08D3 : seed
-            func nextUnit() -> Double {
-                state = state &* 6364136223846793005 &+ 1442695040888963407
-                return Double((state >> 16) & 0xFFFF) / 65535.0
-            }
-
-            let count = 7
-            for idx in 0..<count {
-                let u = nextUnit()
-                let v = nextUnit()
-                let baseAngle = (Double(idx) / Double(count)) * .pi * 2.0 + u * 0.55
-                let osc = sin(time * 0.9 + Double(idx) * 1.3) * 0.04
-                let angle = baseAngle + osc
-
-                // 随 morphProgress 0->1 从外围流向大水滴弯液面边缘并融合
-                let radialFactor = (1.10 - 0.14 * m) + v * 0.06
-                let px = cx + cos(angle) * rx * radialFactor - dragLagX * (0.45 + 0.55 * v)
-                let py = cy + sin(angle) * ry * radialFactor - dragLagY * (0.45 + 0.55 * v)
-                let radius = (2.2 + 2.6 * v) * min(1.0, m * 1.25)
-
-                let dropRect = CGRect(x: px - radius, y: py - radius * 0.92, width: radius * 2.0, height: radius * 1.84)
-                let dropPath = Path(ellipseIn: dropRect)
-
-                // 接触暗影
-                let shadowRect = dropRect.offsetBy(dx: 0.4, dy: 1.0)
-                ctx.fill(Path(ellipseIn: shadowRect), with: .color(Color(red: 0.08, green: 0.16, blue: 0.26).opacity(0.18 * m)))
-
-                // 晶莹微水珠体与焦散边框
-                ctx.fill(dropPath, with: .color(Color(red: 0.84, green: 0.93, blue: 1.0).opacity(0.44 * m)))
-                ctx.stroke(
-                    dropPath,
-                    with: .linearGradient(
-                        Gradient(colors: [
-                            Color.white.opacity(0.95 * m),
-                            Color(red: 0.65, green: 0.86, blue: 1.0).opacity(0.68 * m)
-                        ]),
-                        startPoint: CGPoint(x: dropRect.minX, y: dropRect.minY),
-                        endPoint: CGPoint(x: dropRect.maxX, y: dropRect.maxY)
-                    ),
-                    lineWidth: 0.85
-                )
-
-                // 上左高光点
-                let spec = CGRect(x: px - radius * 0.46, y: py - radius * 0.48, width: radius * 0.48, height: radius * 0.40)
-                ctx.fill(Path(ellipseIn: spec), with: .color(Color.white.opacity(0.96 * m)))
-            }
-        }
-    }
-}
-
-/// 不可移动 UI 组件专用的硬质雨水淋溅玻璃（`morphProgress == 0.0`）。
+/// 不可移动 UI 组件专用的硬质雨水淋溅液态玻璃（`morphProgress == 0.0`）。
 public struct HardRainGlassSurface: View {
     public let cornerRadius: CGFloat
     public let accentTint: Color
@@ -724,7 +501,7 @@ public struct HardRainGlassSurface: View {
     public let rainIntensity: Double
 
     public init(
-        cornerRadius: CGFloat = 8,
+        cornerRadius: CGFloat = 12,
         accentTint: Color = YuewenTheme.Colors.swissCobalt,
         rainSeed: UInt64 = 0x517C_C1B7_2722_0A95,
         rainIntensity: Double = 0.78
@@ -742,42 +519,52 @@ public struct HardRainGlassSurface: View {
             shear: .zero,
             accentTint: accentTint,
             rainSeed: rainSeed,
-            rainIntensity: rainIntensity
+            rainIntensity: rainIntensity,
+            clarity: .adaptive,
+            isInteractive: true
         )
     }
 }
 
-/// 可随意移动 UI 组件专用的摊平液态水滴玻璃（`morphProgress == 1.0`）。
+/// 可随意移动 UI 组件专用的圆矩形高透水滴液态玻璃（`morphProgress == 1.0`）。
 public struct LiquidPuddleSurface: View {
+    public let cornerRadius: CGFloat
     public let shear: CGSize
     public let accentTint: Color
     public let seed: UInt64
     public let rippleDate: Date?
     public let rippleOrigin: CGPoint
+    public let clarity: GlassClarity
 
     public init(
+        cornerRadius: CGFloat = 16,
         shear: CGSize = .zero,
         accentTint: Color = YuewenTheme.Colors.swissCobalt,
         seed: UInt64 = 0x243F_6A88_85A3_08D3,
         rippleDate: Date? = nil,
-        rippleOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5)
+        rippleOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        clarity: GlassClarity = .clearWater
     ) {
+        self.cornerRadius = cornerRadius
         self.shear = shear
         self.accentTint = accentTint
         self.seed = seed
         self.rippleDate = rippleDate
         self.rippleOrigin = rippleOrigin
+        self.clarity = clarity
     }
 
     public var body: some View {
         RigidToLiquidMorphSurface(
             morphProgress: 1.0,
-            cornerRadius: 18,
+            cornerRadius: cornerRadius,
             shear: shear,
             accentTint: accentTint,
             rainSeed: seed,
             rippleDate: rippleDate,
-            rippleOrigin: rippleOrigin
+            rippleOrigin: rippleOrigin,
+            clarity: clarity,
+            isInteractive: true
         )
     }
 }

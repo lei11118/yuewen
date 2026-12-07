@@ -50,47 +50,50 @@ public struct SelectionCalloutBar: View {
                 return min(geo.size.height - 86, selectionScreenRect.maxY + 34)
             }()
 
-            HStack(spacing: 4) {
-                calloutActionButton(title: "复制", icon: "doc.on.doc", id: "copy", action: onCopy)
-                calloutDivider
-                calloutActionButton(title: "翻译", icon: "character.bubble", id: "translate", accent: true, action: onTranslate)
-                calloutDivider
-                calloutActionButton(title: "编辑", icon: "square.and.pencil", id: "edit", action: onEdit)
-                calloutDivider
-                calloutActionButton(title: "查询", icon: "magnifyingglass", id: "query", action: onQuery)
-                calloutDivider
-                calloutActionButton(title: "共享", icon: "square.and.arrow.up", id: "share", action: onShare)
-                calloutDivider
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 4) {
+                    calloutActionButton(title: "复制", icon: "doc.on.doc", id: "copy", action: onCopy)
+                    calloutDivider
+                    calloutActionButton(title: "翻译", icon: "character.bubble", id: "translate", accent: true, action: onTranslate)
+                    calloutDivider
+                    calloutActionButton(title: "编辑", icon: "square.and.pencil", id: "edit", action: onEdit)
+                    calloutDivider
+                    calloutActionButton(title: "查询", icon: "magnifyingglass", id: "query", action: onQuery)
+                    calloutDivider
+                    calloutActionButton(title: "共享", icon: "square.and.arrow.up", id: "share", action: onShare)
+                    calloutDivider
 
-                Button(action: onSpeak) {
-                    Image(systemName: "speaker.wave.2")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        .frame(width: 28, height: 30)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("朗读")
-                .accessibilityIdentifier("selection.btn.speak")
+                    Button(action: onSpeak) {
+                        Image(systemName: "speaker.wave.2")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .frame(width: 28, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("朗读")
+                    .accessibilityIdentifier("selection.btn.speak")
 
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        .frame(width: 24, height: 30)
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .frame(width: 24, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消选择")
+                    .accessibilityIdentifier("selection.btn.dismiss")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("取消选择")
-                .accessibilityIdentifier("selection.btn.dismiss")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: barW)
-            .background(
-                LiquidPuddleSurface(
-                    accentTint: YuewenTheme.Colors.swissCobalt,
-                    seed: 0x5345_4C45_4354
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: barW)
+                .background(
+                    LiquidPuddleSurface(
+                        cornerRadius: 14,
+                        accentTint: YuewenTheme.Colors.swissCobalt,
+                        seed: 0x5345_4C45_4354
+                    )
                 )
-            )
+            }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("selection.calloutBar")
             .transition(.scale(scale: 0.88).combined(with: .opacity))
