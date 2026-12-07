@@ -126,15 +126,15 @@ public struct BackdropSettingsView: View {
         let selected = model.backdropPreset == preset
         let swatchColors: [Color] = switch preset {
         case .pureFrostedWhite:
-            [Color(red: 0.96, green: 0.97, blue: 0.99), Color(red: 0.88, green: 0.92, blue: 0.97)]
+            [Color(red: 0.94, green: 0.96, blue: 0.99), Color(red: 0.83, green: 0.89, blue: 0.96)]
         case .rainMistSlate:
-            [Color(red: 0.72, green: 0.80, blue: 0.88), Color(red: 0.89, green: 0.93, blue: 0.96)]
+            [Color(red: 0.56, green: 0.70, blue: 0.82), Color(red: 0.78, green: 0.86, blue: 0.93)]
         case .warmParchmentFrost:
-            [Color(red: 0.96, green: 0.93, blue: 0.87), Color(red: 0.89, green: 0.84, blue: 0.77)]
+            [Color(red: 0.92, green: 0.84, blue: 0.72), Color(red: 0.82, green: 0.74, blue: 0.62)]
         case .deepNordicGlass:
-            [Color(red: 0.16, green: 0.24, blue: 0.33), Color(red: 0.28, green: 0.39, blue: 0.49)]
+            [Color(red: 0.14, green: 0.22, blue: 0.32), Color(red: 0.28, green: 0.40, blue: 0.52)]
         case .customPhoto:
-            [Color(red: 0.45, green: 0.65, blue: 0.82), Color(red: 0.88, green: 0.92, blue: 0.97)]
+            [Color(red: 0.36, green: 0.62, blue: 0.82), Color(red: 0.76, green: 0.88, blue: 0.97)]
         }
 
         return Button {

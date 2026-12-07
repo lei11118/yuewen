@@ -324,7 +324,7 @@ public enum HoverLookupEngine {
     private static func tokenizeWordRanges(in text: String) -> [TokenRange] {
         let nsText = text as NSString
         var result: [TokenRange] = []
-        let pattern = "[A-Za-z][A-Za-z\\-']*|[\\u{4E00}-\\u{9FFF}]+"
+        let pattern = "[A-Za-z][A-Za-z\\-']*|[\\p{Han}]+"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return result }
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
         result.reserveCapacity(matches.count)

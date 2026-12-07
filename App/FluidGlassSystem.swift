@@ -113,9 +113,9 @@ public struct FrostedBackdropCanvas: View {
             ]
         case .rainMistSlate:
             [
-                Color(red: 0.775, green: 0.835, blue: 0.892),
-                Color(red: 0.855, green: 0.892, blue: 0.928),
-                Color(red: 0.925, green: 0.945, blue: 0.965)
+                Color(red: 0.635, green: 0.735, blue: 0.830),
+                Color(red: 0.755, green: 0.828, blue: 0.890),
+                Color(red: 0.875, green: 0.912, blue: 0.948)
             ]
         case .warmParchmentFrost:
             [
@@ -451,18 +451,24 @@ private struct RainSplashGlassCanvas: View {
                 p.addLine(to: CGPoint(x: sx - len * 0.24, y: sy + len))
                 ctx.stroke(
                     p,
-                    with: .color(Color.white.opacity(0.32 * visibility)),
-                    style: StrokeStyle(lineWidth: 0.9, lineCap: .round)
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(0.75 * visibility),
+                            Color(red: 0.46, green: 0.62, blue: 0.78).opacity(0.32 * visibility)
+                        ]),
+                        startPoint: CGPoint(x: sx, y: sy),
+                        endPoint: CGPoint(x: sx - len * 0.24, y: sy + len)
+                    ),
+                    style: StrokeStyle(lineWidth: 1.05, lineCap: .round)
                 )
             }
 
-            // B. 玻璃表面溅落小水滴（高光上弦 + 阴影像差下缘）
-            let dropCount = min(18, max(6, Int((size.width + size.height) / 60)))
+            // B. 玻璃表面溅落小水滴（高光上弦 + 冷调焦散下缘，亮底上仍具清晰玻璃立体感）
+            let dropCount = min(20, max(7, Int((size.width + size.height) / 52)))
             for idx in 0..<dropCount {
                 let u = nextUnit()
                 let v = nextUnit()
-                let r = (2.0 + nextUnit() * 3.8) * (1.0 - 0.35 * Double(morphProgress))
-                // 让水珠集中分布在玻璃外沿四分之一带，中央留给阅读字体
+                let r = (2.4 + nextUnit() * 4.2) * (1.0 - 0.35 * Double(morphProgress))
                 let perimeterBiasX = idx % 2 == 0 ? (u < 0.5 ? u * 0.36 : 1.0 - (1.0 - u) * 0.36) : u
                 let perimeterBiasY = idx % 2 == 1 ? (v < 0.5 ? v * 0.40 : 1.0 - (1.0 - v) * 0.40) : v
                 let cx = perimeterBiasX * size.width
@@ -472,22 +478,22 @@ private struct RainSplashGlassCanvas: View {
                 let ellipseRect = CGRect(x: cx - r, y: cy - r * stretch * 0.88, width: r * 2.0, height: r * 2.0 * stretch * 0.88)
                 let dropPath = Path(ellipseIn: ellipseRect)
 
-                ctx.fill(dropPath, with: .color(Color.white.opacity(0.28 * visibility)))
+                ctx.fill(dropPath, with: .color(Color(red: 0.76, green: 0.88, blue: 0.98).opacity(0.34 * visibility)))
                 ctx.stroke(
                     dropPath,
                     with: .linearGradient(
                         Gradient(colors: [
-                            Color.white.opacity(0.82 * visibility),
-                            Color(red: 0.40, green: 0.54, blue: 0.68).opacity(0.28 * visibility)
+                            Color.white.opacity(0.95 * visibility),
+                            Color(red: 0.28, green: 0.44, blue: 0.60).opacity(0.42 * visibility)
                         ]),
                         startPoint: CGPoint(x: ellipseRect.minX, y: ellipseRect.minY),
                         endPoint: CGPoint(x: ellipseRect.maxX, y: ellipseRect.maxY)
                     ),
-                    lineWidth: 0.75
+                    lineWidth: 0.9
                 )
 
-                let spec = CGRect(x: cx - r * 0.45, y: cy - r * 0.52, width: r * 0.46, height: r * 0.38)
-                ctx.fill(Path(ellipseIn: spec), with: .color(Color.white.opacity(0.88 * visibility)))
+                let spec = CGRect(x: cx - r * 0.45, y: cy - r * 0.52, width: r * 0.48, height: r * 0.40)
+                ctx.fill(Path(ellipseIn: spec), with: .color(Color.white.opacity(0.95 * visibility)))
             }
         }
     }

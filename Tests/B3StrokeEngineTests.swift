@@ -245,6 +245,8 @@ final class B3StrokeEngineTests: XCTestCase {
             palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -144.0, radius: ArcPaletteStateMachine.outerRadius))?.kind,
             .rulerToggle
         )
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -90.0), isPencilHover: true)
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -55.0), isPencilHover: true)
         _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -22.5), isPencilHover: true)
         XCTAssertTrue(palette.hasExtendedWings)
         _ = palette.updatePencilHover(at: CGPoint(x: 920, y: 900), isPencilHover: true)

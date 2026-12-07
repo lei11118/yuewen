@@ -24,7 +24,9 @@ final class YuewenUITests: XCTestCase {
         app.buttons["backdrop.preset.rainMistSlate"].tap()
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "02_home_backdrop_customizer")
-        app.buttons["backdrop.closeBtn"].tap()
+        let closeBackdrop = app.descendants(matching: .any)["backdrop.closeBtn"].firstMatch
+        XCTAssertTrue(closeBackdrop.waitForExistence(timeout: 3.0), "Backdrop close button should be visible and accessible")
+        closeBackdrop.tap()
         Thread.sleep(forTimeInterval: 0.25)
 
         // 3. 打开内置双页学术样章直达纯净阅读舞台：验证唯一可移动液态胶囊存在
@@ -74,11 +76,11 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.3)
 
         // 6. 手指双击 / 长按选中文字 -> 上方弹出「复制 · 翻译 · 编辑 · 查询 · 共享」并唤起可调翻译详情窗
-        let wordCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.24))
+        let wordCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.29))
         wordCoord.doubleTap()
         let callout = app.descendants(matching: .any)["selection.calloutBar"].firstMatch
-        if !callout.waitForExistence(timeout: 2.0) {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.20)).tap()
+        if !callout.waitForExistence(timeout: 2.5) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.29)).doubleTap()
         }
         if callout.waitForExistence(timeout: 3.0) {
             XCTAssertTrue(app.buttons["selection.btn.copy"].exists)
@@ -86,12 +88,12 @@ final class YuewenUITests: XCTestCase {
             XCTAssertTrue(app.buttons["selection.btn.edit"].exists)
             XCTAssertTrue(app.buttons["selection.btn.query"].exists)
             XCTAssertTrue(app.buttons["selection.btn.share"].exists)
+            attachScreenshot(named: "06a_selection_callout_bar")
             app.buttons["selection.btn.translate"].tap()
             Thread.sleep(forTimeInterval: 0.45)
             attachScreenshot(named: "06_selection_callout_and_detail")
-            if app.buttons["detailTranslation.closeBtn"].exists {
-                app.buttons["detailTranslation.closeBtn"].tap()
-            }
+            let closeDetail = app.descendants(matching: .any)["detailTranslation.closeBtn"].firstMatch
+            if closeDetail.exists { closeDetail.tap() }
             if app.buttons["selection.btn.dismiss"].exists {
                 app.buttons["selection.btn.dismiss"].tap()
             }

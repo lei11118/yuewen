@@ -80,73 +80,77 @@ public struct ResizableFloatingWindow<Content: View>: View {
                 }
 
                 VStack(spacing: 0) {
-                    // 顶部液态抓握标题栏（拖曳即呈现液体流动伸展与张力高光）
-                    HStack(spacing: 10) {
-                        Capsule()
-                            .fill(YuewenTheme.Colors.swissCobalt)
-                            .frame(width: 24, height: 4)
+                    // 顶部液态抓握标题栏（将拖拽热区与右侧关闭键严格拆分，防止遮挡/吞并关闭点击事件）
+                    HStack(spacing: 8) {
+                        HStack(spacing: 10) {
+                            Capsule()
+                                .fill(YuewenTheme.Colors.swissCobalt)
+                                .frame(width: 24, height: 4)
 
-                        Text(title)
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .lineLimit(1)
-
-                        if let subtitle, !subtitle.isEmpty {
-                            Text("· \(subtitle)")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            Text(title)
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 .lineLimit(1)
+
+                            if let subtitle, !subtitle.isEmpty {
+                                Text("· \(subtitle)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 6)
+
+                            Text("\(Int(clampedWidth))×\(Int(clampedHeight))")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.75))
                         }
-
-                        Spacer(minLength: 8)
-
-                        Text("\(Int(clampedWidth))×\(Int(clampedHeight))")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.75))
+                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("window.\(windowID).dragBar")
+                        .gesture(
+                            DragGesture(minimumDistance: 2, coordinateSpace: .named("FloatingBounds_\(windowID)"))
+                                .updating($liveDragDelta) { value, state, _ in
+                                    state = value.translation
+                                }
+                                .onEnded { value in
+                                    let origin = currentOffset ?? CGSize(width: defaultX, height: defaultY)
+                                    let nextX = max(12, min(geo.size.width - clampedWidth - 12, origin.width + value.translation.width))
+                                    let nextY = max(12, min(geo.size.height - clampedHeight - 12, origin.height + value.translation.height))
+                                    currentOffset = CGSize(width: nextX, height: nextY)
+                                }
+                        )
 
                         Button(action: onClose) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                .frame(width: 26, height: 26)
+                                .frame(width: 28, height: 28)
                                 .background(
                                     Circle()
-                                        .fill(Color.white.opacity(0.65))
-                                        .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                                        .fill(Color.white.opacity(0.75))
+                                        .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
                                 )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("关闭")
                         .accessibilityIdentifier(closeIdentifier ?? "window.\(windowID).close")
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background(Color.white.opacity(0.28))
-                    .contentShape(Rectangle())
-                    .accessibilityIdentifier("window.\(windowID).dragBar")
-                    .gesture(
-                        DragGesture(minimumDistance: 2, coordinateSpace: .named("FloatingBounds_\(windowID)"))
-                            .updating($liveDragDelta) { value, state, _ in
-                                state = value.translation
-                            }
-                            .onEnded { value in
-                                let origin = currentOffset ?? CGSize(width: defaultX, height: defaultY)
-                                let nextX = max(12, min(geo.size.width - clampedWidth - 12, origin.width + value.translation.width))
-                                let nextY = max(12, min(geo.size.height - clampedHeight - 12, origin.height + value.translation.height))
-                                currentOffset = CGSize(width: nextX, height: nextY)
-                            }
-                    )
 
                     SwissRule(weight: 0.8)
 
                     content()
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 10)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .frame(width: clampedWidth, height: clampedHeight)
                 .background(
                     RigidToLiquidMorphSurface(
                         morphProgress: activeMorph,
-                        cornerRadius: 14,
+                        cornerRadius: 16,
                         shear: liveDragDelta,
                         accentTint: YuewenTheme.Colors.swissCobalt,
                         rainSeed: UInt64(abs(windowID.hashValue))
@@ -154,7 +158,8 @@ public struct ResizableFloatingWindow<Content: View>: View {
                 )
                 .overlay(alignment: .bottomTrailing) {
                     ResizeCornerGrip()
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
+                        .padding(8)
                         .contentShape(Rectangle())
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("调整\(title)大小")

@@ -280,10 +280,10 @@ public struct ArcToolPaletteOverlayView: View {
                     }
                 }
                 .frame(width: sideSize, height: sideSize)
-                .position(center)
-                .zIndex(1)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("arc.overlay")
+                .position(center)
+                .zIndex(1)
                 .animation(.spring(response: 0.22, dampingFraction: 0.80), value: startDeg)
                 .animation(.spring(response: 0.22, dampingFraction: 0.80), value: endDeg)
                 .transition(.scale(scale: 0.90).combined(with: .opacity))

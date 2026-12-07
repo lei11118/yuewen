@@ -91,10 +91,10 @@ public struct SelectionCalloutBar: View {
                     seed: 0x5345_4C45_4354
                 )
             )
-            .position(x: clampedX, y: anchorY)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("selection.calloutBar")
             .transition(.scale(scale: 0.88).combined(with: .opacity))
+            .position(x: clampedX, y: anchorY)
         }
     }
 

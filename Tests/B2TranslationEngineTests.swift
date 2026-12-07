@@ -313,7 +313,9 @@ final class B2TranslationEngineTests: XCTestCase {
         XCTAssertEqual(phraseHit?.kind, .phrase)
         XCTAssertEqual(phraseHit?.spokenText.lowercased(), "river bank")
         XCTAssertEqual(phraseHit?.wordItems.count, 2)
-        XCTAssertNotEqual(phraseHit?.wordItems[0].pageRect, phraseHit?.wordItems[1].pageRect)
+        if let items = phraseHit?.wordItems, items.count >= 2 {
+            XCTAssertNotEqual(items[0].pageRect, items[1].pageRect)
+        }
         XCTAssertNotEqual(phraseHit?.contextualTranslation, phraseHit?.dictionaryTranslation)
 
         // 2. 悬停独立名词 "engineer" -> 返回单词双窗（上语境翻译、下词典翻译）

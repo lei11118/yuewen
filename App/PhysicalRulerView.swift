@@ -61,12 +61,12 @@ public struct PhysicalRulerOverlay: View {
                             seed: 0x5255_4C45_5201
                         )
                     )
-                    .position(clampedBadgePos)
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("直尺角度 \(rulerState.formattedAngleText)")
                     .accessibilityIdentifier("ruler.angleBadge")
                     .transition(.scale(scale: 0.78).combined(with: .opacity))
+                    .position(clampedBadgePos)
                 }
                 .onAppear {
                     if rulerState.center == CGPoint(x: 520, y: 420) || !CGRect(origin: .zero, size: geo.size).contains(rulerState.center) {

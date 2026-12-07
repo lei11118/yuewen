@@ -390,16 +390,16 @@ public struct FluidReaderStageView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .position(x: px, y: py)
                 .scaleEffect(model.isCapsuleExpanded ? 1.0 : 0.15)
                 .opacity(model.isCapsuleExpanded ? 1.0 : 0.0)
                 .allowsHitTesting(model.isCapsuleExpanded)
                 .animation(.spring(response: 0.44, dampingFraction: 0.72).delay(Double(idx) * 0.018), value: model.isCapsuleExpanded)
                 .accessibilityLabel(spec.title)
                 .accessibilityIdentifier("capsule.petal.\(spec.id)")
+                .position(x: px, y: py)
             }
 
-            // 唯一的常驻可移动液态水滴胶囊（只展示简短必要信息：文档简名 + 页码 + 现役笔迹点）
+            // 唯一的常驻可移动液态水滴胶囊（拖拽与无障碍标识紧贴胶囊本体，禁止越过 .position 扩成全屏）
             capsulePillBody
                 .background(
                     LiquidPuddleSurface(
@@ -408,7 +408,6 @@ public struct FluidReaderStageView: View {
                         seed: 0x4341_5053_554C
                     )
                 )
-                .position(livePos)
                 .gesture(
                     DragGesture(minimumDistance: 6)
                         .updating($capsuleDragTranslation) { val, state, _ in
@@ -424,6 +423,7 @@ public struct FluidReaderStageView: View {
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("reader.capsule")
+                .position(livePos)
         }
     }
 
@@ -623,10 +623,6 @@ public struct FluidReaderStageView: View {
                 rainSeed: 0x494E_4B44_5241
             )
         )
-        .position(
-            x: max(220, min(viewport.width - 220, viewport.width * 0.5 + inkDrawerOffset.width + inkDrawerDrag.width)),
-            y: max(90, min(viewport.height - 90, 86 + inkDrawerOffset.height + inkDrawerDrag.height))
-        )
         .gesture(
             DragGesture(minimumDistance: 4)
                 .updating($inkDrawerDrag) { val, state, _ in
@@ -645,6 +641,10 @@ public struct FluidReaderStageView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.inkDrawer")
+        .position(
+            x: max(220, min(viewport.width - 220, viewport.width * 0.5 + inkDrawerOffset.width + inkDrawerDrag.width)),
+            y: max(90, min(viewport.height - 90, 86 + inkDrawerOffset.height + inkDrawerDrag.height))
+        )
     }
 
     // MARK: - 选区详释与用户自由编辑可调液态窗
