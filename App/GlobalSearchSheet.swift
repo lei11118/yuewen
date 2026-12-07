@@ -51,8 +51,14 @@ struct GlobalSearchSheet: View {
                 }
             }
             .padding(11)
-            .background(YuewenTheme.Colors.deskBackground)
-            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+            )
             .padding(.horizontal, 14)
             .padding(.top, 12)
 

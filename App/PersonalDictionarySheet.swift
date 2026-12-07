@@ -40,8 +40,14 @@ struct PersonalDictionarySheet: View {
                 }
             }
             .padding(10)
-            .background(YuewenTheme.Colors.deskBackground)
-            .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+            )
             .padding(12)
 
             SwissRule(weight: 1.0, color: YuewenTheme.Colors.primaryText)
@@ -100,9 +106,15 @@ struct PersonalDictionarySheet: View {
                                     Image(systemName: "speaker.wave.2")
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                        .frame(width: 24, height: 24)
-                                        .background(YuewenTheme.Colors.deskBackground)
-                                        .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 0.9))
+                                        .frame(width: 34, height: 34)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(Color.primary.opacity(0.05))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.85)
+                                        )
                                 }
                                 .buttonStyle(.plain)
                             }

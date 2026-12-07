@@ -80,43 +80,30 @@ public enum LocalPDFImporter {
 
         let originalName = sourceURL.lastPathComponent
         let sanitized = originalName.isEmpty ? "Imported.epub" : originalName
-        let uniqueName = "\(UUID().uuidString.prefix(8))_\(sanitized)"
-        let destinationURL = targetDir.appendingPathComponent(uniqueName)
-
-        do {
-            var coordinatorError: NSError?
-            var copyError: Error?
-            let coordinator = NSFileCoordinator()
-            coordinator.coordinate(readingItemAt: sourceURL, options: [.withoutChanges], error: &coordinatorError) { readableURL in
-                do {
-                    if FileManager.default.fileExists(atPath: destinationURL.path) {
-                        try FileManager.default.removeItem(at: destinationURL)
-                    }
-                    try FileManager.default.copyItem(at: readableURL, to: destinationURL)
-                } catch {
-                    copyError = error
-                }
-            }
-            if let coordinatorError { throw coordinatorError }
-            if let copyError { throw copyError }
-        } catch {
-            throw PDFImportError.unreadableSourceFile(error.localizedDescription)
-        }
+        let stagedURL = targetDir.appendingPathComponent(".tmp_\(UUID().uuidString.prefix(8))_\(sanitized)")
+        try copyCoordinated(from: sourceURL, to: stagedURL)
 
         let parsed: EPUBBookContent
         do {
-            parsed = try EPUBDocumentService.parseBook(at: destinationURL)
+            parsed = try EPUBDocumentService.parseBook(at: stagedURL)
         } catch {
-            try? FileManager.default.removeItem(at: destinationURL)
+            try? FileManager.default.removeItem(at: stagedURL)
             throw PDFImportError.invalidPDFDocument("\(sanitized) (\(error.localizedDescription))")
         }
 
-        let fingerprint = sha256Hex(for: destinationURL)
+        let committed: (finalURL: URL, fingerprint: String)
+        do {
+            committed = try commitStagedFile(stagedURL, sanitizedName: sanitized, in: targetDir)
+        } catch {
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw error
+        }
+
         return ImportedPDFRecord(
             displayName: parsed.title.isEmpty ? sanitized : parsed.title,
-            localURL: destinationURL,
+            localURL: committed.finalURL,
             pageCount: parsed.chapters.count,
-            fingerprint: fingerprint,
+            fingerprint: committed.fingerprint,
             mediaFormat: .epub
         )
     }
@@ -138,9 +125,31 @@ public enum LocalPDFImporter {
 
         let originalName = sourceURL.lastPathComponent
         let sanitized = originalName.isEmpty ? "Imported.pdf" : originalName
-        let uniqueName = "\(UUID().uuidString.prefix(8))_\(sanitized)"
-        let destinationURL = targetDir.appendingPathComponent(uniqueName)
+        let stagedURL = targetDir.appendingPathComponent(".tmp_\(UUID().uuidString.prefix(8))_\(sanitized)")
+        try copyCoordinated(from: sourceURL, to: stagedURL)
 
+        guard let doc = PDFDocument(url: stagedURL), doc.pageCount > 0 else {
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw PDFImportError.invalidPDFDocument(sanitized)
+        }
+
+        let committed: (finalURL: URL, fingerprint: String)
+        do {
+            committed = try commitStagedFile(stagedURL, sanitizedName: sanitized, in: targetDir)
+        } catch {
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw error
+        }
+
+        return ImportedPDFRecord(
+            displayName: sanitized,
+            localURL: committed.finalURL,
+            pageCount: doc.pageCount,
+            fingerprint: committed.fingerprint
+        )
+    }
+
+    private static func copyCoordinated(from sourceURL: URL, to destinationURL: URL) throws {
         do {
             var coordinatorError: NSError?
             var copyError: Error?
@@ -155,28 +164,37 @@ public enum LocalPDFImporter {
                     copyError = error
                 }
             }
-            if let coordinatorError {
-                throw coordinatorError
-            }
-            if let copyError {
-                throw copyError
-            }
+            if let coordinatorError { throw coordinatorError }
+            if let copyError { throw copyError }
         } catch {
             throw PDFImportError.unreadableSourceFile(error.localizedDescription)
         }
+    }
 
-        guard let doc = PDFDocument(url: destinationURL), doc.pageCount > 0 else {
-            try? FileManager.default.removeItem(at: destinationURL)
-            throw PDFImportError.invalidPDFDocument(sanitized)
+    private static func commitStagedFile(
+        _ stagedURL: URL,
+        sanitizedName: String,
+        in targetDir: URL
+    ) throws -> (finalURL: URL, fingerprint: String) {
+        let fingerprint = try computeSHA256Hex(for: stagedURL)
+        let deterministicName = "\(fingerprint.prefix(8))_\(sanitizedName)"
+        let finalURL = targetDir.appendingPathComponent(deterministicName)
+
+        if FileManager.default.fileExists(atPath: finalURL.path),
+           verifyIntegrity(of: finalURL, expectedSHA256: fingerprint) {
+            try? FileManager.default.removeItem(at: stagedURL)
+            return (finalURL, fingerprint)
         }
 
-        let fingerprint = sha256Hex(for: destinationURL)
-        return ImportedPDFRecord(
-            displayName: sanitized,
-            localURL: destinationURL,
-            pageCount: doc.pageCount,
-            fingerprint: fingerprint
-        )
+        do {
+            if FileManager.default.fileExists(atPath: finalURL.path) {
+                try FileManager.default.removeItem(at: finalURL)
+            }
+            try FileManager.default.moveItem(at: stagedURL, to: finalURL)
+        } catch {
+            throw PDFImportError.unreadableSourceFile(error.localizedDescription)
+        }
+        return (finalURL, fingerprint)
     }
 
     public static func listImportedPDFs(in directory: URL? = nil) -> [ImportedPDFRecord] {
@@ -190,35 +208,61 @@ public enum LocalPDFImporter {
         }
 
         var records: [ImportedPDFRecord] = []
-        for url in urls where url.pathExtension.lowercased() == "pdf" {
-            guard let doc = PDFDocument(url: url), doc.pageCount > 0 else { continue }
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            guard ext == "pdf" || ext == "epub" else { continue }
+            guard let fingerprint = try? computeSHA256Hex(for: url), !fingerprint.isEmpty else { continue }
+
             let rawName = url.lastPathComponent
-            let displayName: String
+            let strippedName: String
             if let underscoreIdx = rawName.firstIndex(of: "_"), rawName.distance(from: rawName.startIndex, to: underscoreIdx) == 8 {
-                displayName = String(rawName[rawName.index(after: underscoreIdx)...])
+                strippedName = String(rawName[rawName.index(after: underscoreIdx)...])
             } else {
-                displayName = rawName
+                strippedName = rawName
             }
             let createdAt = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.distantPast
-            records.append(
-                ImportedPDFRecord(
-                    displayName: displayName,
-                    localURL: url,
-                    pageCount: doc.pageCount,
-                    fingerprint: sha256Hex(for: url),
-                    importedAt: createdAt
+
+            if ext == "epub" {
+                guard let parsed = try? EPUBDocumentService.parseBook(at: url) else { continue }
+                records.append(
+                    ImportedPDFRecord(
+                        displayName: parsed.title.isEmpty ? strippedName : parsed.title,
+                        localURL: url,
+                        pageCount: parsed.chapters.count,
+                        fingerprint: fingerprint,
+                        mediaFormat: .epub,
+                        importedAt: createdAt
+                    )
                 )
-            )
+            } else {
+                guard let doc = PDFDocument(url: url), doc.pageCount > 0 else { continue }
+                records.append(
+                    ImportedPDFRecord(
+                        displayName: strippedName,
+                        localURL: url,
+                        pageCount: doc.pageCount,
+                        fingerprint: fingerprint,
+                        mediaFormat: .pdf,
+                        importedAt: createdAt
+                    )
+                )
+            }
         }
         return records.sorted { $0.importedAt > $1.importedAt }
     }
 
-    public static func sha256Hex(for url: URL) -> String {
-        if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
+    public static func computeSHA256Hex(for url: URL) throws -> String {
+        do {
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
             let digest = SHA256.hash(data: data)
             return digest.map { String(format: "%02x", $0) }.joined()
+        } catch {
+            throw PDFImportError.unreadableSourceFile(error.localizedDescription)
         }
-        return url.lastPathComponent
+    }
+
+    public static func sha256Hex(for url: URL) -> String {
+        (try? computeSHA256Hex(for: url)) ?? ""
     }
 
     public static func fileSizeBytes(of url: URL) -> Int64 {
@@ -227,7 +271,10 @@ public enum LocalPDFImporter {
     }
 
     public static func verifyIntegrity(of localURL: URL, expectedSHA256: String) -> Bool {
-        guard FileManager.default.fileExists(atPath: localURL.path) else { return false }
+        guard !expectedSHA256.isEmpty,
+              FileManager.default.fileExists(atPath: localURL.path) else {
+            return false
+        }
         return sha256Hex(for: localURL) == expectedSHA256
     }
 

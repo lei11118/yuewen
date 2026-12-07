@@ -8,12 +8,14 @@ import SwiftUI
 @MainActor
 public final class SystemTranslationBridge: ObservableObject, DirectTranslationProvider {
     private struct PendingJob: Sendable {
+        let id: UUID
         let text: String
         let continuation: CheckedContinuation<String, Error>
     }
 
     @Published public var activeConfiguration: TranslationSession.Configuration?
     private var pendingJob: PendingJob?
+    private var pendingTimeoutTask: Task<Void, Never>?
 
     public init() {}
 
@@ -29,27 +31,51 @@ public final class SystemTranslationBridge: ObservableObject, DirectTranslationP
             throw DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
         }
 
-        if let existing = pendingJob {
-            pendingJob = nil
+        if let existing = popPendingJob() {
             existing.continuation.resume(throwing: CancellationError())
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingJob = PendingJob(text: text, continuation: continuation)
-            if let current = activeConfiguration,
-               current.source == source,
-               current.target == target {
-                activeConfiguration?.invalidate()
-            } else {
-                activeConfiguration = TranslationSession.Configuration(source: source, target: target)
+        let jobID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                pendingJob = PendingJob(id: jobID, text: text, continuation: continuation)
+                pendingTimeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 20_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.cancelPendingJob(
+                        id: jobID,
+                        error: DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
+                    )
+                }
+                if let current = activeConfiguration,
+                   current.source == source,
+                   current.target == target {
+                    activeConfiguration?.invalidate()
+                } else {
+                    activeConfiguration = TranslationSession.Configuration(source: source, target: target)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelPendingJob(id: jobID, error: CancellationError())
             }
         }
         #endif
     }
 
+    private func cancelPendingJob(id: UUID, error: Error) {
+        guard let current = pendingJob, current.id == id else { return }
+        pendingJob = nil
+        pendingTimeoutTask?.cancel()
+        pendingTimeoutTask = nil
+        current.continuation.resume(throwing: error)
+    }
+
     private func popPendingJob() -> PendingJob? {
         let job = pendingJob
         pendingJob = nil
+        pendingTimeoutTask?.cancel()
+        pendingTimeoutTask = nil
         return job
     }
 

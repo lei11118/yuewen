@@ -20,7 +20,7 @@ struct BackupAndSettingsSheet: View {
             privacySection
         }
         .scrollContentBackground(.hidden)
-        .background(YuewenTheme.Colors.deskBackground)
+        .background(Color.clear)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.sheet")
         .sheet(isPresented: $showingFolderPicker) {
@@ -246,15 +246,21 @@ struct BackupAndSettingsSheet: View {
     private func saveTranslationConfig() {
         let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            _ = KeychainStore.deleteSecret(account: ContextTranslationEngine.apiKeyAccount)
+            let deleted = KeychainStore.deleteSecret(account: ContextTranslationEngine.apiKeyAccount)
+            testStatus = deleted ? "已清除本机 API Key，配置已保存。" : "清除 Keychain 密钥失败，请重试。"
+            model.persistPreferences()
         } else {
-            _ = KeychainStore.saveSecret(trimmed, account: ContextTranslationEngine.apiKeyAccount)
-            if model.engineKind == .systemAppleTranslation {
-                model.engineKind = .openAICompatible
+            let saved = KeychainStore.saveSecret(trimmed, account: ContextTranslationEngine.apiKeyAccount)
+            if saved {
+                if model.engineKind == .systemAppleTranslation {
+                    model.engineKind = .openAICompatible
+                }
+                testStatus = "配置已保存至本机 Keychain。"
+                model.persistPreferences()
+            } else {
+                testStatus = "API Key 保存至系统 Keychain 失败，请重试。"
             }
         }
-        testStatus = "配置已保存至本机。"
-        model.persistPreferences()
     }
 
     private func runConnectionTest() {
