@@ -219,7 +219,7 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
     private(set) var visiblePageIndices: Set<Int> = []
 
     var toolMode: WritingToolMode = .neutralPen
-    var inputPolicy: TouchInputPolicy = .pencilPreferredFingerScroll
+    var inputPolicy: TouchInputPolicy = .pencilOnly
     var brushHexColor: String = "#1B232E"
     var baseWidth: CGFloat = 2.4
     var geometryAssistEnabled: Bool = false
@@ -1075,7 +1075,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
-            if parent.inputPolicy == .readOnlyScroll {
+            if parent.inputPolicy == .passThroughToReader {
                 selectWordAtGestureLocation(recognizer)
                 return
             }
@@ -1163,7 +1163,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     var gesturePreferences = PencilGesturePreferences()
     var activeBrushHex: String = "#1B232E"
     var activeBrushWidth: CGFloat = 2.4
-    var activeInputPolicy: TouchInputPolicy = .pencilPreferredFingerScroll
+    var activeInputPolicy: TouchInputPolicy = .pencilOnly
     var activeToolMode: WritingToolMode = .neutralPen
     var hasActiveHoverLookup: () -> Bool = { false }
 
@@ -1279,7 +1279,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         stageStroke.isWritingActive = { [weak self] in
             guard let self else { return false }
             if self.arcController.machine.isPresented { return false }
-            return self.activeToolMode != .eraser && self.activeToolMode != .lasso && self.activeInputPolicy != .readOnlyScroll
+            return self.activeToolMode != .eraser && self.activeToolMode != .lasso && self.activeInputPolicy != .passThroughToReader
         }
         stageStroke.allowDirectTouch = { [weak self] in
             self?.activeInputPolicy == .pencilOrFinger

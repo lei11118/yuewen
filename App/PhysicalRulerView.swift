@@ -91,7 +91,7 @@ private struct RulerShaderUniforms {
     var pad1: Float = 0
 }
 
-private struct PhysicalRulerHostRepresentable: UIViewRepresentable {
+fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
     @Binding var rulerState: PhysicalRulerState
     let snapshotSourceViewProvider: () -> UIView?
     let refreshToken: Int
@@ -225,7 +225,7 @@ private struct PhysicalRulerHostRepresentable: UIViewRepresentable {
 
 /// 直尺宿主视图：仅直尺本体接收手指拖拽/旋转，Pencil 与尺外触摸 100% 透传到底层阅读/书写层。
 final class RulerInteractiveContainerView: UIView {
-    weak var coordinator: PhysicalRulerHostRepresentable.Coordinator?
+    fileprivate weak var coordinator: PhysicalRulerHostRepresentable.Coordinator?
     private var rulerState = PhysicalRulerState()
 
     private let metalView: MTKView

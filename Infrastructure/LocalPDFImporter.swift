@@ -329,16 +329,20 @@ public struct PDFDocumentPicker: View {
     }
 }
 
-/// 系统分享与隔空投送弹出页（第 15.1 / 15.3 节）。
+/// 系统分享与隔空投送弹出页（支持 URL 文件与纯文本/富摘要数组）。
 public struct ShareActivitySheet: UIViewControllerRepresentable {
-    public let urls: [URL]
+    public let activityItems: [Any]
 
     public init(urls: [URL]) {
-        self.urls = urls
+        self.activityItems = urls
+    }
+
+    public init(items: [Any]) {
+        self.activityItems = items
     }
 
     public func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: urls, applicationActivities: nil)
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     }
 
     public func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}

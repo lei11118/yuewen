@@ -213,9 +213,9 @@ public final class PrototypeWorkspaceModel {
 
     public var effectiveInputPolicy: TouchInputPolicy {
         if workspaceTool == .readSelect {
-            return .readOnlyScroll
+            return .passThroughToReader
         }
-        return allowFingerWriting ? .pencilOrFinger : .pencilPreferredFingerScroll
+        return allowFingerWriting ? .pencilOrFinger : .pencilOnly
     }
 
     // 核心引擎与持久化仓

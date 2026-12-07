@@ -167,6 +167,7 @@ public enum HoverLookupEngine {
     ]
 
     /// 基于页坐标查找当前 Pencil 悬停命中的单词或识别到的多词搭配，生成双窗 / 词组多窗模型。
+    @MainActor
     public static func resolveHover(
         at pagePoint: PDFPagePoint,
         in layer: PageTextLayer,
@@ -254,6 +255,7 @@ public enum HoverLookupEngine {
     }
 
     /// 将当前单词向左右相邻词滑动窗口匹配多词固定搭配。
+    @MainActor
     private static func detectPhraseAtWordSelection(
         _ wordSelection: PrototypeTextSelection,
         in layer: PageTextLayer,

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 /// V5.0 液态可移动/可缩放浮窗容器：
 /// - 静止时呈现克制的半液化玻璃，拖拽移动或缩放时 `RigidToLiquidMorphSurface` 动画进入完整摊平液态水滴形变状态（带拖尾粘性剪切 `shear`）；
@@ -391,86 +390,4 @@ public struct YuewenEmptyState: View {
         }
         .padding(.vertical, 24)
     }
-}
-
-/// 原生文档、备份包与安全作用域目录选择器。
-public struct SystemDocumentPicker: UIViewControllerRepresentable {
-    public enum Mode {
-        case documentImport
-        case folderAuthorization
-        case backupArchiveImport
-    }
-
-    public let mode: Mode
-    public let onPick: (URL) -> Void
-    public let onCancel: () -> Void
-
-    public init(mode: Mode, onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
-        self.mode = mode
-        self.onPick = onPick
-        self.onCancel = onCancel
-    }
-
-    public func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, onCancel: onCancel)
-    }
-
-    public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker: UIDocumentPickerViewController
-        switch mode {
-        case .documentImport:
-            let types: [UTType] = [.pdf, .epub]
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
-        case .folderAuthorization:
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        case .backupArchiveImport:
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip, .archive], asCopy: true)
-        }
-        picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    public final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        let onCancel: () -> Void
-
-        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
-            self.onPick = onPick
-            self.onCancel = onCancel
-        }
-
-        public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let url = urls.first {
-                onPick(url)
-            } else {
-                onCancel()
-            }
-        }
-
-        public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onCancel()
-        }
-    }
-}
-
-/// 系统原生共享面板（支持文本摘要、批注 PDF 及独立 JSON 文件分享）。
-public struct ShareActivitySheet: UIViewControllerRepresentable {
-    public let activityItems: [Any]
-
-    public init(urls: [URL]) {
-        self.activityItems = urls
-    }
-
-    public init(items: [Any]) {
-        self.activityItems = items
-    }
-
-    public func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    public func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
