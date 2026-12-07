@@ -283,7 +283,7 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         overlay.pencilCanvasView.releaseOffscreenCache()
     }
 
-    public func overlayViewIfCreated(forPageIndex pageIndex: Int) -> PageCompositeOverlayView? {
+    func overlayViewIfCreated(forPageIndex pageIndex: Int) -> PageCompositeOverlayView? {
         pageViews[pageIndex]
     }
 
