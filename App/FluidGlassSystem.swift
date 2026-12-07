@@ -155,11 +155,12 @@ public struct FrostedBackdropCanvas: View {
 }
 
 /// 液态摊平水滴轮廓（非圆形水球！按有机弯液面与张力波瓣摊平在玻璃平面上，拖拽可产生物理剪切形变，随 `morphProgress` 0→1 与硬质直角玻璃真实连续形变）。
-public struct LiquidPuddleShape: Shape {
+public struct LiquidPuddleShape: InsettableShape {
     public var morphProgress: CGFloat
     public var cornerRadius: CGFloat
     public var shear: CGSize
     public var seed: Double
+    private var insetAmount: CGFloat = 0
 
     public init(
         morphProgress: CGFloat = 1.0,
@@ -173,6 +174,12 @@ public struct LiquidPuddleShape: Shape {
         self.seed = seed
     }
 
+    public func inset(by amount: CGFloat) -> LiquidPuddleShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
     public var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
         get { AnimatablePair(morphProgress, AnimatablePair(shear.width, shear.height)) }
         set {
@@ -181,7 +188,8 @@ public struct LiquidPuddleShape: Shape {
         }
     }
 
-    public func path(in rect: CGRect) -> Path {
+    public func path(in rawRect: CGRect) -> Path {
+        let rect = rawRect.insetBy(dx: insetAmount, dy: insetAmount)
         let m = max(0.0, min(1.0, morphProgress))
         if m <= 0.02 {
             return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: rect)
