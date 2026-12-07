@@ -72,6 +72,8 @@ jobs:
           SIM_UDID=$(echo "$SIM_ID" | tail -n 1)
           echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b || true
+          xcodebuild -project YuewenPrototype.xcodeproj -scheme YuewenPrototype -showdestinations || true
 
       - name: Run XCTest suite on iPad Simulator
         run: |
@@ -81,6 +83,7 @@ jobs:
             -project YuewenPrototype.xcodeproj \
             -scheme YuewenPrototype \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination-timeout 120 \
             -resultBundlePath build/TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO
 
