@@ -168,8 +168,9 @@ public struct PrototypeRootView: View {
 
         if args.contains("-YUEWEN_SCENE_SINGLE_HOVER"),
            let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
-           let bankRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("bank") && !$0.text.lowercased().contains("central") }) {
-            let pt = PDFPagePoint(x: bankRun.bounds.cgRect.midX, y: bankRun.bounds.cgRect.midY)
+           let targetRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("engineer") })
+            ?? layer.originalRuns.first(where: { $0.text.lowercased().contains("dusk") }) {
+            let pt = PDFPagePoint(x: targetRun.bounds.cgRect.midX, y: targetRun.bounds.cgRect.midY)
             model.updateHoverLookup(pageIndex: 0, pagePoint: pt)
         } else if args.contains("-YUEWEN_SCENE_PHRASE_HOVER"),
                   let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
@@ -181,23 +182,38 @@ public struct PrototypeRootView: View {
             model.rulerState.center = CGPoint(x: 500, y: 460)
             model.rulerState.angleRadians = -18.0 * .pi / 180.0
             model.rulerState.twoFingerMidpoint = CGPoint(x: 500, y: 410)
-            // 提交真实的第1页至第2页跨页连贯矢量笔迹组（与物理直尺倾角对齐的直线）
+            // 提交沿 -18° 光学直尺边缘磁吸书写的钢笔直线 + 跨第1/2页连贯矢量笔迹组
+            let rulerStroke = StrokeRecord(
+                pageIndex: 0,
+                brush: .fountainPen,
+                baseWidth: 3.4,
+                hexColor: "#1E5494",
+                alpha: 1.0,
+                samples: (0...18).map { i in
+                    let t = CGFloat(i) / 18.0
+                    return RawTouchSample(
+                        point: PDFPagePoint(x: 82 + t * 360, y: 365 + t * 117),
+                        timestamp: TimeInterval(i) * 0.008,
+                        force: 0.55 + 0.25 * sin(CGFloat(i) * 0.35)
+                    )
+                }
+            )
             let gid = UUID()
             let s0 = (0...16).map { i in
                 RawTouchSample(
                     point: PDFPagePoint(x: 110 + CGFloat(i) * 18, y: 80 - CGFloat(i) * 5),
-                    timestamp: TimeInterval(i) * 0.008,
+                    timestamp: 0.12 + TimeInterval(i) * 0.008,
                     force: 0.45 + 0.35 * sin(CGFloat(i) * 0.3)
                 )
             }
             let s1 = (0...16).map { i in
                 RawTouchSample(
                     point: PDFPagePoint(x: 110 + CGFloat(i) * 18, y: 740 - CGFloat(i) * 5),
-                    timestamp: 0.2 + TimeInterval(i) * 0.008,
+                    timestamp: 0.3 + TimeInterval(i) * 0.008,
                     force: 0.55 + 0.30 * cos(CGFloat(i) * 0.3)
                 )
             }
-            model.commitCrossPageStrokeGroup([
+            model.commitCrossPageStrokeGroup([rulerStroke,
                 StrokeRecord(pageIndex: 0, brush: .fountainPen, baseWidth: 3.0, hexColor: "#1E5494", alpha: 1.0, samples: s0, groupID: gid),
                 StrokeRecord(pageIndex: 1, brush: .fountainPen, baseWidth: 3.0, hexColor: "#1E5494", alpha: 1.0, samples: s1, groupID: gid)
             ])

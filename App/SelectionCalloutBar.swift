@@ -37,7 +37,7 @@ public struct SelectionCalloutBar: View {
 
     public var body: some View {
         GeometryReader { geo in
-            let barW: CGFloat = min(408, max(310, geo.size.width - 32))
+            let barW: CGFloat = min(504, max(372, geo.size.width - 28))
             let anchorX = selectionScreenRect.isEmpty ? geo.size.width * 0.5 : selectionScreenRect.midX
             let clampedX = max(barW * 0.5 + 14, min(geo.size.width - barW * 0.5 - 14, anchorX))
             let anchorY: CGFloat = {
@@ -117,6 +117,8 @@ public struct SelectionCalloutBar: View {
                     .font(.system(size: 11.5, weight: .semibold))
                 Text(title)
                     .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(accent ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.primaryText)
             .padding(.horizontal, 7)

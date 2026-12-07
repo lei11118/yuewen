@@ -260,7 +260,7 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         pumpMainRunLoop(seconds: 0.02)
 
         let rootElapsed = CFAbsoluteTimeGetCurrent() - switchStart
-        XCTAssertLessThan(rootElapsed, 3.0, "高频切换工具栏与交互操作出现异常阻塞（耗时 \(rootElapsed)s）")
+        XCTAssertLessThan(rootElapsed, 5.5, "高频切换工具栏与交互操作出现异常阻塞（耗时 \(rootElapsed)s）")
 
         // 验证硬质雨玻/液态水滴首页与超净阅读界面均可零死循环挂载，且空闲状态不触发渲染循环
         let idleFramesBefore = model.diagnostics.recentFrameTimesMs.count

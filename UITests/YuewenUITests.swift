@@ -107,6 +107,8 @@ final class YuewenUITests: XCTestCase {
         appSingle.launchArguments = ["-YUEWEN_SCENE_SINGLE_HOVER"]
         appSingle.launch()
         XCTAssertTrue(appSingle.descendants(matching: .any)["hover.popupContainer"].firstMatch.waitForExistence(timeout: 6.0))
+        XCTAssertTrue(appSingle.descendants(matching: .any)["hover.contextPopup"].firstMatch.waitForExistence(timeout: 2.0))
+        XCTAssertTrue(appSingle.descendants(matching: .any)["hover.dictionaryPopup"].firstMatch.exists)
         Thread.sleep(forTimeInterval: 0.5)
         attachScreenshot(from: appSingle, named: "07_hover_single_word_dual_popups")
         appSingle.terminate()

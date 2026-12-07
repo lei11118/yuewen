@@ -14,8 +14,8 @@ public enum FrostedGrainTextureProvider {
                 let fine = Int((state >> 48) & 0xFF)
                 state = state &* 6364136223846793005 &+ 1442695040888963407
                 let cross = Int((state >> 40) & 0xFF)
-                let mineral = UInt8(min(255, max(210, 232 + ((fine - cross) / 14))))
-                let alpha = UInt8(min(48, 12 + (fine % 28)))
+                let mineral = UInt8(min(255, max(196, 224 + ((fine - cross) / 10))))
+                let alpha = UInt8(min(72, 16 + (fine % 44)))
                 let idx = (y * size + x) * bytesPerPixel
                 pixels[idx] = mineral
                 pixels[idx + 1] = mineral
@@ -74,7 +74,7 @@ public struct FrostedBackdropCanvas: View {
                 .opacity(0.45 + frostDensity * 0.45)
 
             Color.white
-                .opacity(preset == .deepNordicGlass ? (0.08 + frostDensity * 0.14) : (0.30 + frostDensity * 0.36))
+                .opacity(preset == .deepNordicGlass ? (0.08 + frostDensity * 0.14) : (0.18 + frostDensity * 0.22))
 
             // 白色矿物微磨砂纹理平铺
             Image(uiImage: FrostedGrainTextureProvider.tileImage)
@@ -202,9 +202,10 @@ public struct LiquidPuddleShape: InsettableShape {
         let halfW = w * 0.5
         let halfH = h * 0.5
 
-        // 从矩形高阶超椭圆 (exp=10) 平滑过渡到有机摊平水膜超椭圆 (exp=3.4) + 3/5 阶张力波瓣
-        let exponent = 10.0 - 6.6 * Double(m)
-        let wobbleAmplitude = min(7.5, min(w, h) * 0.055) * Double(m)
+        // 细长胶囊保持液滴流线弯液面 (exp -> 3.4)，矩形大卡平滑圆融但四角不内陷裁切文字 (exp -> 6.4)
+        let isElongatedPill = (w / h) >= 3.1
+        let exponent = isElongatedPill ? (10.0 - 6.6 * Double(m)) : (10.0 - 3.6 * Double(m))
+        let wobbleAmplitude = min(isElongatedPill ? 4.8 : 4.2, min(w, h) * (isElongatedPill ? 0.048 : 0.036)) * Double(m)
         let clampedShearX = Double(max(-16, min(16, shear.width * 0.14))) * Double(m)
         let clampedShearY = Double(max(-16, min(16, shear.height * 0.14))) * Double(m)
 

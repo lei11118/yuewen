@@ -58,10 +58,12 @@ public struct HoverTranslationPopupsView: View {
         VStack(alignment: .leading, spacing: 6) {
             // 上方小窗：语境翻译
             contextPopupCard(maxWidth: stackWidth)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.contextPopup")
 
             // 下方小窗：词典翻译
             dictionaryPopupCard(maxWidth: stackWidth)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.dictionaryPopup")
         }
         .frame(width: stackWidth)
@@ -86,11 +88,11 @@ public struct HoverTranslationPopupsView: View {
         let centerSpanX = phraseScreenRects.map(\.rect.midX).reduce(0, +) / CGFloat(max(1, phraseScreenRects.count))
 
         let canPlaceAbove = minTopY > 218
-        let miniRowY = canPlaceAbove ? (minTopY - 24) : min(safeH - 168, maxBotY + 26)
+        let miniRowY = canPlaceAbove ? (minTopY - 26) : min(safeH - 168, maxBotY + 28)
         let largeCardWidth = adaptiveWidth(
             for: lookup.contextualTranslation + lookup.dictionaryTranslation,
-            minW: 248,
-            maxW: min(370, safeW - 36)
+            minW: 264,
+            maxW: min(392, safeW - 36)
         )
         let clampedLargeLeftX = max(16, min(safeW - largeCardWidth - 16, centerSpanX - largeCardWidth * 0.5))
 

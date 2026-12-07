@@ -305,7 +305,7 @@ public enum HoverLookupEngine {
                 if phraseSet.contains(candidate),
                    let combinedSel = selectionEngine.selectNormalizedRange(
                     UTF16Range(location: gapLocation, length: fullLen),
-                    granularity: .phrase,
+                    granularity: .customRange,
                     in: layer,
                     documentFingerprint: documentFingerprint
                    ) {

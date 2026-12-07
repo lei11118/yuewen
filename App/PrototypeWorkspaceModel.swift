@@ -746,7 +746,15 @@ public final class PrototypeWorkspaceModel {
         let loadedCorrections = await databaseStore.loadOCRCorrections(forDocumentID: docID)
 
         guard docID == currentDocumentFingerprint else { return }
-        strokeEditor.replaceAllStrokes(loadedStrokes)
+        if strokeEditor.strokes.isEmpty {
+            strokeEditor.replaceAllStrokes(loadedStrokes)
+        } else if !loadedStrokes.isEmpty {
+            let existingIDs = Set(strokeEditor.strokes.map(\.id))
+            let missing = loadedStrokes.filter { !existingIDs.contains($0.id) }
+            if !missing.isEmpty {
+                strokeEditor.replaceAllStrokes(missing + strokeEditor.strokes)
+            }
+        }
         savedHighlights = loadedHighlights
         ocrCorrectionsByPage = loadedCorrections
         diagnostics.updateStrokeStats(strokes: strokeEditor.strokes.count, samples: strokeEditor.totalSampleCount)

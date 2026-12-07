@@ -290,13 +290,12 @@ public struct FluidReaderStageView: View {
 
         // 根据胶囊相对视口边缘的象限，自动决定工具花瓣向中心内侧扇形散发，绝不飞出屏幕边界
         let isNearRight = livePos.x > viewport.width * 0.52
-        let isNearBottom = livePos.y > viewport.height * 0.50
-        let baseAngle: Double = {
-            switch (isNearRight, isNearBottom) {
-            case (true, true): return -142.0 // 向左上放射
-            case (false, true): return -38.0  // 向右上放射
-            case (true, false): return 142.0  // 向左下放射
-            case (false, false): return 38.0  // 向右下放射
+        let isNearBottom = livePos.y > viewport.height * 0.48
+        let centerDeg: Double = {
+            if isNearBottom {
+                return isNearRight ? -104.0 : -76.0
+            } else {
+                return isNearRight ? 104.0 : 76.0
             }
         }()
 
@@ -356,16 +355,18 @@ public struct FluidReaderStageView: View {
                     .accessibilityIdentifier("capsule.dismissBackdrop")
             }
 
-            // 向外散发弹出的液态工具瓣
+            // 向外散发弹出的液态工具瓣：椭圆分环错层弧散，确保永不遮挡胶囊本体
             ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
-                let spread = 112.0
-                let offsetAngleDeg = baseAngle + (Double(idx) - Double(petalSpecs.count - 1) * 0.5) * 26.0
-                let radius = model.isCapsuleExpanded ? (idx % 2 == 0 ? spread + 18.0 : spread + 52.0) : 0.0
+                let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5 // -0.5 ... +0.5
+                let offsetAngleDeg = centerDeg + t * 142.0
+                let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
+                let rx = model.isCapsuleExpanded ? ringBase * 1.44 : 0.0
+                let ry = model.isCapsuleExpanded ? ringBase * 0.96 : 0.0
                 let rad = offsetAngleDeg * .pi / 180.0
-                let rawX = livePos.x + cos(rad) * radius
-                let rawY = livePos.y + sin(rad) * radius
-                let px = max(48, min(viewport.width - 48, rawX))
-                let py = max(44, min(viewport.height - 44, rawY))
+                let rawX = livePos.x + cos(rad) * rx
+                let rawY = livePos.y + sin(rad) * ry
+                let px = max(46, min(viewport.width - 46, rawX))
+                let py = max(42, min(viewport.height - 42, rawY))
 
                 Button(action: spec.action) {
                     VStack(spacing: 3) {
@@ -513,16 +514,18 @@ public struct FluidReaderStageView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: tool.iconName)
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 11.5, weight: .semibold))
                                 Text(tool.title)
                                     .font(.system(size: 11.5, weight: selected ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             .foregroundStyle(selected ? Color.white : YuewenTheme.Colors.primaryText)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5.5)
                             .background(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(selected ? YuewenTheme.Colors.swissCobalt : Color.white.opacity(0.45))
+                                    .fill(selected ? YuewenTheme.Colors.swissCobalt : Color.white.opacity(0.55))
                             )
                         }
                         .buttonStyle(.plain)
@@ -613,7 +616,7 @@ public struct FluidReaderStageView: View {
             .font(.system(size: 13, weight: .semibold))
         }
         .padding(14)
-        .frame(width: min(560, viewport.width - 32))
+        .frame(width: min(676, viewport.width - 28))
         .background(
             RigidToLiquidMorphSurface(
                 morphProgress: activeMorph,
@@ -643,7 +646,7 @@ public struct FluidReaderStageView: View {
         .accessibilityIdentifier("reader.inkDrawer")
         .position(
             x: max(220, min(viewport.width - 220, viewport.width * 0.5 + inkDrawerOffset.width + inkDrawerDrag.width)),
-            y: max(90, min(viewport.height - 90, 86 + inkDrawerOffset.height + inkDrawerDrag.height))
+            y: max(74, min(viewport.height - 90, 74 + inkDrawerOffset.height + inkDrawerDrag.height))
         )
     }
 
@@ -657,7 +660,7 @@ public struct FluidReaderStageView: View {
             subtitle: selection.selectedNormalizedText,
             minSize: CGSize(width: 310, height: 240),
             defaultSize: CGSize(width: 440, height: 340),
-            initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.34),
+            initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.54),
             allowsBackgroundInteraction: true,
             closeIdentifier: "detailTranslation.closeBtn",
             onClose: { model.isDetailTranslationWindowOpen = false }
