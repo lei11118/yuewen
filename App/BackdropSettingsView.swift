@@ -95,6 +95,29 @@ public struct BackdropSettingsView: View {
 
                     SwissRule()
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("窗面雨滴与水雾动态")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            Spacer()
+                            Text("\(Int(model.rainIntensity * 100))%")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                        }
+                        Slider(value: $model.rainIntensity, in: 0.0...1.0)
+                            .tint(YuewenTheme.Colors.swissCobalt)
+                            .accessibilityIdentifier("backdrop.rainIntensitySlider")
+                            .onChange(of: model.rainIntensity) { _, _ in
+                                model.persistPreferences()
+                            }
+                        Text("调节玻璃外表面重力滑落雨滴、湿痕清雾轨迹与凸透镜折射光影的丰富度。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+
+                    SwissRule()
+
                     HStack(spacing: 10) {
                         Button {
                             onOpenBackupSettings()

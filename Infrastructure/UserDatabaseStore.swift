@@ -28,11 +28,12 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
     public var backdropPresetRaw: String
     public var customBackdropFileName: String?
     public var backdropFrostDensity: Double
+    public var rainIntensity: Double
 
     enum CodingKeys: String, CodingKey {
         case engineKindRaw, openAIConfig, targetLanguage, sourceLanguageOverride
         case ocrLanguages, gesturePreferences
-        case backdropPresetRaw, customBackdropFileName, backdropFrostDensity
+        case backdropPresetRaw, customBackdropFileName, backdropFrostDensity, rainIntensity
     }
 
     public init(
@@ -44,7 +45,8 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         gesturePreferences: PencilGesturePreferences = PencilGesturePreferences(),
         backdropPresetRaw: String = BackdropPreset.pureFrostedWhite.rawValue,
         customBackdropFileName: String? = nil,
-        backdropFrostDensity: Double = 0.72
+        backdropFrostDensity: Double = 0.72,
+        rainIntensity: Double = 0.78
     ) {
         self.engineKindRaw = engineKindRaw
         self.openAIConfig = openAIConfig
@@ -55,6 +57,7 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         self.backdropPresetRaw = backdropPresetRaw
         self.customBackdropFileName = customBackdropFileName
         self.backdropFrostDensity = backdropFrostDensity
+        self.rainIntensity = rainIntensity
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,6 +75,7 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
             ?? BackdropPreset.pureFrostedWhite.rawValue
         customBackdropFileName = try c.decodeIfPresent(String.self, forKey: .customBackdropFileName)
         backdropFrostDensity = try c.decodeIfPresent(Double.self, forKey: .backdropFrostDensity) ?? 0.72
+        rainIntensity = try c.decodeIfPresent(Double.self, forKey: .rainIntensity) ?? 0.78
     }
 }
 

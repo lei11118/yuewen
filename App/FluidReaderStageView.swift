@@ -21,6 +21,8 @@ public struct FluidReaderStageView: View {
     @State private var inkDrawerOffset: CGSize = .zero
     @GestureState private var inkDrawerDrag: CGSize = .zero
     @State private var inkDrawerMorphProgress: CGFloat = 0.0
+    @State private var capsuleRippleDate: Date?
+    @State private var inkDrawerRippleDate: Date?
 
     public init(
         model: PrototypeWorkspaceModel,
@@ -406,7 +408,8 @@ public struct FluidReaderStageView: View {
                     LiquidPuddleSurface(
                         shear: capsuleDragTranslation,
                         accentTint: YuewenTheme.Colors.swissCobalt,
-                        seed: 0x4341_5053_554C
+                        seed: 0x4341_5053_554C,
+                        rippleDate: capsuleRippleDate
                     )
                 )
                 .gesture(
@@ -417,7 +420,8 @@ public struct FluidReaderStageView: View {
                         .onEnded { val in
                             let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
                             let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
-                            withAnimation(.spring(response: 0.42, dampingFraction: 0.74)) {
+                            capsuleRippleDate = Date()
+                            withAnimation(.spring(response: 0.44, dampingFraction: 0.70)) {
                                 capsulePosition = CGPoint(x: nx, y: ny)
                             }
                         }
@@ -430,7 +434,8 @@ public struct FluidReaderStageView: View {
 
     private var capsulePillBody: some View {
         Button {
-            withAnimation(.spring(response: 0.44, dampingFraction: 0.72)) {
+            capsuleRippleDate = Date()
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.70)) {
                 model.isCapsuleExpanded.toggle()
             }
         } label: {
@@ -623,7 +628,8 @@ public struct FluidReaderStageView: View {
                 cornerRadius: 14,
                 shear: inkDrawerDrag,
                 accentTint: YuewenTheme.Colors.swissCobalt,
-                rainSeed: 0x494E_4B44_5241
+                rainSeed: 0x494E_4B44_5241,
+                rippleDate: inkDrawerRippleDate
             )
         )
         .gesture(
@@ -634,11 +640,13 @@ public struct FluidReaderStageView: View {
                 .onEnded { val in
                     inkDrawerOffset.width += val.translation.width
                     inkDrawerOffset.height += val.translation.height
+                    inkDrawerRippleDate = Date()
                 }
         )
         .onAppear {
             inkDrawerMorphProgress = 0.0
-            withAnimation(.spring(response: 0.56, dampingFraction: 0.74)) {
+            inkDrawerRippleDate = Date()
+            withAnimation(.spring(response: 0.52, dampingFraction: 0.68)) {
                 inkDrawerMorphProgress = 0.90
             }
         }

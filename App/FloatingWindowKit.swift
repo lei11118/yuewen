@@ -21,6 +21,9 @@ public struct ResizableFloatingWindow<Content: View>: View {
     @GestureState private var liveDragDelta: CGSize = .zero
     @GestureState private var liveResizeDelta: CGSize = .zero
     @State private var morphProgress: CGFloat = 0.0
+    @State private var rippleDate: Date?
+    @State private var rippleOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    @State private var smoothedShear: CGSize = .zero
 
     public init(
         windowID: String,
@@ -112,11 +115,23 @@ public struct ResizableFloatingWindow<Content: View>: View {
                                 .updating($liveDragDelta) { value, state, _ in
                                     state = value.translation
                                 }
+                                .onChanged { value in
+                                    if smoothedShear == .zero {
+                                        rippleOrigin = CGPoint(x: 0.5, y: 0.16)
+                                        rippleDate = Date()
+                                    }
+                                    smoothedShear = value.translation
+                                }
                                 .onEnded { value in
                                     let origin = currentOffset ?? CGSize(width: defaultX, height: defaultY)
                                     let nextX = max(12, min(geo.size.width - clampedWidth - 12, origin.width + value.translation.width))
                                     let nextY = max(12, min(geo.size.height - clampedHeight - 12, origin.height + value.translation.height))
                                     currentOffset = CGSize(width: nextX, height: nextY)
+                                    rippleOrigin = CGPoint(x: 0.5, y: 0.22)
+                                    rippleDate = Date()
+                                    withAnimation(.spring(response: 0.52, dampingFraction: 0.68)) {
+                                        smoothedShear = .zero
+                                    }
                                 }
                         )
 
@@ -151,9 +166,11 @@ public struct ResizableFloatingWindow<Content: View>: View {
                     RigidToLiquidMorphSurface(
                         morphProgress: activeMorph,
                         cornerRadius: 16,
-                        shear: liveDragDelta,
+                        shear: isActivelyMoving ? liveDragDelta : smoothedShear,
                         accentTint: YuewenTheme.Colors.swissCobalt,
-                        rainSeed: UInt64(abs(windowID.hashValue))
+                        rainSeed: UInt64(abs(windowID.hashValue)),
+                        rippleDate: rippleDate,
+                        rippleOrigin: rippleOrigin
                     )
                 )
                 .overlay(alignment: .bottomTrailing) {
@@ -173,6 +190,8 @@ public struct ResizableFloatingWindow<Content: View>: View {
                                     let nextW = min(safeW, max(minSize.width, currentSize.width + value.translation.width))
                                     let nextH = min(safeH, max(minSize.height, currentSize.height + value.translation.height))
                                     currentSize = CGSize(width: nextW, height: nextH)
+                                    rippleOrigin = CGPoint(x: 0.88, y: 0.88)
+                                    rippleDate = Date()
                                 }
                         )
                 }
@@ -182,9 +201,11 @@ public struct ResizableFloatingWindow<Content: View>: View {
             }
             .coordinateSpace(name: "FloatingBounds_\(windowID)")
             .onAppear {
-                // 真实硬质到液态摊平水滴的开窗演变动画（0 -> 0.92）
+                // 真实硬质到液态摊平水滴的开窗演变动画（0 -> 0.92）与水滴汇聚涟漪
                 morphProgress = 0.0
-                withAnimation(.spring(response: 0.56, dampingFraction: 0.74)) {
+                rippleOrigin = CGPoint(x: 0.5, y: 0.5)
+                rippleDate = Date()
+                withAnimation(.spring(response: 0.52, dampingFraction: 0.68)) {
                     morphProgress = 0.92
                 }
             }

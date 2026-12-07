@@ -107,6 +107,7 @@ public final class PrototypeWorkspaceModel {
     public var backdropPreset: BackdropPreset = .pureFrostedWhite
     public var customBackdropFileName: String?
     public var backdropFrostDensity: Double = 0.72
+    public var rainIntensity: Double = 0.78
     public var customBackdropVersionToken: Int = 0
 
     // 可移动液态胶囊展开态 & 浮动交互面板开关
@@ -284,6 +285,7 @@ public final class PrototypeWorkspaceModel {
             self.backdropPreset = BackdropPreset(rawValue: storedPrefs.backdropPresetRaw) ?? .pureFrostedWhite
             self.customBackdropFileName = storedPrefs.customBackdropFileName
             self.backdropFrostDensity = storedPrefs.backdropFrostDensity
+            self.rainIntensity = storedPrefs.rainIntensity
             self.defaultExportFolderName = AppPreferencesStore.defaultExportFolderDisplayName()
         }
 
@@ -1525,7 +1527,8 @@ public final class PrototypeWorkspaceModel {
             gesturePreferences: gesturePreferences,
             backdropPresetRaw: backdropPreset.rawValue,
             customBackdropFileName: customBackdropFileName,
-            backdropFrostDensity: backdropFrostDensity
+            backdropFrostDensity: backdropFrostDensity,
+            rainIntensity: rainIntensity
         )
     }
 
@@ -1539,6 +1542,7 @@ public final class PrototypeWorkspaceModel {
         backdropPreset = BackdropPreset(rawValue: prefs.backdropPresetRaw) ?? .pureFrostedWhite
         customBackdropFileName = prefs.customBackdropFileName
         backdropFrostDensity = prefs.backdropFrostDensity
+        rainIntensity = prefs.rainIntensity
         persistPreferences()
     }
 
