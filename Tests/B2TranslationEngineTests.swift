@@ -269,4 +269,64 @@ final class B2TranslationEngineTests: XCTestCase {
             XCTAssertEqual(result?.contextText, item.context)
         }
     }
+
+    func testHoverLookupEngineSingleWordDualMeaningsAndPhraseDetection() {
+        let sentence = "The engineer walked along the river bank before dusk while observing central bank reserves."
+        let tokens = ["The", "engineer", "walked", "along", "the", "river", "bank", "before", "dusk", "while", "observing", "central", "bank", "reserves"]
+        var runs: [TextRun] = []
+        var cursorUTF16 = 0
+        var cursorX: CGFloat = 60
+
+        for tok in tokens {
+            let nsLen = (tok as NSString).length
+            let box = CGRect(x: cursorX, y: 500, width: CGFloat(nsLen) * 9.0, height: 18)
+            runs.append(
+                TextRun(
+                    id: "\(cursorUTF16)",
+                    text: tok,
+                    boundingBox: box,
+                    readingOrderIndex: runs.count,
+                    normalizedRange: UTF16Range(location: cursorUTF16, length: nsLen),
+                    readingRange: UTF16Range(location: cursorUTF16, length: nsLen),
+                    characterBounds: (0..<nsLen).map { i in
+                        CGRect(x: box.minX + CGFloat(i) * 9.0, y: box.minY, width: 9.0, height: 18.0)
+                    }
+                )
+            )
+            cursorUTF16 += nsLen + 1
+            cursorX += CGFloat(nsLen) * 9.0 + 6.0
+        }
+
+        let layer = PageTextLayer(
+            documentFingerprint: "hover-test",
+            pageIndex: 0,
+            sourceKind: .nativePDF,
+            normalizedText: sentence,
+            readingText: sentence,
+            runs: runs,
+            normalizedToReadingRuns: runs.map(\.normalizedRange),
+            extractionMs: 1.0,
+            ocrUsed: false
+        )
+
+        // 1. 悬停识别 "river bank" -> 自动识别为词组搭配，返回 2 个组成词各自的小窗定位 + 整体双轨释义
+        let riverMid = PDFPagePoint(x: runs[5].boundingBox.midX, y: runs[5].boundingBox.midY)
+        let phraseHit = HoverLookupEngine.resolveHover(at: riverMid, in: layer, documentFingerprint: "hover-test")
+        XCTAssertNotNil(phraseHit)
+        XCTAssertEqual(phraseHit?.kind, .phrase)
+        XCTAssertEqual(phraseHit?.spokenText.lowercased(), "river bank")
+        XCTAssertEqual(phraseHit?.wordItems.count, 2)
+        XCTAssertNotEqual(phraseHit?.wordItems[0].pageRect, phraseHit?.wordItems[1].pageRect)
+        XCTAssertNotEqual(phraseHit?.contextualTranslation, phraseHit?.dictionaryTranslation)
+
+        // 2. 悬停独立名词 "engineer" -> 返回单词双窗（上语境翻译、下词典翻译）
+        let engMid = PDFPagePoint(x: runs[1].boundingBox.midX, y: runs[1].boundingBox.midY)
+        let wordHit = HoverLookupEngine.resolveHover(at: engMid, in: layer, documentFingerprint: "hover-test")
+        XCTAssertNotNil(wordHit)
+        XCTAssertEqual(wordHit?.kind, .singleWord)
+        XCTAssertEqual(wordHit?.spokenText, "engineer")
+        XCTAssertEqual(wordHit?.wordItems.count, 1)
+        XCTAssertFalse(wordHit?.contextualTranslation.isEmpty ?? true)
+        XCTAssertFalse(wordHit?.dictionaryTranslation.isEmpty ?? true)
+    }
 }

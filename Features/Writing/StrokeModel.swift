@@ -6,6 +6,7 @@ import simd
 public enum StrokeBrushKind: String, Codable, CaseIterable, Sendable {
     case neutralPen = "neutralPen"
     case fountainPen = "fountainPen"
+    case brushPen = "brushPen"
     case graphitePencil = "graphitePencil"
     case highlighter = "highlighter"
 
@@ -13,6 +14,7 @@ public enum StrokeBrushKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .neutralPen: return "中性笔 (L1)"
         case .fountainPen: return "钢笔 (L2)"
+        case .brushPen: return "软毫毛笔 (L2)"
         case .graphitePencil: return "铅笔 (L2)"
         case .highlighter: return "荧光笔 (L1)"
         }
@@ -75,6 +77,12 @@ public struct StrokeRecord: Identifiable, Hashable, Codable, Sendable {
     public let alpha: CGFloat
     public var samples: [RawTouchSample]
     public var translationOffset: PDFPagePoint
+    /// 跨页连续书写时将各页切片关联为同一原子手势组，支持跨页整体撤销/重做。
+    public var groupID: UUID?
+
+    enum CodingKeys: String, CodingKey {
+        case id, pageIndex, brush, brushVersion, baseWidth, hexColor, alpha, samples, translationOffset, groupID
+    }
 
     public init(
         id: UUID = UUID(),
@@ -85,7 +93,8 @@ public struct StrokeRecord: Identifiable, Hashable, Codable, Sendable {
         hexColor: String,
         alpha: CGFloat,
         samples: [RawTouchSample],
-        translationOffset: PDFPagePoint = PDFPagePoint(x: 0, y: 0)
+        translationOffset: PDFPagePoint = PDFPagePoint(x: 0, y: 0),
+        groupID: UUID? = nil
     ) {
         self.id = id
         self.pageIndex = pageIndex
@@ -96,6 +105,21 @@ public struct StrokeRecord: Identifiable, Hashable, Codable, Sendable {
         self.alpha = alpha
         self.samples = samples
         self.translationOffset = translationOffset
+        self.groupID = groupID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        pageIndex = try c.decode(Int.self, forKey: .pageIndex)
+        brush = try c.decode(StrokeBrushKind.self, forKey: .brush)
+        brushVersion = try c.decode(Int.self, forKey: .brushVersion)
+        baseWidth = try c.decode(CGFloat.self, forKey: .baseWidth)
+        hexColor = try c.decode(String.self, forKey: .hexColor)
+        alpha = try c.decode(CGFloat.self, forKey: .alpha)
+        samples = try c.decode([RawTouchSample].self, forKey: .samples)
+        translationOffset = try c.decodeIfPresent(PDFPagePoint.self, forKey: .translationOffset) ?? PDFPagePoint(x: 0, y: 0)
+        groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
     }
 
     public func translatedPoint(for sample: RawTouchSample) -> PDFPagePoint {
@@ -284,11 +308,13 @@ public enum StrokeGeometryBuilder {
             )
 
             // 笔锋起收锥度与微粒修饰
-            if (brush == .neutralPen || brush == .fountainPen) && deduped.count >= 2 {
+            if (brush == .neutralPen || brush == .fountainPen || brush == .brushPen) && deduped.count >= 2 {
                 if i == 0 {
-                    width *= (brush == .fountainPen ? 0.48 : 0.68)
+                    let startTaper: CGFloat = brush == .brushPen ? 0.34 : (brush == .fountainPen ? 0.46 : 0.70)
+                    width *= startTaper
                 } else if i == deduped.count - 1 && predictedTail.isEmpty {
-                    width *= (brush == .fountainPen ? 0.36 : 0.58)
+                    let endTaper: CGFloat = brush == .brushPen ? 0.26 : (brush == .fountainPen ? 0.34 : 0.56)
+                    width *= endTaper
                 }
             } else if brush == .graphitePencil {
                 let grain = 0.90 + 0.14 * abs(sin(pt.x * 1.13 + pt.y * 0.91))
@@ -513,11 +539,18 @@ public enum StrokeGeometryBuilder {
         case .fountainPen:
             let clampedForce = max(0.06, min(1.0, force))
             let nibAngle = (.pi / 4.0) + roll
-            let directionalRatio = 0.42 + 0.68 * abs(sin(directionAngle - nibAngle))
-            let pressureFactor = 0.46 + 1.12 * pow(clampedForce, 0.78)
+            let directionalRatio = 0.40 + 0.72 * abs(sin(directionAngle - nibAngle))
+            let pressureFactor = 0.42 + 1.18 * pow(clampedForce, 0.72)
             let speedNorm = min(1.0, speed / 1200.0)
-            let speedFactor = 1.0 - 0.24 * speedNorm
-            return max(0.7, baseWidth * 1.18 * directionalRatio * pressureFactor * speedFactor)
+            let speedFactor = 1.0 - 0.26 * speedNorm
+            return max(0.7, baseWidth * 1.22 * directionalRatio * pressureFactor * speedFactor)
+        case .brushPen:
+            let clampedForce = max(0.04, min(1.0, force))
+            let pressureFactor = 0.28 + 1.56 * pow(clampedForce, 0.64)
+            let speedNorm = min(1.0, speed / 1100.0)
+            let speedFactor = 1.0 - 0.34 * speedNorm
+            let tiltSpread = 1.0 + max(0.0, (1.1 - altitude) * 0.42)
+            return max(0.75, baseWidth * 1.48 * pressureFactor * speedFactor * tiltSpread)
         case .graphitePencil:
             let clampedForce = max(0.05, min(1.0, force))
             let tiltShading = 1.0 + max(0.0, (1.15 - altitude) * 1.35)

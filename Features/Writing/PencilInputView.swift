@@ -280,6 +280,16 @@ public final class PencilCanvasView: UIView {
         return super.hitTest(point, with: event)
     }
 
+    public func updateRenderZoomScale(_ zoomScale: CGFloat) {
+        let baseScale = window?.screen.scale ?? UIScreen.main.scale
+        let targetScale = min(6.0, max(baseScale, baseScale * max(1.0, zoomScale)))
+        if abs(mtkView.contentScaleFactor - targetScale) > 0.25 {
+            mtkView.contentScaleFactor = targetScale
+            renderer.invalidateCommittedCache()
+            scheduleRender()
+        }
+    }
+
     public func syncFromEditor(forceInvalidate: Bool = false) {
         let pageStrokes = editor.strokes.filter { $0.pageIndex == pageIndex }
         let selectedIDs = editor.selectedStrokeIDs
@@ -339,7 +349,7 @@ public final class PencilCanvasView: UIView {
         let pagePoint = convertTouchToPagePoint(touch)
 
         switch toolMode {
-        case .neutralPen, .fountainPen, .graphitePencil, .highlighter:
+        case .neutralPen, .fountainPen, .brushPen, .graphitePencil, .highlighter:
             let brush = toolMode.brushKind ?? .neutralPen
             let colorHex = toolMode == .highlighter ? "#FACC15" : brushHexColor
             let alpha: CGFloat
@@ -388,7 +398,7 @@ public final class PencilCanvasView: UIView {
         let pagePoint = convertTouchToPagePoint(touch)
 
         switch toolMode {
-        case .neutralPen, .fountainPen, .graphitePencil, .highlighter:
+        case .neutralPen, .fountainPen, .brushPen, .graphitePencil, .highlighter:
             guard var stroke = activeStroke else { return }
             let newSamples = extractCoalescedSamples(touch: touch, event: event)
             stroke.samples.append(contentsOf: newSamples)
@@ -431,7 +441,7 @@ public final class PencilCanvasView: UIView {
         }
 
         switch toolMode {
-        case .neutralPen, .fountainPen, .graphitePencil, .highlighter:
+        case .neutralPen, .fountainPen, .brushPen, .graphitePencil, .highlighter:
             guard var stroke = activeStroke else { return }
             let finalSamples = extractCoalescedSamples(touch: touch, event: event)
             stroke.samples.append(contentsOf: finalSamples)

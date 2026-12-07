@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct BackupAndSettingsSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
-    let onOpenLabB2: () -> Void
     var onClose: () -> Void = {}
 
     @State private var apiKeyInput: String = KeychainStore.readSecret(account: ContextTranslationEngine.apiKeyAccount) ?? ""
@@ -12,7 +11,6 @@ struct BackupAndSettingsSheet: View {
     @State private var showingRestorePicker = false
     @State private var shareFileURL: URL?
     @State private var isWorkingBackup = false
-    @State private var showDeveloperTools = false
 
     var body: some View {
         Form {
@@ -222,13 +220,11 @@ struct BackupAndSettingsSheet: View {
                 Task { await model.translationEngine.purgeTemporaryCacheOnly() }
             }
 
-            DisclosureGroup("开发者工程工具", isExpanded: $showDeveloperTools) {
-                Button("打开工程验证台（B1/B2/B3）") {
-                    onOpenLabB2()
-                }
+            Button("重跑当前页 OCR 文字重提取") {
+                Task { await model.rerunOCRForCurrentPage() }
             }
         } header: {
-            swissSectionHeader("04 / PRIVACY & DIAGNOSTICS", subtitle: "隐私存储与调试")
+            swissSectionHeader("04 / PRIVACY & OCR", subtitle: "本地隐私与识别重建")
         }
         .listRowBackground(YuewenTheme.Colors.paperSurface)
     }

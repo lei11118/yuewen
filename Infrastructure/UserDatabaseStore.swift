@@ -25,6 +25,15 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
     public var sourceLanguageOverride: String
     public var ocrLanguages: [String]
     public var gesturePreferences: PencilGesturePreferences
+    public var backdropPresetRaw: String
+    public var customBackdropFileName: String?
+    public var backdropFrostDensity: Double
+
+    enum CodingKeys: String, CodingKey {
+        case engineKindRaw, openAIConfig, targetLanguage, sourceLanguageOverride
+        case ocrLanguages, gesturePreferences
+        case backdropPresetRaw, customBackdropFileName, backdropFrostDensity
+    }
 
     public init(
         engineKindRaw: String = TranslationEngineKind.systemAppleTranslation.rawValue,
@@ -32,7 +41,10 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         targetLanguage: String = "zh-Hans",
         sourceLanguageOverride: String = "auto",
         ocrLanguages: [String] = ["en-US", "zh-Hans"],
-        gesturePreferences: PencilGesturePreferences = PencilGesturePreferences()
+        gesturePreferences: PencilGesturePreferences = PencilGesturePreferences(),
+        backdropPresetRaw: String = BackdropPreset.pureFrostedWhite.rawValue,
+        customBackdropFileName: String? = nil,
+        backdropFrostDensity: Double = 0.72
     ) {
         self.engineKindRaw = engineKindRaw
         self.openAIConfig = openAIConfig
@@ -40,6 +52,26 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         self.sourceLanguageOverride = sourceLanguageOverride
         self.ocrLanguages = ocrLanguages
         self.gesturePreferences = gesturePreferences
+        self.backdropPresetRaw = backdropPresetRaw
+        self.customBackdropFileName = customBackdropFileName
+        self.backdropFrostDensity = backdropFrostDensity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        engineKindRaw = try c.decodeIfPresent(String.self, forKey: .engineKindRaw)
+            ?? TranslationEngineKind.systemAppleTranslation.rawValue
+        openAIConfig = try c.decodeIfPresent(OpenAIAPIConfiguration.self, forKey: .openAIConfig)
+            ?? OpenAIAPIConfiguration()
+        targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? "zh-Hans"
+        sourceLanguageOverride = try c.decodeIfPresent(String.self, forKey: .sourceLanguageOverride) ?? "auto"
+        ocrLanguages = try c.decodeIfPresent([String].self, forKey: .ocrLanguages) ?? ["en-US", "zh-Hans"]
+        gesturePreferences = try c.decodeIfPresent(PencilGesturePreferences.self, forKey: .gesturePreferences)
+            ?? PencilGesturePreferences()
+        backdropPresetRaw = try c.decodeIfPresent(String.self, forKey: .backdropPresetRaw)
+            ?? BackdropPreset.pureFrostedWhite.rawValue
+        customBackdropFileName = try c.decodeIfPresent(String.self, forKey: .customBackdropFileName)
+        backdropFrostDensity = try c.decodeIfPresent(Double.self, forKey: .backdropFrostDensity) ?? 0.72
     }
 }
 

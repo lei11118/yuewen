@@ -85,13 +85,13 @@ public struct EPUBReaderView: View {
                                                     onSpeakSelection: { txt in
                                                         model.speakSelectionText(txt)
                                                     },
-                                                    onSaveToKnowledge: { snippet, fullCtx in
+                                                    onEditSelection: { snippet, fullCtx in
                                                         model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: ch.index)
-                                                        _ = model.captureSelectionAsKnowledgeNode()
+                                                        model.beginEditingCurrentSelection()
                                                     },
-                                                    onSaveToMemory: { snippet, fullCtx in
-                                                        model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: ch.index)
-                                                        _ = model.createMemoryCardFromSelection()
+                                                    onQuerySelection: { snippet in
+                                                        model.selectCustomTextSnippet(snippet, context: para, pageIndex: ch.index)
+                                                        model.queryCurrentSelection()
                                                     },
                                                     onSelectionChanged: { snippet, fullCtx in
                                                         liveSnippet = snippet
@@ -185,25 +185,32 @@ public struct EPUBReaderView: View {
                                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                                             .lineLimit(1)
 
-                                        Button("翻译") {
-                                            model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
-                                        }
-                                        .buttonStyle(SwissButtonStyle(.signal, compact: true))
-
                                         Button("复制") {
                                             UIPasteboard.general.string = liveSnippet
                                         }
                                         .buttonStyle(SwissButtonStyle(.outline, compact: true))
 
-                                        Button("入智库") {
+                                        Button("翻译") {
                                             model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
-                                            _ = model.captureSelectionAsKnowledgeNode()
+                                            model.openDetailTranslationForSelection()
+                                        }
+                                        .buttonStyle(SwissButtonStyle(.signal, compact: true))
+
+                                        Button("编辑") {
+                                            model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
+                                            model.beginEditingCurrentSelection()
                                         }
                                         .buttonStyle(SwissButtonStyle(.outline, compact: true))
 
-                                        Button("制卡") {
+                                        Button("查询") {
                                             model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
-                                            _ = model.createMemoryCardFromSelection()
+                                            model.queryCurrentSelection()
+                                        }
+                                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
+
+                                        Button("共享") {
+                                            model.selectCustomTextSnippet(liveSnippet, context: liveContext, pageIndex: safeIdx)
+                                            model.shareCurrentSelection()
                                         }
                                         .buttonStyle(SwissButtonStyle(.outline, compact: true))
                                     }
@@ -218,7 +225,7 @@ public struct EPUBReaderView: View {
                     }
 
                     if !isWide && showTOCFloatingWindow {
-                        FloatingResizableWindow(
+                        ResizableFloatingWindow(
                             windowID: "epubTOC",
                             title: "章节目录",
                             minSize: CGSize(width: 240, height: 220),

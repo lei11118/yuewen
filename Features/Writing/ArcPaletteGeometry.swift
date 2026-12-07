@@ -46,8 +46,8 @@ public struct PencilGesturePreferences: Codable, Hashable, Sendable {
 
 /// 内圈 9 槽主力书写与批注工具（按视频几何测量 `R_inner = 90pt`，每槽精准步进 `27°`）：
 /// - 初始居中显露 `[2, 3, 4, 5]`（中性笔、荧光笔、墨迹调色、套索，覆盖 `[-198°, -90°]`）；
-/// - 笔尖顺时针沿上沿 `-90°` 扫掠，渐次展开 `[6, 7, 8]`（几何规整、聚焦标尺、橡皮）；
-/// - 笔尖逆时针沿下沿 `-198°` 扫掠，渐次展开 `[1, 0]`（铅笔/笔刷、墨玉钢笔）。
+/// - 笔尖顺时针沿上沿 `-90°` 扫掠，渐次展开 `[6, 7, 8]`（几何规整、石墨铅笔、橡皮）；
+/// - 笔尖逆时针沿下沿 `-198°` 扫掠，渐次展开 `[1, 0]`（书法毛笔、墨玉钢笔）。
 public enum ArcPaletteSlotKind: String, CaseIterable, Identifiable, Sendable {
     case fountainPen = "fountainPen"
     case brushPen = "brushPen"
@@ -64,24 +64,24 @@ public enum ArcPaletteSlotKind: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .fountainPen: return "钢笔"
-        case .brushPen: return "铅笔"
+        case .brushPen: return "毛笔"
         case .neutralPen: return "中性笔"
         case .highlighter: return "荧光笔"
         case .inkColor: return "换色"
         case .lasso: return "套索"
         case .geometryAssist: return "规整"
-        case .precisionTarget: return "聚焦"
+        case .precisionTarget: return "铅笔"
         case .eraser: return "橡皮"
         }
     }
 }
 
-/// 外圈左上方 5 枚固定功能翼（与内圈共圆心 `R_outer = 146pt`，每槽精准步进 `17°`）：
-/// 撤销 `↺`、重做 `↻`、自由遮挡框选 `[ ]`、阅读取词译注 `字|I`、笔迹调参 `☰`。
+/// 外圈左上方 5 枚固定通用功能翼（与内圈共圆心 `R_outer = 146pt`，每槽精准步进 `17°`）：
+/// 撤销 `↺`、重做 `↻`、物理光学直尺 `📏`、阅读选词 `字|I`、笔迹调参 `☰`。
 public enum ArcPaletteOuterSlotKind: String, CaseIterable, Identifiable, Sendable {
     case undo = "undo"
     case redo = "redo"
-    case regionCapture = "regionCapture"
+    case rulerToggle = "rulerToggle"
     case readSelect = "readSelect"
     case paletteTune = "paletteTune"
 
@@ -91,8 +91,8 @@ public enum ArcPaletteOuterSlotKind: String, CaseIterable, Identifiable, Sendabl
         switch self {
         case .undo: return "撤销"
         case .redo: return "重做"
-        case .regionCapture: return "遮挡框选"
-        case .readSelect: return "选词译注"
+        case .rulerToggle: return "物理直尺"
+        case .readSelect: return "选词阅读"
         case .paletteTune: return "墨色线宽"
         }
     }
@@ -184,6 +184,16 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
     public var isFullCircleCompleted: Bool {
         trailingExtensionDegrees >= Self.maxTrailingExtension - 2.0
             && leadingExtensionDegrees >= Self.maxLeadingExtension - 2.0
+    }
+
+    public var hasExtendedWings: Bool {
+        trailingExtensionDegrees > 1.0 || leadingExtensionDegrees > 1.0
+    }
+
+    public var isHoveringExtendedWing: Bool {
+        if isHoveringEdgeZone { return true }
+        guard let hoveredSlotIndex else { return false }
+        return !Self.initialVisibleIndices.contains(hoveredSlotIndex)
     }
 
     public mutating func open(at rawPoint: CGPoint, within containerBounds: CGRect) {

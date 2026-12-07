@@ -4,6 +4,7 @@ import Foundation
 public enum WritingToolMode: String, CaseIterable, Identifiable, Sendable {
     case neutralPen = "neutralPen"
     case fountainPen = "fountainPen"
+    case brushPen = "brushPen"
     case graphitePencil = "graphitePencil"
     case highlighter = "highlighter"
     case eraser = "eraser"
@@ -15,6 +16,7 @@ public enum WritingToolMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .neutralPen: return "中性笔"
         case .fountainPen: return "钢笔"
+        case .brushPen: return "毛笔"
         case .graphitePencil: return "铅笔"
         case .highlighter: return "荧光笔"
         case .eraser: return "橡皮擦"
@@ -26,6 +28,7 @@ public enum WritingToolMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .neutralPen: return .neutralPen
         case .fountainPen: return .fountainPen
+        case .brushPen: return .brushPen
         case .graphitePencil: return .graphitePencil
         case .highlighter: return .highlighter
         case .eraser, .lasso: return nil
@@ -35,6 +38,7 @@ public enum WritingToolMode: String, CaseIterable, Identifiable, Sendable {
 
 private enum StrokeCommand {
     case add(StrokeRecord)
+    case addGroup([StrokeRecord])
     case remove([(index: Int, stroke: StrokeRecord)])
     case move(ids: Set<UUID>, delta: PDFPagePoint)
 }
@@ -58,6 +62,19 @@ public final class StrokeEditor {
         guard !stroke.samples.isEmpty else { return }
         strokes.append(stroke)
         undoStack.append(.add(stroke))
+        redoStack.removeAll()
+    }
+
+    /// 跨页连续书写产生多页分片时，将整组切片作为单一手势入栈（Undo/Redo 一次还原整笔）。
+    public func addStrokeGroup(_ group: [StrokeRecord]) {
+        let nonEmpty = group.filter { !$0.samples.isEmpty }
+        guard !nonEmpty.isEmpty else { return }
+        if nonEmpty.count == 1 {
+            addStroke(nonEmpty[0])
+            return
+        }
+        strokes.append(contentsOf: nonEmpty)
+        undoStack.append(.addGroup(nonEmpty))
         redoStack.removeAll()
     }
 
@@ -156,6 +173,11 @@ public final class StrokeEditor {
             strokes.removeAll { $0.id == stroke.id }
             selectedStrokeIDs.remove(stroke.id)
             redoStack.append(.add(stroke))
+        case .addGroup(let group):
+            let ids = Set(group.map(\.id))
+            strokes.removeAll { ids.contains($0.id) }
+            selectedStrokeIDs.subtract(ids)
+            redoStack.append(.addGroup(group))
         case .remove(let items):
             for item in items.sorted(by: { $0.index < $1.index }) {
                 let targetIdx = min(item.index, strokes.count)
@@ -177,6 +199,9 @@ public final class StrokeEditor {
         case .add(let stroke):
             strokes.append(stroke)
             undoStack.append(.add(stroke))
+        case .addGroup(let group):
+            strokes.append(contentsOf: group)
+            undoStack.append(.addGroup(group))
         case .remove(let items):
             let ids = Set(items.map { $0.1.id })
             strokes.removeAll { ids.contains($0.id) }

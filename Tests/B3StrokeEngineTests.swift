@@ -239,6 +239,107 @@ final class B3StrokeEngineTests: XCTestCase {
         XCTAssertFalse(ccwPalette.isSlotRevealed(0))
         _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -238.5), isPencilHover: true)
         XCTAssertTrue(ccwPalette.isSlotRevealed(0))
+
+        // 5. 验证外圈含物理直尺 (.rulerToggle) 且离开延伸区后自动触发缩回
+        XCTAssertEqual(
+            palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -144.0, radius: ArcPaletteStateMachine.outerRadius))?.kind,
+            .rulerToggle
+        )
+        _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -22.5), isPencilHover: true)
+        XCTAssertTrue(palette.hasExtendedWings)
+        _ = palette.updatePencilHover(at: CGPoint(x: 920, y: 900), isPencilHover: true)
+        XCTAssertFalse(palette.isHoveringExtendedWing)
+    }
+
+    func testPhysicalRulerInfiniteRailsDetentsAndPencilEdgeSnap() {
+        var ruler = PhysicalRulerState(
+            isVisible: true,
+            center: CGPoint(x: 500, y: 400),
+            angleRadians: PhysicalRulerState.snappedAngleWithDetent(44.2 * .pi / 180.0),
+            rulerThickness: 78,
+            snapDistance: 26
+        )
+        // 44.2° 落在 45° 磁吸角阈值 2.6° 内，自动归整为 45°
+        XCTAssertEqual(ruler.angleRadians * 180.0 / .pi, 45.0, accuracy: 0.01)
+        XCTAssertEqual(ruler.formattedAngleText, "45°")
+
+        let viewport = CGRect(x: 0, y: 0, width: 1024, height: 1366)
+        let diag = hypot(viewport.width, viewport.height)
+        let topRail = ruler.infiniteRailEndpoints(inside: viewport, edge: .top)
+        let topLen = hypot(topRail.end.x - topRail.start.x, topRail.end.y - topRail.start.y)
+        XCTAssertGreaterThan(topLen, diag * 2.0, "无限直尺边界长度必须远超视口对角线")
+
+        XCTAssertTrue(ruler.hitTestRulerBody(at: CGPoint(x: 500, y: 400)))
+        XCTAssertFalse(ruler.hitTestRulerBody(at: CGPoint(x: 100, y: 900)))
+
+        // 设为水平 0° 验证上下导轨精确定向吸附
+        ruler.angleRadians = 0
+        // center.y=400, thickness=78 => top rail y=361, nibClearance=2 => snapped y=359
+        let nearTop = CGPoint(x: 610, y: 350)
+        let snap = ruler.snapPencilPoint(nearTop)
+        XCTAssertEqual(snap?.railEdge, .top)
+        XCTAssertEqual(snap?.snappedPoint.x ?? 0, 610, accuracy: 0.01)
+        XCTAssertEqual(snap?.snappedPoint.y ?? 0, 359, accuracy: 0.01)
+
+        // 远离直尺 80pt 时不吸附
+        XCTAssertNil(ruler.snapPencilPoint(CGPoint(x: 610, y: 260)))
+    }
+
+    func testCrossPageStrokeGroupAtomicUndoRedoAndBrushPen() throws {
+        let editor = StrokeEditor()
+        let gid = UUID()
+        let page0Slice = StrokeRecord(
+            pageIndex: 0,
+            brush: .brushPen,
+            baseWidth: 2.6,
+            hexColor: "#1E5494",
+            alpha: 1.0,
+            samples: [
+                RawTouchSample(point: PDFPagePoint(x: 120, y: 40), timestamp: 0.01, force: 0.3),
+                RawTouchSample(point: PDFPagePoint(x: 130, y: 12), timestamp: 0.02, force: 0.9)
+            ],
+            groupID: gid
+        )
+        let page1Slice = StrokeRecord(
+            pageIndex: 1,
+            brush: .brushPen,
+            baseWidth: 2.6,
+            hexColor: "#1E5494",
+            alpha: 1.0,
+            samples: [
+                RawTouchSample(point: PDFPagePoint(x: 130, y: 780), timestamp: 0.02, force: 0.9),
+                RawTouchSample(point: PDFPagePoint(x: 140, y: 740), timestamp: 0.03, force: 0.4)
+            ],
+            groupID: gid
+        )
+
+        let dense = StrokeGeometryBuilder.buildDenseCurveNodes(
+            samples: page0Slice.samples,
+            brush: .brushPen,
+            baseWidth: 2.6
+        ) { $0.cgPoint }
+        XCTAssertGreaterThan(dense.count, 4)
+
+        editor.addStrokeGroup([page0Slice, page1Slice])
+        XCTAssertEqual(editor.strokes.count, 2)
+        XCTAssertTrue(editor.canUndo)
+
+        // 单次撤销将跨越 2 页的连续笔迹组完整撤回
+        editor.undo()
+        XCTAssertEqual(editor.strokes.count, 0)
+        XCTAssertTrue(editor.canRedo)
+
+        editor.redo()
+        XCTAssertEqual(editor.strokes.count, 2)
+        XCTAssertEqual(editor.strokes[0].groupID, gid)
+        XCTAssertEqual(editor.strokes[1].groupID, gid)
+
+        // 向后兼容不带 groupID 的历史 JSON 笔迹数据
+        let legacyJSON = """
+        {"id":"\(UUID().uuidString)","pageIndex":0,"brush":"neutralPen","brushVersion":1,"baseWidth":2.4,"hexColor":"#1B232E","alpha":1.0,"samples":[],"translationOffset":{"x":0,"y":0}}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(StrokeRecord.self, from: legacyJSON)
+        XCTAssertNil(decoded.groupID)
     }
 
     private func pointOnRing(center: CGPoint, angleDeg: CGFloat, radius: CGFloat = ArcPaletteStateMachine.innerRadius) -> CGPoint {

@@ -1,28 +1,27 @@
-# 跃文 Yuewen · Swiss International Design System (`Neue Grafik`)
+# 跃文 Yuewen V5.0 · 磨砂雨水玻璃与液态水滴设计系统 (`Frosted Rain Glass & Puddled Liquid`)
 
-## 1. Aesthetic Direction & Lineage
-- **Movement**: Swiss International Typographic Style (*Internationaler Typografischer Stil* / *Neue Grafik*), synthesizing **Josef Müller-Brockmann**'s asymmetric mathematical grid, **Massimo Vignelli**'s structural hairline rules & color blocking, and **Dieter Rams / Braun**'s austere matte precision instrumentation.
-- **Exception (Preserved Component)**: The dual-concentric **Arc Tool Palette** (`App/ArcToolPaletteView.swift` & `Features/Writing/ArcPaletteGeometry.swift`) preserves exact video geometry (`innerRadius = 90pt`, `outerRadius = 146pt`, `discDiameter = 38pt`) with zero drop shadows (`shadow(radius: 0)`).
+## 1. 核心视觉哲学
+- **纯净焦点（Clean Canvas First）**：阅读舞台 100% 让位予文献与自研矢量墨迹；移除一切常驻顶栏、底栏与非核心功能面板。
+- **材质二元论（Material Dualism）**：
+  1. **非移动 UI 组件 → 硬质雨水玻璃（`HardRainGlassSurface`）**：高明度白色磨砂透底、锋利 45° 光敏斜切高光边线，以及覆盖外表面的微细雨痕与飞溅微水珠（保证内部排版高对比度易读）。
+  2. **可自由移动 UI 组件 → 摊平液态水滴（`LiquidPuddleSurface`）**：非普通球形泡泡，而是如同有形状地自然摊附在玻璃上的一汪有机液体——多谐波表面张力轮廓、拖拽粘性形变、月牙内反射焦散亮边。
+- **真实物理相变（`RigidToLiquidMorphContainer`）**：任何组件从「固定硬质玻璃态 (`phase = 0.0`)」切换或拖拽脱离为「自由移动液态水滴态 (`phase = 1.0`)」时，边缘轮廓由直线斜切平滑插值为流体样条，散落雨水粒子沿法向向液面边缘汇聚融并，并伴有流体阻尼回弹。
 
-## 2. Color Tokens (`App/YuewenTheme.swift`)
-| Token | Light | Dark | Usage |
-| :--- | :--- | :--- | :--- |
-| `deskBackground` | `#F4F4F2` Matte Warm Stone | `#0A0A0B` Obsidian | Workspace field, EPUB / PDF reader ground |
-| `paperSurface` | `#FFFFFF` Pure Paper | `#121214` Graphite | Masthead, sidebars, inspector drawer, form rows |
-| `elevatedCard` | `#FFFFFF` Pure Paper | `#161618` Deep Charcoal | Active studio broadsheet, card stacks, floating windows |
-| `primaryText` | `#0E0E10` Pitch Ink | `#F5F5F3` Paper White | Primary headings, body copy, `1pt–1.5pt` borders, primary controls |
-| `secondaryText` | `#5E5E66` Neutral Slate | `#9898A0` Steel | Monospaced indices, metadata labels |
-| `swissRed` | `#E10600` International Signal Red | `#FF3B30` | Active navigation underlines, active badges, live selection handles, FSRS `重来`, active toggles |
-| `swissCobalt` | `#0047BB` Bauhaus Cobalt | `#4D8BFF` | Academic secondary badges, Pencil-touch indicators, FSRS `轻松` |
-| `hairlineBorder` | `#D4D4D0` | `#2E2E32` | Structural grid hairlines & dividers |
+## 2. 色彩与背景体系（`App/YuewenTheme.swift` & `App/FluidGlassSystem.swift`）
+- **画布底层（`FrostedPaperBackdropView`）**：
+  - 用户可自定义背景：支持内置 4 组氛围预设（雪白磨砂 `#F5F6F8`、雨后微光 `#EAF1F7`、青瓷淡雾 `#EAF0ED`、暮岚夜读 `#161C24`）及用户自定义相册照片背景，上覆程序生成的白色细腻磨砂颗粒纹理（White Frosted Micro-Grain）。
+- **语义交互色**：
+  - 主文本：`UIColor.label` / `#14171C`（深色模式 `#F4F6F9`）
+  - 主强调（墨青雨点 / 选中焦点）：`#0F62FE` 澄净钴蓝与 `#115E59` 深雨青
+  - 语音/悬停活跃提示：`#D9381E` 朱红微标（仅用于极小指示与录音态）
 
-## 3. Typography & Hierarchy
-- **Display & Headings**: System Neo-Grotesk sans-serif (`SF Pro Display` / `PingFang SC`), `.black` weight, negative tracking (`-0.8pt` to `-1.2pt`) up to `36pt`.
-- **Technical Indices & Metrics**: System `.monospaced` bold uppercase prefixes (`01 阅览`, `02 / ARCHIVE`, `03 / KNOWLEDGE`, `04 / MEMORY`, `PAGE 01 / 01`, tabular `03`).
-- **Editorial Reading Surfaces**: Dedicated PDF canvas and EPUB body paragraphs (`SelectableEditorialTextView`) support user-toggleable serif/sans body typography for extended comfort.
-
-## 4. Layout & Component Geometry
-- **Zero-Radius Strictness**: Every button, masthead tab, document chip, segmented control, search field, occlusion box, index card, and floating window uses **`0pt` corner radius** with crisp `1pt`–`1.5pt` borders and **zero blur shadows**.
-- **Masthead (`YuewenTopMasthead`)**: `44pt` Swiss top strip with inverted `跃 ■` mark, `01–04` numbered tabs with `3pt` `#E10600` underline, square mode toggles (`阅读 | 书写`), and `1.5pt solid #0E0E10` bottom rule.
-- **Floating Windows (`FloatingResizableWindow`)**: Matte rectangular containers with a `1.5pt solid #0E0E10` frame, inverted `#0E0E10` header strip featuring an `8×8pt` `#E10600` square mark, freely draggable/resizable on screen, and crisp `ResizeCornerGrip` in lower-right.
-- **Unified Primitives (`App/YuewenTheme.swift`)**: `SwissButtonStyle` (`.primary`, `.signal`, `.cobalt`, `.outline`, `.ghost`), `SwissSegmentedBar`, `SwissRule`, `YuewenPaperCard`, `YuewenBadge`, `YuewenEmptyState`.
+## 3. 核心交互映射
+| 场景 | 材质形态 | 关键行为 |
+| :--- | :--- | :--- |
+| 首页与「打开资料」主卡 | **硬质雨水玻璃** | 白色磨砂底 + 自定义背景 + 一键打开文件列表/导入本地资料 |
+| 阅读唯一胶囊 (`reader.capsule`) | **液态水滴（可随意拖动）** | 显示文档简称/页码/笔刷色；点击向外放射展开工具面板并演示相变动画 |
+| 放射展开的工具面板 / 设置 | **硬质雨水玻璃 → 可拖拽液化** | 点击固定使用硬质雨水玻璃；拖拽脱离窗口即时液化为自由水洼浮窗 |
+| Pencil 悬停单字 / 词组浮窗 | **自适应双层水滴浮窗** | 单词：上「语境翻译」下「词典翻译」；词组：每词顶端小窗 + 顶部总大窗；此时 Squeeze 朗读 |
+| 手指双击 / 长按拖选工具条 | **液态水滴浮条** | 位于选区正上方：`复制 · 翻译 · 编辑 · 查询 · 共享` |
+| 自研物理光学直尺 (`PhysicalRulerView`) | **Metal 实时折射亚克力玻璃尺** | 无限长延展，单指拖动、双指旋转并在两指间实时显示角度，贴缘吸附绘制 |
+| 同心双层工具弧盘 (`ArcToolPaletteOverlayView`) | **磨砂硬质圆片（零阴影）** | Pencil 非悬停文字时按捏召唤；外层通用（含撤销/重做/尺子），内层边缘悬停伸展、离开自动缩回 |

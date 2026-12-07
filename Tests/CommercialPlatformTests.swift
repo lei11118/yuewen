@@ -322,7 +322,7 @@ final class CommercialPlatformTests: XCTestCase {
         let decodedEntries = try PureZIPArchive.decode(deflatedZIP)
         XCTAssertEqual(decodedEntries["chapter.txt"], rawPayload)
 
-        // 2. 端到端 PrototypeWorkspaceModel 完整商业工作流：多文档标签切换 -> EPUB 点词 -> 摘录智库 -> FSRS 记忆 -> 检索 -> 重载持久恢复
+        // 2. 端到端 PrototypeWorkspaceModel V5.0 完整商业工作流：多文档导入切换 -> 跨页笔迹持久化 -> 选词编辑词典 -> 检索 -> 背景偏好冷启动恢复
         let dbURL = dir.appendingPathComponent("e2e_workspace.sqlite")
         let assetsDir = dir.appendingPathComponent("Assets", isDirectory: true)
         let model = PrototypeWorkspaceModel(
@@ -330,6 +330,7 @@ final class CommercialPlatformTests: XCTestCase {
             assetsDirectory: assetsDir,
             shouldLoadDefaults: false
         )
+        XCTAssertFalse(model.isReaderActive, "冷启动默认进入极简打开资料首页")
         XCTAssertEqual(model.openTabs.count, 1)
 
         // 切换到第 2 篇 PDF 标签并验证切换与关闭
@@ -340,7 +341,7 @@ final class CommercialPlatformTests: XCTestCase {
             XCTAssertEqual(model.activeTabID, firstTabID)
         }
 
-        // 加载内置 EPUB、选词并闭环创建知识节点与 FSRS 记忆卡
+        // 加载内置 EPUB、选词编辑并保存到个人词典
         let epubData = EPUBDocumentService.buildSampleEPUBData(
             title: "Commercial E2E & Notes",
             author: "Yuewen",
@@ -352,27 +353,27 @@ final class CommercialPlatformTests: XCTestCase {
         try epubData.write(to: epubURL)
         model.importExternalDocument(from: epubURL, folderName: "商业闭环")
         XCTAssertEqual(model.currentMediaFormat, .epub)
+        XCTAssertTrue(model.isReaderActive, "打开资料或导入后应直接进入纯净阅读界面")
 
         model.selectWordInEPUB(
             word: "Synergistic",
             contextSentence: "Synergistic retrieval cements durable abstractions.",
             chapterIndex: 0
         )
-        let node = model.captureSelectionAsKnowledgeNode(title: "Synergistic Retrieval", commentary: "协同提取笔记")
-        XCTAssertNotNil(node)
-        let card = model.createMemoryCardFromSelection(materialKind: .vocabulary, dimension: .activeRecall)
-        XCTAssertNotNil(card)
-        if let card {
-            let log = model.submitMemoryReview(
-                cardID: card.id,
-                rating: .good,
-                hintLevelUsed: .none,
-                hadHandwrittenAttempt: true
-            )
-            XCTAssertEqual(log?.recalledSuccessfully, true)
-        }
+        model.selectionEditTranslationDraft = "协同增效的"
+        model.selectionEditNoteDraft = "认知检索复合语境注释"
+        model.saveEditedSelectionTranslation()
+        XCTAssertEqual(model.translationResult?.primaryTranslation, "协同增效的")
 
-        // 等待异步持久化落库后，使用全新 PrototypeWorkspaceModel 实例冷启动恢复并搜索
+        // 验证磨砂背景偏好往返编码
+        model.backdropPreset = .deepNordicGlass
+        model.backdropFrostDensity = 0.85
+        let encodedPrefs = try JSONEncoder().encode(model.currentBackupPreferences())
+        let decodedPrefs = try JSONDecoder().decode(StoredBackupPreferences.self, from: encodedPrefs)
+        XCTAssertEqual(decodedPrefs.backdropPresetRaw, BackdropPreset.deepNordicGlass.rawValue)
+        XCTAssertEqual(decodedPrefs.backdropFrostDensity, 0.85, accuracy: 0.001)
+
+        // 等待异步持久化落库后，使用全新 PrototypeWorkspaceModel 实例冷启动恢复并搜索词典
         try? await Task.sleep(nanoseconds: 250_000_000)
         let reloadedModel = PrototypeWorkspaceModel(
             databaseStore: UserDatabaseStore(databaseURL: dbURL),
@@ -380,13 +381,10 @@ final class CommercialPlatformTests: XCTestCase {
             shouldLoadDefaults: false
         )
         await reloadedModel.bootstrapPersistentState()
-        XCTAssertEqual(reloadedModel.knowledgeManager.nodes.first?.title, "Synergistic Retrieval")
-        XCTAssertEqual(reloadedModel.memoryManager.cards.count, 1)
-        XCTAssertEqual(reloadedModel.memoryManager.reviewLogs.count, 1)
+        XCTAssertTrue(reloadedModel.translationEngine.savedEntries.contains { $0.wordOrPhrase == "Synergistic" })
 
         await reloadedModel.performGlobalSearch("Synergistic")
-        XCTAssertTrue(reloadedModel.searchResults.contains { $0.domain == .knowledge })
-        XCTAssertTrue(reloadedModel.searchResults.contains { $0.domain == .memory })
+        XCTAssertTrue(reloadedModel.searchResults.contains { $0.domain == .dictionary })
     }
 
     private func encodeDeflateSingleEntryZIP(name: String, payload: Data) -> Data {

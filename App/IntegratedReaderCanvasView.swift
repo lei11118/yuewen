@@ -2,7 +2,24 @@ import PDFKit
 import SwiftUI
 import UIKit
 
-/// 绘制 Reading 层的文本选区（含可拖拽首尾水滴手柄）、内容锚点高亮（与 Writing 自由手写笔迹严格隔离）。
+/// 文本选区在舞台视图坐标系下的实时投影快照（驱动悬停双窗、词组多窗与选词编辑栏精确定位）。
+public struct StageScreenGeometrySnapshot: Equatable, Sendable {
+    public var selectionScreenRect: CGRect
+    public var hoverPrimaryScreenRect: CGRect
+    public var hoverWordScreenRects: [String: CGRect]
+
+    public init(
+        selectionScreenRect: CGRect = .zero,
+        hoverPrimaryScreenRect: CGRect = .zero,
+        hoverWordScreenRects: [String: CGRect] = [:]
+    ) {
+        self.selectionScreenRect = selectionScreenRect
+        self.hoverPrimaryScreenRect = hoverPrimaryScreenRect
+        self.hoverWordScreenRects = hoverWordScreenRects
+    }
+}
+
+/// 绘制 Reading 层的文本选区（含可拖拽首尾水滴手柄）、持久高亮注释（与 Writing 自由手写笔迹严格隔离）。
 @MainActor
 final class TextHighlightLayerView: UIView {
     var pageIndex: Int = 0
@@ -57,7 +74,7 @@ final class TextHighlightLayerView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard showsSelectionHandles, !activeSelectionBounds.isEmpty else { return nil }
-        let hitRadius: CGFloat = 24.0
+        let hitRadius: CGFloat = 26.0
         if let s = startHandlePoint, hypot(point.x - s.x, point.y - s.y) <= hitRadius {
             draggingIsStartEdge = true
             return self
@@ -103,330 +120,81 @@ final class TextHighlightLayerView: UIView {
         ctx.setFillColor(UIColor.systemYellow.withAlphaComponent(0.32).cgColor)
         for box in savedHighlightBounds {
             let viewRect = transform.toOverlayRect(box)
-            let path = UIBezierPath(roundedRect: viewRect, cornerRadius: 2)
+            let path = UIBezierPath(roundedRect: viewRect, cornerRadius: 2.5)
             ctx.addPath(path.cgPath)
             ctx.fillPath()
         }
 
-        let selectionColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 1.0)
-        ctx.setFillColor(selectionColor.withAlphaComponent(0.15).cgColor)
-        ctx.setStrokeColor(selectionColor.withAlphaComponent(0.90).cgColor)
-        ctx.setLineWidth(1.5)
-        var viewRects: [CGRect] = []
+        let selectionColor = UIColor(red: 0.098, green: 0.404, blue: 0.824, alpha: 1.0)
+        ctx.setFillColor(selectionColor.withAlphaComponent(0.20).cgColor)
+        var firstRect: CGRect?
+        var lastRect: CGRect?
         for box in activeSelectionBounds {
             let viewRect = transform.toOverlayRect(box)
-            viewRects.append(viewRect)
-            let path = UIBezierPath(roundedRect: viewRect, cornerRadius: 2)
+            if firstRect == nil { firstRect = viewRect }
+            lastRect = viewRect
+            let path = UIBezierPath(roundedRect: viewRect, cornerRadius: 2.5)
             ctx.addPath(path.cgPath)
-            ctx.drawPath(using: .fillStroke)
+            ctx.fillPath()
         }
 
-        if showsSelectionHandles, let first = viewRects.first, let last = viewRects.last {
-            let sBarTop = CGPoint(x: first.minX, y: first.minY - 5)
-            let sBarBot = CGPoint(x: first.minX, y: first.maxY)
-            let eBarTop = CGPoint(x: last.maxX, y: last.minY)
-            let eBarBot = CGPoint(x: last.maxX, y: last.maxY + 5)
-            startHandlePoint = sBarTop
-            endHandlePoint = eBarBot
-
+        if showsSelectionHandles, let firstRect, let lastRect {
+            let handleRadius: CGFloat = 6.0
             ctx.setStrokeColor(selectionColor.cgColor)
             ctx.setFillColor(selectionColor.cgColor)
-            ctx.setLineWidth(2.0)
+            ctx.setLineWidth(1.9)
 
-            ctx.move(to: sBarTop)
-            ctx.addLine(to: sBarBot)
+            let startPoleTop = CGPoint(x: firstRect.minX, y: firstRect.minY)
+            let startPoleBot = CGPoint(x: firstRect.minX, y: firstRect.maxY)
+            ctx.beginPath()
+            ctx.move(to: startPoleTop)
+            ctx.addLine(to: startPoleBot)
             ctx.strokePath()
-            ctx.fillEllipse(in: CGRect(x: sBarTop.x - 4.5, y: sBarTop.y - 4.5, width: 9, height: 9))
+            let startKnobCenter = CGPoint(x: firstRect.minX, y: firstRect.minY - handleRadius)
+            ctx.fillEllipse(in: CGRect(x: startKnobCenter.x - handleRadius, y: startKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2))
+            startHandlePoint = startKnobCenter
 
-            ctx.move(to: eBarTop)
-            ctx.addLine(to: eBarBot)
+            let endPoleTop = CGPoint(x: lastRect.maxX, y: lastRect.minY)
+            let endPoleBot = CGPoint(x: lastRect.maxX, y: lastRect.maxY)
+            ctx.beginPath()
+            ctx.move(to: endPoleTop)
+            ctx.addLine(to: endPoleBot)
             ctx.strokePath()
-            ctx.fillEllipse(in: CGRect(x: eBarBot.x - 4.5, y: eBarBot.y - 4.5, width: 9, height: 9))
+            let endKnobCenter = CGPoint(x: lastRect.maxX, y: lastRect.maxY + handleRadius)
+            ctx.fillEllipse(in: CGRect(x: endKnobCenter.x - handleRadius, y: endKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2))
+            endHandlePoint = endKnobCenter
         }
     }
 }
 
-/// 真实页面自由遮挡渲染与所见即所得框选图层（§13.11 自由遮挡闭环）
+/// 组合页面 Overlay 容器：高光选区底层 + 无压缩矢量手写图层（支持缩放矢量重绘，清晰无锯齿）。
 @MainActor
-final class OcclusionOverlayLayerView: UIView {
-    var pageIndex: Int = 0
-    var masks: [FreeOcclusionMask] = [] {
-        didSet {
-            if oldValue != masks { rebuildButtons() }
-        }
-    }
-    var isAddingOcclusionMask: Bool = false {
-        didSet {
-            panRecognizer.isEnabled = isAddingOcclusionMask
-            isUserInteractionEnabled = isAddingOcclusionMask || !masks.isEmpty
-        }
-    }
-
-    var onCreateMask: ((Int, CGRect) -> Void)?
-    var onDeleteMask: ((UUID) -> Void)?
-    var onCreateCardFromMask: ((FreeOcclusionMask) -> Void)?
-
-    private var revealedMaskIDs: Set<UUID> = []
-    private var selectedMaskID: UUID?
-    private var maskViews: [UUID: UIView] = [:]
-
-    private let draftLayer = CAShapeLayer()
-    private var dragOrigin: CGPoint?
-    private lazy var panRecognizer: UIPanGestureRecognizer = {
-        let p = UIPanGestureRecognizer(target: self, action: #selector(handleDrawPan(_:)))
-        p.isEnabled = false
-        return p
-    }()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = false
-        backgroundColor = .clear
-        draftLayer.fillColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 0.12).cgColor
-        draftLayer.strokeColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 0.95).cgColor
-        draftLayer.lineWidth = 1.5
-        draftLayer.lineDashPattern = [5, 4]
-        draftLayer.isHidden = true
-        layer.addSublayer(draftLayer)
-        addGestureRecognizer(panRecognizer)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layoutMaskFrames()
-    }
-
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard self.point(inside: point, with: event) else { return nil }
-        if isAddingOcclusionMask {
-            return self
-        }
-        for subview in subviews.reversed() {
-            let local = convert(point, to: subview)
-            if subview.bounds.contains(local) {
-                return subview.hitTest(local, with: event) ?? subview
-            }
-        }
-        return nil
-    }
-
-    @objc private func handleDrawPan(_ recognizer: UIPanGestureRecognizer) {
-        guard isAddingOcclusionMask, bounds.width > 10, bounds.height > 10 else { return }
-        let pt = recognizer.location(in: self)
-        switch recognizer.state {
-        case .began:
-            dragOrigin = pt
-            draftLayer.isHidden = false
-            updateDraftRect(from: pt, to: pt)
-        case .changed:
-            guard let start = dragOrigin else { return }
-            updateDraftRect(from: start, to: pt)
-        case .ended:
-            draftLayer.isHidden = true
-            guard let start = dragOrigin else { return }
-            dragOrigin = nil
-            let rect = CGRect(
-                x: min(start.x, pt.x),
-                y: min(start.y, pt.y),
-                width: abs(pt.x - start.x),
-                height: abs(pt.y - start.y)
-            ).intersection(bounds)
-            guard rect.width >= 20, rect.height >= 14 else { return }
-            let normalized = CGRect(
-                x: rect.minX / bounds.width,
-                y: rect.minY / bounds.height,
-                width: rect.width / bounds.width,
-                height: rect.height / bounds.height
-            )
-            onCreateMask?(pageIndex, normalized)
-        case .cancelled, .failed:
-            draftLayer.isHidden = true
-            dragOrigin = nil
-        default:
-            break
-        }
-    }
-
-    private func updateDraftRect(from a: CGPoint, to b: CGPoint) {
-        let rect = CGRect(
-            x: min(a.x, b.x),
-            y: min(a.y, b.y),
-            width: abs(b.x - a.x),
-            height: abs(b.y - a.y)
-        )
-        draftLayer.path = UIBezierPath(rect: rect).cgPath
-    }
-
-    private func rebuildButtons() {
-        maskViews.values.forEach { $0.removeFromSuperview() }
-        maskViews.removeAll()
-        isUserInteractionEnabled = isAddingOcclusionMask || !masks.isEmpty
-
-        let pitchInk = UIColor(red: 0.055, green: 0.055, blue: 0.063, alpha: 1.0)
-        let swissRed = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 1.0)
-        for mask in masks {
-            let revealed = revealedMaskIDs.contains(mask.id)
-            let isSelected = selectedMaskID == mask.id
-
-            let card = UIView()
-            card.layer.cornerRadius = 0
-            card.layer.borderWidth = isSelected ? 2.0 : 1.25
-            card.layer.borderColor = (isSelected ? swissRed : pitchInk.withAlphaComponent(revealed ? 0.45 : 0.92)).cgColor
-            card.backgroundColor = revealed
-                ? pitchInk.withAlphaComponent(0.05)
-                : UIColor(red: 0.957, green: 0.957, blue: 0.949, alpha: 0.96)
-            card.clipsToBounds = false
-            card.tag = mask.id.hashValue
-
-            let label = UILabel()
-            label.font = UIFont.systemFont(ofSize: 11, weight: .bold)
-            label.textColor = revealed ? pitchInk.withAlphaComponent(0.65) : pitchInk
-            label.text = revealed ? "REVEALED · \(mask.label)" : mask.label
-            label.textAlignment = .center
-            label.translatesAutoresizingMaskIntoConstraints = false
-            card.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 6),
-                label.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -6),
-                label.centerXAnchor.constraint(equalTo: card.centerXAnchor),
-                label.centerYAnchor.constraint(equalTo: card.centerYAnchor)
-            ])
-
-            let tap = UITapGestureRecognizer(target: self, action: #selector(handleMaskTap(_:)))
-            card.accessibilityIdentifier = "pdf.occlusion.\(mask.id.uuidString)"
-            card.addGestureRecognizer(tap)
-
-            if isSelected {
-                let actionsStack = UIStackView()
-                actionsStack.axis = .horizontal
-                actionsStack.spacing = 6
-                actionsStack.translatesAutoresizingMaskIntoConstraints = false
-
-                let makeCardBtn = UIButton(type: .system)
-                var cardConfig = UIButton.Configuration.filled()
-                cardConfig.title = "制卡"
-                cardConfig.baseBackgroundColor = pitchInk
-                cardConfig.baseForegroundColor = .white
-                cardConfig.background.cornerRadius = 0
-                cardConfig.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8)
-                cardConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
-                    var out = attr
-                    out.font = UIFont.systemFont(ofSize: 10, weight: .bold)
-                    return out
-                }
-                makeCardBtn.configuration = cardConfig
-                makeCardBtn.layer.cornerRadius = 0
-                makeCardBtn.addAction(UIAction { [weak self] _ in
-                    self?.onCreateCardFromMask?(mask)
-                }, for: .touchUpInside)
-
-                let delBtn = UIButton(type: .system)
-                var delConfig = UIButton.Configuration.filled()
-                delConfig.title = "移除"
-                delConfig.baseBackgroundColor = swissRed
-                delConfig.baseForegroundColor = .white
-                delConfig.background.cornerRadius = 0
-                delConfig.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8)
-                delConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
-                    var out = attr
-                    out.font = UIFont.systemFont(ofSize: 10, weight: .bold)
-                    return out
-                }
-                delBtn.configuration = delConfig
-                delBtn.layer.cornerRadius = 0
-                delBtn.addAction(UIAction { [weak self] _ in
-                    self?.onDeleteMask?(mask.id)
-                }, for: .touchUpInside)
-
-                actionsStack.addArrangedSubview(makeCardBtn)
-                actionsStack.addArrangedSubview(delBtn)
-                card.addSubview(actionsStack)
-                NSLayoutConstraint.activate([
-                    actionsStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-                    actionsStack.bottomAnchor.constraint(equalTo: card.topAnchor, constant: -4)
-                ])
-            }
-
-            addSubview(card)
-            maskViews[mask.id] = card
-        }
-        layoutMaskFrames()
-    }
-
-    @objc private func handleMaskTap(_ recognizer: UITapGestureRecognizer) {
-        guard let view = recognizer.view,
-              let mask = masks.first(where: { $0.id.hashValue == view.tag }) else { return }
-        if revealedMaskIDs.contains(mask.id) {
-            revealedMaskIDs.remove(mask.id)
-        } else {
-            revealedMaskIDs.insert(mask.id)
-        }
-        selectedMaskID = (selectedMaskID == mask.id && !revealedMaskIDs.contains(mask.id)) ? nil : mask.id
-        rebuildButtons()
-    }
-
-    private func layoutMaskFrames() {
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        for mask in masks {
-            guard let card = maskViews[mask.id] else { continue }
-            card.frame = CGRect(
-                x: CGFloat(mask.normalizedX) * bounds.width,
-                y: CGFloat(mask.normalizedY) * bounds.height,
-                width: max(32, CGFloat(mask.normalizedWidth) * bounds.width),
-                height: max(22, CGFloat(mask.normalizedHeight) * bounds.height)
-            )
-        }
-    }
-}
-
-/// 每页协同容器：底部绘制文本锚点高亮，中间挂载 Metal PencilCanvasView，顶层承载所见即所得遮挡蒙版。
 final class PageCompositeOverlayView: UIView {
+    let pageIndex: Int
     let highlightView: TextHighlightLayerView
     let pencilCanvasView: PencilCanvasView
-    let occlusionLayerView: OcclusionOverlayLayerView
 
     init(pageIndex: Int, pageMediaBounds: CGRect, editor: StrokeEditor, diagnostics: DiagnosticsTracker) {
+        self.pageIndex = pageIndex
         self.highlightView = TextHighlightLayerView(frame: .zero)
+        self.highlightView.pageIndex = pageIndex
         self.highlightView.pageMediaBounds = pageMediaBounds
 
-        self.pencilCanvasView = PencilCanvasView(pageIndex: pageIndex, pageMediaBounds: pageMediaBounds, editor: editor)
+        self.pencilCanvasView = PencilCanvasView(
+            pageIndex: pageIndex,
+            pageMediaBounds: pageMediaBounds,
+            editor: editor
+        )
         self.pencilCanvasView.diagnostics = diagnostics
-
-        self.occlusionLayerView = OcclusionOverlayLayerView(frame: .zero)
-        self.occlusionLayerView.pageIndex = pageIndex
-
         super.init(frame: .zero)
+
         isOpaque = false
         backgroundColor = .clear
+        highlightView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pencilCanvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 
-        highlightView.translatesAutoresizingMaskIntoConstraints = false
-        pencilCanvasView.translatesAutoresizingMaskIntoConstraints = false
-        occlusionLayerView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(highlightView)
         addSubview(pencilCanvasView)
-        addSubview(occlusionLayerView)
-
-        NSLayoutConstraint.activate([
-            highlightView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            highlightView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            highlightView.topAnchor.constraint(equalTo: topAnchor),
-            highlightView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            pencilCanvasView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            pencilCanvasView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            pencilCanvasView.topAnchor.constraint(equalTo: topAnchor),
-            pencilCanvasView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            occlusionLayerView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            occlusionLayerView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            occlusionLayerView.topAnchor.constraint(equalTo: topAnchor),
-            occlusionLayerView.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
     }
 
     @available(*, unavailable)
@@ -435,39 +203,30 @@ final class PageCompositeOverlayView: UIView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard self.point(inside: point, with: event) else { return nil }
-        if let occHit = occlusionLayerView.hitTest(convert(point, to: occlusionLayerView), with: event) {
-            return occHit
-        }
-        if let highlightHit = highlightView.hitTest(convert(point, to: highlightView), with: event) {
-            return highlightHit
+        if let edgeHit = highlightView.hitTest(convert(point, to: highlightView), with: event) {
+            return edgeHit
         }
         return pencilCanvasView.hitTest(convert(point, to: pencilCanvasView), with: event)
     }
 }
 
-/// 利用 PDFKit 原生 PDFPageOverlayViewProvider 实现页面跟随滚动/缩放零视差叠加（ADR-004）。
-/// 采用精细差量更新策略：切换工具/开关弹窗时不销毁也不全页重绘 Metal 图层。
+/// PDFKit 页面 Overlay 生命周期管理器：同步矢量缩放精度与批注层状态。
 @MainActor
-final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewProvider {
+public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewProvider {
+    private let editor: StrokeEditor
+    private let diagnostics: DiagnosticsTracker
     private var pageViews: [Int: PageCompositeOverlayView] = [:]
-    private var visiblePageIndices: Set<Int> = []
+    private(set) var visiblePageIndices: Set<Int> = []
 
-    let editor: StrokeEditor
-    let diagnostics: DiagnosticsTracker
     var toolMode: WritingToolMode = .neutralPen
-    var inputPolicy: TouchInputPolicy = .pencilOnly
-    var brushHexColor: String = "#1D3557"
+    var inputPolicy: TouchInputPolicy = .pencilPreferredFingerScroll
+    var brushHexColor: String = "#1B232E"
     var baseWidth: CGFloat = 2.4
     var geometryAssistEnabled: Bool = false
     var activeSelection: PrototypeTextSelection?
     var savedHighlights: [TextHighlightAnnotation] = []
-    var occlusionMasks: [FreeOcclusionMask] = []
-    var isAddingOcclusionMask: Bool = false
+    var currentRenderZoomScale: CGFloat = 1.0
     var onCanvasMutated: (() -> Void)?
-    var onCreateOcclusionMask: ((Int, CGRect) -> Void)?
-    var onDeleteOcclusionMask: ((UUID) -> Void)?
-    var onCreateCardFromMask: ((FreeOcclusionMask) -> Void)?
     var onAdjustSelectionEdge: ((Int, Bool, PDFPagePoint, Bool) -> Void)?
 
     init(editor: StrokeEditor, diagnostics: DiagnosticsTracker) {
@@ -475,7 +234,7 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
         self.diagnostics = diagnostics
     }
 
-    func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
+    public func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
         guard let doc = view.document else { return nil }
         let pageIndex = doc.index(for: page)
         let pageBounds = page.bounds(for: .mediaBox)
@@ -495,11 +254,12 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
 
         configureStaticSettings(overlay: overlay, pageIndex: pageIndex, pageBounds: pageBounds)
         configureHighlights(overlay: overlay, pageIndex: pageIndex, pageBounds: pageBounds)
+        overlay.pencilCanvasView.updateRenderZoomScale(currentRenderZoomScale)
         overlay.pencilCanvasView.syncFromEditor(forceInvalidate: false)
         return overlay
     }
 
-    func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlayView: UIView, for page: PDFPage) {
+    public func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlayView: UIView, for page: PDFPage) {
         guard let overlay = overlayView as? PageCompositeOverlayView,
               let doc = pdfView.document else {
             return
@@ -509,10 +269,11 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
         let pageBounds = page.bounds(for: .mediaBox)
         configureStaticSettings(overlay: overlay, pageIndex: pageIndex, pageBounds: pageBounds)
         configureHighlights(overlay: overlay, pageIndex: pageIndex, pageBounds: pageBounds)
+        overlay.pencilCanvasView.updateRenderZoomScale(currentRenderZoomScale)
         overlay.pencilCanvasView.syncFromEditor(forceInvalidate: false)
     }
 
-    func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
+    public func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
         guard let overlay = overlayView as? PageCompositeOverlayView,
               let doc = pdfView.document else {
             return
@@ -525,11 +286,20 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
     func applyInteractionSettings() {
         for overlay in pageViews.values {
             overlay.pencilCanvasView.toolMode = toolMode
-            overlay.pencilCanvasView.inputPolicy = inputPolicy
+            // 书写笔刷由舞台级跨页协调器接管（支持跨越页缝连续一笔画）；橡皮与套索沿用单页精细交互
+            let usePerPageCapture = (toolMode == .eraser || toolMode == .lasso)
+            overlay.pencilCanvasView.inputPolicy = usePerPageCapture ? inputPolicy : .passThroughToReader
             overlay.pencilCanvasView.brushHexColor = brushHexColor
             overlay.pencilCanvasView.baseStrokeWidth = baseWidth
             overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
             overlay.pencilCanvasView.onCanvasMutated = onCanvasMutated
+        }
+    }
+
+    func applyZoomScale(_ scale: CGFloat) {
+        currentRenderZoomScale = scale
+        for idx in visiblePageIndices {
+            pageViews[idx]?.pencilCanvasView.updateRenderZoomScale(scale)
         }
     }
 
@@ -539,79 +309,102 @@ final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlayViewPro
         }
     }
 
-    func syncVisibleStrokes(forceInvalidate: Bool) {
-        let targets: [Int] = visiblePageIndices.isEmpty ? Array(pageViews.keys) : Array(visiblePageIndices)
-        for pageIndex in targets {
-            pageViews[pageIndex]?.pencilCanvasView.syncFromEditor(forceInvalidate: forceInvalidate)
+    func syncAllVisibleCanvases(forceInvalidate: Bool) {
+        for idx in visiblePageIndices {
+            pageViews[idx]?.pencilCanvasView.syncFromEditor(forceInvalidate: forceInvalidate)
         }
-    }
-
-    func resetCache() {
-        for overlay in pageViews.values {
-            overlay.pencilCanvasView.releaseOffscreenCache()
-        }
-        pageViews.removeAll()
-        visiblePageIndices.removeAll()
-    }
-
-    func cachedOverlayCount() -> Int {
-        pageViews.count
-    }
-
-    func overlayViewIfCreated(forPageIndex pageIndex: Int) -> PageCompositeOverlayView? {
-        pageViews[pageIndex]
     }
 
     private func configureStaticSettings(overlay: PageCompositeOverlayView, pageIndex: Int, pageBounds: CGRect) {
-        overlay.highlightView.pageIndex = pageIndex
-        overlay.highlightView.pageMediaBounds = pageBounds
-        overlay.highlightView.showsSelectionHandles = (inputPolicy == .passThroughToReader)
+        let canvas = overlay.pencilCanvasView
+        canvas.pageMediaBounds = pageBounds
+        canvas.toolMode = toolMode
+        let usePerPageCapture = (toolMode == .eraser || toolMode == .lasso)
+        canvas.inputPolicy = usePerPageCapture ? inputPolicy : .passThroughToReader
+        canvas.brushHexColor = brushHexColor
+        canvas.baseStrokeWidth = baseWidth
+        canvas.geometryAssistEnabled = geometryAssistEnabled
+        canvas.onCanvasMutated = onCanvasMutated
         overlay.highlightView.onAdjustSelectionEdge = onAdjustSelectionEdge
-        overlay.pencilCanvasView.pageMediaBounds = pageBounds
-        overlay.pencilCanvasView.toolMode = toolMode
-        overlay.pencilCanvasView.inputPolicy = inputPolicy
-        overlay.pencilCanvasView.brushHexColor = brushHexColor
-        overlay.pencilCanvasView.baseStrokeWidth = baseWidth
-        overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
-        overlay.pencilCanvasView.onCanvasMutated = onCanvasMutated
-
-        overlay.occlusionLayerView.pageIndex = pageIndex
-        overlay.occlusionLayerView.isAddingOcclusionMask = isAddingOcclusionMask
-        overlay.occlusionLayerView.masks = occlusionMasks.filter { $0.pageIndex == pageIndex }
-        overlay.occlusionLayerView.onCreateMask = onCreateOcclusionMask
-        overlay.occlusionLayerView.onDeleteMask = onDeleteOcclusionMask
-        overlay.occlusionLayerView.onCreateCardFromMask = onCreateCardFromMask
-    }
-
-    func applyOcclusions() {
-        for (pageIndex, overlay) in pageViews {
-            overlay.occlusionLayerView.pageIndex = pageIndex
-            overlay.occlusionLayerView.isAddingOcclusionMask = isAddingOcclusionMask
-            overlay.occlusionLayerView.masks = occlusionMasks.filter { $0.pageIndex == pageIndex }
-            overlay.occlusionLayerView.onCreateMask = onCreateOcclusionMask
-            overlay.occlusionLayerView.onDeleteMask = onDeleteOcclusionMask
-            overlay.occlusionLayerView.onCreateCardFromMask = onCreateCardFromMask
-        }
+        _ = pageIndex
     }
 
     private func configureHighlights(overlay: PageCompositeOverlayView, pageIndex: Int, pageBounds: CGRect) {
-        overlay.highlightView.pageIndex = pageIndex
         overlay.highlightView.pageMediaBounds = pageBounds
-        overlay.highlightView.showsSelectionHandles = (inputPolicy == .passThroughToReader)
-        overlay.highlightView.onAdjustSelectionEdge = onAdjustSelectionEdge
-        overlay.highlightView.savedHighlightBounds = savedHighlights
-            .filter { $0.pageIndex == pageIndex }
-            .flatMap(\.pageBounds)
-
+        overlay.highlightView.showsSelectionHandles = true
         if let sel = activeSelection, sel.pageIndex == pageIndex {
             overlay.highlightView.activeSelectionBounds = sel.pageBounds
         } else {
             overlay.highlightView.activeSelectionBounds = []
         }
+        overlay.highlightView.savedHighlightBounds = savedHighlights
+            .filter { $0.pageIndex == pageIndex }
+            .flatMap { $0.pageBounds }
     }
 }
 
-/// 统一承载 B1 (PDF/OCR 选词) + B2 (悬浮语境翻译) + B3 (Metal 自研书写) 的底层核心组件（支持测试直连 Coordinator）。
+/// 跨页无缝矢量手写收集器（绑定于阅读舞台，支持跨页缝连续一笔画 + 物理直尺边缘磁吸 + 无损分片入栈）。
+private final class StageCrossPageStrokeGesture: UIGestureRecognizer {
+    var isWritingActive: () -> Bool = { true }
+    var allowDirectTouch: () -> Bool = { false }
+    var onStrokeBegan: (UITouch, UIEvent) -> Void = { _, _ in }
+    var onStrokeMoved: (UITouch, UIEvent) -> Void = { _, _ in }
+    var onStrokeEnded: (UITouch, UIEvent) -> Void = { _, _ in }
+    var onStrokeCancelled: () -> Void = {}
+
+    private var trackedTouch: UITouch?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        requiresExclusiveTouchType = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard isWritingActive(), trackedTouch == nil else {
+            state = .failed
+            return
+        }
+        let pencilTouch = touches.first(where: { $0.type == .pencil })
+        let directTouch = allowDirectTouch() ? touches.first(where: { $0.type == .direct }) : nil
+        guard let candidate = pencilTouch ?? directTouch else {
+            state = .failed
+            return
+        }
+        trackedTouch = candidate
+        state = .began
+        onStrokeBegan(candidate, event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracked = trackedTouch, touches.contains(tracked) else { return }
+        state = .changed
+        onStrokeMoved(tracked, event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracked = trackedTouch, touches.contains(tracked) else { return }
+        onStrokeEnded(tracked, event)
+        trackedTouch = nil
+        state = .ended
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracked = trackedTouch, touches.contains(tracked) else { return }
+        onStrokeCancelled()
+        trackedTouch = nil
+        state = .cancelled
+    }
+
+    override func reset() {
+        trackedTouch = nil
+        super.reset()
+    }
+}
+
+/// PDF 阅读与跨页无压缩手写协调桥。
 public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let documentURL: URL?
     public let documentFingerprint: String
@@ -625,8 +418,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let granularity: SelectionGranularity
     public let activeSelection: PrototypeTextSelection?
     public let savedHighlights: [TextHighlightAnnotation]
-    public let occlusionMasks: [FreeOcclusionMask]
-    public let isAddingOcclusionMask: Bool
+    public let hoverLookup: HoverLookupResult?
+    public let rulerState: PhysicalRulerState
     public let revisionToken: Int
     public let restorePageIndex: Int?
     public let restoreZoomScale: Double?
@@ -639,10 +432,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let onSelectTextRangeLive: @MainActor (Int, PDFPagePoint, PDFPagePoint, Bool) -> Void
     public let onAdjustSelectionEdge: @MainActor (Int, Bool, PDFPagePoint, Bool) -> Void
     public let onCanvasMutated: @MainActor () -> Void
+    public let onCommitCrossPageStrokes: @MainActor ([StrokeRecord]) -> Void
     public let onReadingStateChanged: @MainActor (Int, CGFloat) -> Void
-    public let onCreateOcclusionMask: @MainActor (Int, CGRect) -> Void
-    public let onDeleteOcclusionMask: @MainActor (UUID) -> Void
-    public let onCreateCardFromMask: @MainActor (FreeOcclusionMask) -> Void
+    public let onHoverPagePoint: @MainActor (Int, PDFPagePoint) -> Void
+    public let onHoverCleared: @MainActor () -> Void
+    public let onScreenGeometryChanged: @MainActor (StageScreenGeometrySnapshot) -> Void
 
     public init(
         documentURL: URL?,
@@ -657,8 +451,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         granularity: SelectionGranularity,
         activeSelection: PrototypeTextSelection?,
         savedHighlights: [TextHighlightAnnotation],
-        occlusionMasks: [FreeOcclusionMask] = [],
-        isAddingOcclusionMask: Bool = false,
+        hoverLookup: HoverLookupResult? = nil,
+        rulerState: PhysicalRulerState = PhysicalRulerState(),
         revisionToken: Int,
         restorePageIndex: Int? = nil,
         restoreZoomScale: Double? = nil,
@@ -671,10 +465,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         onSelectTextRangeLive: (@MainActor (Int, PDFPagePoint, PDFPagePoint, Bool) -> Void)? = nil,
         onAdjustSelectionEdge: @escaping @MainActor (Int, Bool, PDFPagePoint, Bool) -> Void = { _, _, _, _ in },
         onCanvasMutated: @escaping @MainActor () -> Void,
+        onCommitCrossPageStrokes: (@MainActor ([StrokeRecord]) -> Void)? = nil,
         onReadingStateChanged: @escaping @MainActor (Int, CGFloat) -> Void = { _, _ in },
-        onCreateOcclusionMask: @escaping @MainActor (Int, CGRect) -> Void = { _, _ in },
-        onDeleteOcclusionMask: @escaping @MainActor (UUID) -> Void = { _ in },
-        onCreateCardFromMask: @escaping @MainActor (FreeOcclusionMask) -> Void = { _ in }
+        onHoverPagePoint: @escaping @MainActor (Int, PDFPagePoint) -> Void = { _, _ in },
+        onHoverCleared: @escaping @MainActor () -> Void = {},
+        onScreenGeometryChanged: @escaping @MainActor (StageScreenGeometrySnapshot) -> Void = { _ in }
     ) {
         self.documentURL = documentURL
         self.documentFingerprint = documentFingerprint
@@ -688,8 +483,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.granularity = granularity
         self.activeSelection = activeSelection
         self.savedHighlights = savedHighlights
-        self.occlusionMasks = occlusionMasks
-        self.isAddingOcclusionMask = isAddingOcclusionMask
+        self.hoverLookup = hoverLookup
+        self.rulerState = rulerState
         self.revisionToken = revisionToken
         self.restorePageIndex = restorePageIndex
         self.restoreZoomScale = restoreZoomScale
@@ -704,10 +499,14 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
         self.onAdjustSelectionEdge = onAdjustSelectionEdge
         self.onCanvasMutated = onCanvasMutated
+        self.onCommitCrossPageStrokes = onCommitCrossPageStrokes ?? { slices in
+            editor.addStrokeGroup(slices)
+            onCanvasMutated()
+        }
         self.onReadingStateChanged = onReadingStateChanged
-        self.onCreateOcclusionMask = onCreateOcclusionMask
-        self.onDeleteOcclusionMask = onDeleteOcclusionMask
-        self.onCreateCardFromMask = onCreateCardFromMask
+        self.onHoverPagePoint = onHoverPagePoint
+        self.onHoverCleared = onHoverCleared
+        self.onScreenGeometryChanged = onScreenGeometryChanged
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -729,6 +528,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         var parent: IntegratedPDFWorkspaceView
         weak var pdfView: PDFView?
         weak var tapRecognizer: UITapGestureRecognizer?
+        weak var doubleTapRecognizer: UITapGestureRecognizer?
         weak var longPressRecognizer: UILongPressGestureRecognizer?
         let overlayProvider: CompositeOverlayProvider
         public private(set) var updateInvocationCount: Int = 0
@@ -741,15 +541,29 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private var lastBaseWidth: CGFloat?
         private var lastGeometryAssist: Bool?
         private var lastActiveSelection: PrototypeTextSelection?
+        private var lastHoverLookup: HoverLookupResult?
         private var lastSavedHighlights: [TextHighlightAnnotation] = []
-        private var lastOcclusionMasks: [FreeOcclusionMask] = []
-        private var lastIsAddingOcclusionMask: Bool = false
         private var lastRevisionToken: Int = -1
         private var lastJumpToken: Int = -1
         private var lastZoomToken: Int = -1
         private var hasAppliedScrollRoutingOnce = false
         private var scaleDebounceTask: Task<Void, Never>?
         private var isProgrammaticNavigation = false
+        private var lastEmittedGeometry = StageScreenGeometrySnapshot()
+
+        // 跨页即时墨迹追踪状态（不落盘直到落笔结束切成每页无损切片）
+        fileprivate weak var liveStrokeOverlayLayer: CAShapeLayer?
+        fileprivate weak var stageHostView: UIView?
+        private struct StageSample {
+            let stagePoint: CGPoint
+            let timestamp: TimeInterval
+            let force: CGFloat
+            let altitude: CGFloat
+            let azimuth: CGFloat
+            let roll: CGFloat
+        }
+        private var liveSamples: [StageSample] = []
+        private var lockedRulerEdge: RulerRailEdge?
 
         init(parent: IntegratedPDFWorkspaceView) {
             self.parent = parent
@@ -765,29 +579,37 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             pdfView.displaysPageBreaks = true
             pdfView.pageShadowsEnabled = true
             pdfView.pageBreakMargins = UIEdgeInsets(top: 18, left: 22, bottom: 26, right: 22)
-            pdfView.backgroundColor = UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.039, green: 0.039, blue: 0.043, alpha: 1.0)
-                    : UIColor(red: 0.957, green: 0.957, blue: 0.949, alpha: 1.0)
-            }
-            // 恒定开启 isInMarkupMode + pageOverlayViewProvider，选词由 B1 自定义点按/长按手势驱动；
-            // 避免运行时来回翻转 isInMarkupMode 触发整页视图重构。
+            pdfView.backgroundColor = .clear
             pdfView.isInMarkupMode = true
             pdfView.pageOverlayViewProvider = coordinator.overlayProvider
 
+            // 双指不冲突的手指双击选词
+            let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            doubleTap.cancelsTouchesInView = false
+            doubleTap.delegate = coordinator
+            pdfView.addGestureRecognizer(doubleTap)
+
+            // 单指轻量点按：仅在明确选词模式时选词，或点空白处优雅取消当前浮窗
             let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
+            tap.require(toFail: doubleTap)
+            tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             tap.cancelsTouchesInView = false
             tap.delegate = coordinator
             pdfView.addGestureRecognizer(tap)
 
+            // 手指长按直接拖拽选词（按住 0.24s 后顺滑拖动划词）
             let longPressDrag = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleLongPressDrag(_:)))
-            longPressDrag.minimumPressDuration = 0.14
+            longPressDrag.minimumPressDuration = 0.24
+            longPressDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             longPressDrag.cancelsTouchesInView = false
             longPressDrag.delegate = coordinator
             pdfView.addGestureRecognizer(longPressDrag)
 
             coordinator.pdfView = pdfView
             coordinator.tapRecognizer = tap
+            coordinator.doubleTapRecognizer = doubleTap
             coordinator.longPressRecognizer = longPressDrag
             coordinator.observePDFNotifications(for: pdfView)
             return pdfView
@@ -806,9 +628,18 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 name: .PDFViewScaleChanged,
                 object: pdfView
             )
+            if let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first {
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(handleScrollViewDidScroll(_:)),
+                    name: UIScrollView.didEndDraggingNotification,
+                    object: scrollView
+                )
+            }
         }
 
         @objc private func handlePDFPageChanged(_ notification: Notification) {
+            emitScreenGeometrySnapshot()
             guard !isProgrammaticNavigation,
                   let pdfView,
                   let doc = pdfView.document,
@@ -820,78 +651,103 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         @objc private func handlePDFScaleChanged(_ notification: Notification) {
+            emitScreenGeometrySnapshot()
             guard !isProgrammaticNavigation, let pdfView else { return }
+            let scale = pdfView.scaleFactor
+            let idx = pdfView.currentPage.flatMap { pdfView.document?.index(for: $0) } ?? 0
             scaleDebounceTask?.cancel()
-            scaleDebounceTask = Task { @MainActor [weak self, weak pdfView] in
-                try? await Task.sleep(nanoseconds: 180_000_000)
-                guard !Task.isCancelled, let self, let pdfView else { return }
-                // 缩放稳定后按新分辨率重建可见矢量笔迹纹理，保证任意放大倍率边缘清晰
-                self.overlayProvider.syncVisibleStrokes(forceInvalidate: true)
-                if let doc = pdfView.document, let currentPage = pdfView.currentPage {
-                    let idx = doc.index(for: currentPage)
-                    self.parent.onReadingStateChanged(idx, pdfView.scaleFactor)
-                }
+            scaleDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.overlayProvider.applyZoomScale(scale)
+                self.parent.onReadingStateChanged(idx, scale)
+                self.emitScreenGeometrySnapshot()
             }
         }
 
+        @objc private func handleScrollViewDidScroll(_ notification: Notification) {
+            emitScreenGeometrySnapshot()
+        }
+
         func applyUpdate(_ newParent: IntegratedPDFWorkspaceView, pdfView: PDFView, isInitialSetup: Bool) {
+            updateInvocationCount += 1
             self.parent = newParent
 
-            let urlChanged = isInitialSetup || (newParent.documentURL != loadedURL)
-            if urlChanged {
-                loadDocumentIfNeeded(url: newParent.documentURL, into: pdfView, restorePage: newParent.restorePageIndex, restoreZoom: newParent.restoreZoomScale)
+            let urlChanged = (loadedURL != newParent.documentURL)
+            if isInitialSetup || urlChanged {
+                loadedURL = newParent.documentURL
+                if let url = newParent.documentURL {
+                    pdfView.document = PDFDocument(url: url)
+                    applyInitialRestoreState(newParent, to: pdfView)
+                } else {
+                    pdfView.document = nil
+                }
             }
 
-            let jumpChanged = !urlChanged && (newParent.jumpToPageToken != lastJumpToken)
-            if jumpChanged {
+            if newParent.jumpToPageToken != lastJumpToken {
                 lastJumpToken = newParent.jumpToPageToken
-                jumpToPage(index: newParent.requestedPageIndex, in: pdfView)
+                if let doc = pdfView.document, let page = doc.page(at: newParent.requestedPageIndex) {
+                    isProgrammaticNavigation = true
+                    pdfView.go(to: page)
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 160_000_000)
+                        self?.isProgrammaticNavigation = false
+                        self?.emitScreenGeometrySnapshot()
+                    }
+                }
             }
 
-            let zoomChanged = !urlChanged && (newParent.zoomRequestToken != lastZoomToken)
-            if zoomChanged {
+            if newParent.zoomRequestToken != lastZoomToken {
                 lastZoomToken = newParent.zoomRequestToken
-                applyZoomPreset(newParent.requestedZoomScale, in: pdfView)
+                if let requestedZoom = newParent.requestedZoomScale {
+                    isProgrammaticNavigation = true
+                    pdfView.scaleFactor = max(pdfView.minScaleFactor, min(pdfView.maxScaleFactor, requestedZoom))
+                    overlayProvider.applyZoomScale(pdfView.scaleFactor)
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 160_000_000)
+                        self?.isProgrammaticNavigation = false
+                        self?.emitScreenGeometrySnapshot()
+                    }
+                } else {
+                    isProgrammaticNavigation = true
+                    pdfView.autoScales = true
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 160_000_000)
+                        self?.isProgrammaticNavigation = false
+                        self?.emitScreenGeometrySnapshot()
+                    }
+                }
             }
 
-            let policyChanged = isInitialSetup || (lastInputPolicy != newParent.inputPolicy)
-            let toolChanged = isInitialSetup || (lastToolMode != newParent.toolMode)
-            let brushChanged = isInitialSetup
+            let settingsChanged = isInitialSetup
+                || (lastInputPolicy != newParent.inputPolicy)
+                || (lastToolMode != newParent.toolMode)
                 || (lastBrushHexColor != newParent.brushHexColor)
                 || (lastBaseWidth != newParent.baseWidth)
                 || (lastGeometryAssist != newParent.geometryAssistEnabled)
-            let highlightsChanged = isInitialSetup || (lastActiveSelection != newParent.activeSelection) || (lastSavedHighlights != newParent.savedHighlights)
-            let occlusionsChanged = isInitialSetup || (lastOcclusionMasks != newParent.occlusionMasks) || (lastIsAddingOcclusionMask != newParent.isAddingOcclusionMask)
-            let revisionChanged = isInitialSetup || (lastRevisionToken != newParent.revisionToken)
 
-            guard urlChanged || jumpChanged || zoomChanged || policyChanged || toolChanged || brushChanged || highlightsChanged || occlusionsChanged || revisionChanged || !hasAppliedScrollRoutingOnce else {
-                return
-            }
+            let highlightsChanged = isInitialSetup
+                || (lastActiveSelection != newParent.activeSelection)
+                || (lastSavedHighlights != newParent.savedHighlights)
 
-            updateInvocationCount += 1
+            let hoverChanged = isInitialSetup || (lastHoverLookup != newParent.hoverLookup)
 
-            overlayProvider.toolMode = newParent.toolMode
-            overlayProvider.inputPolicy = newParent.inputPolicy
-            overlayProvider.brushHexColor = newParent.brushHexColor
-            overlayProvider.baseWidth = newParent.baseWidth
-            overlayProvider.geometryAssistEnabled = newParent.geometryAssistEnabled
-            overlayProvider.activeSelection = newParent.activeSelection
-            overlayProvider.savedHighlights = newParent.savedHighlights
-            overlayProvider.occlusionMasks = newParent.occlusionMasks
-            overlayProvider.isAddingOcclusionMask = newParent.isAddingOcclusionMask
-            overlayProvider.onCanvasMutated = newParent.onCanvasMutated
-            overlayProvider.onCreateOcclusionMask = newParent.onCreateOcclusionMask
-            overlayProvider.onDeleteOcclusionMask = newParent.onDeleteOcclusionMask
-            overlayProvider.onCreateCardFromMask = newParent.onCreateCardFromMask
-            overlayProvider.onAdjustSelectionEdge = newParent.onAdjustSelectionEdge
-
-            if policyChanged || !hasAppliedScrollRoutingOnce {
-                configureScrollRouting(for: newParent.inputPolicy, in: pdfView)
-                lastInputPolicy = newParent.inputPolicy
-            }
-
-            if policyChanged || toolChanged || brushChanged {
+            if settingsChanged {
+                overlayProvider.toolMode = newParent.toolMode
+                overlayProvider.inputPolicy = newParent.inputPolicy
+                overlayProvider.brushHexColor = newParent.brushHexColor
+                overlayProvider.baseWidth = newParent.baseWidth
+                overlayProvider.geometryAssistEnabled = newParent.geometryAssistEnabled
+                overlayProvider.onCanvasMutated = newParent.onCanvasMutated
+                overlayProvider.onAdjustSelectionEdge = newParent.onAdjustSelectionEdge
                 overlayProvider.applyInteractionSettings()
+
+                if !hasAppliedScrollRoutingOnce || lastInputPolicy != newParent.inputPolicy {
+                    configureScrollRouting(pdfView: pdfView, inputPolicy: newParent.inputPolicy)
+                    hasAppliedScrollRoutingOnce = true
+                }
+
+                lastInputPolicy = newParent.inputPolicy
                 lastToolMode = newParent.toolMode
                 lastBrushHexColor = newParent.brushHexColor
                 lastBaseWidth = newParent.baseWidth
@@ -899,150 +755,345 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             }
 
             if highlightsChanged {
+                overlayProvider.activeSelection = newParent.activeSelection
+                overlayProvider.savedHighlights = newParent.savedHighlights
                 overlayProvider.applyHighlights()
                 lastActiveSelection = newParent.activeSelection
                 lastSavedHighlights = newParent.savedHighlights
             }
 
-            if occlusionsChanged {
-                overlayProvider.applyOcclusions()
-                if let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first {
-                    scrollView.isScrollEnabled = !newParent.isAddingOcclusionMask
-                }
-                lastOcclusionMasks = newParent.occlusionMasks
-                lastIsAddingOcclusionMask = newParent.isAddingOcclusionMask
+            if hoverChanged {
+                lastHoverLookup = newParent.hoverLookup
             }
 
-            if revisionChanged {
-                overlayProvider.syncVisibleStrokes(forceInvalidate: !isInitialSetup)
+            if isInitialSetup || urlChanged || lastRevisionToken != newParent.revisionToken {
                 lastRevisionToken = newParent.revisionToken
+                overlayProvider.syncAllVisibleCanvases(forceInvalidate: urlChanged || isInitialSetup || newParent.revisionToken > 0)
             }
 
-            if isInitialSetup {
-                lastJumpToken = newParent.jumpToPageToken
-                lastZoomToken = newParent.zoomRequestToken
+            if highlightsChanged || hoverChanged || isInitialSetup || urlChanged {
+                Task { @MainActor [weak self] in
+                    self?.emitScreenGeometrySnapshot()
+                }
             }
         }
 
-        private func applyZoomPreset(_ scale: CGFloat?, in pdfView: PDFView) {
-            isProgrammaticNavigation = true
-            if let scale, scale > 0.1 {
-                pdfView.autoScales = false
-                pdfView.scaleFactor = scale
-            } else {
-                pdfView.autoScales = true
-                pdfView.scaleFactor = max(0.5, pdfView.scaleFactorForSizeToFit)
-            }
-            overlayProvider.syncVisibleStrokes(forceInvalidate: true)
-            if let doc = pdfView.document, let currentPage = pdfView.currentPage {
-                parent.onReadingStateChanged(doc.index(for: currentPage), pdfView.scaleFactor)
-            }
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                self?.isProgrammaticNavigation = false
-            }
-        }
-
-        func jumpToPage(index pageIndex: Int, in pdfView: PDFView) {
-            guard let doc = pdfView.document,
-                  pageIndex >= 0,
-                  pageIndex < doc.pageCount,
-                  let page = doc.page(at: pageIndex) else {
+        /// 将 PDFPage 坐标下的当前选区矩形 & 悬停词/词组矩形精准映射至舞台视图屏幕坐标。
+        public func emitScreenGeometrySnapshot() {
+            guard let pdfView,
+                  let doc = pdfView.document,
+                  let stageView = stageHostView ?? pdfView.superview else {
                 return
             }
-            isProgrammaticNavigation = true
-            pdfView.go(to: page)
-            let currentScale = pdfView.scaleFactor
-            isProgrammaticNavigation = false
-            Task { @MainActor [weak self] in
-                self?.parent.onReadingStateChanged(pageIndex, currentScale)
+
+            var selRect = CGRect.zero
+            if let sel = parent.activeSelection,
+               let page = doc.page(at: sel.pageIndex),
+               !sel.pageBounds.isEmpty {
+                let pageUnion = sel.pageBounds.reduce(CGRect.null) { $0.union($1.cgRect) }
+                if !pageUnion.isNull {
+                    let rInPDF = pdfView.convert(pageUnion, from: page)
+                    selRect = pdfView.convert(rInPDF, to: stageView)
+                }
+            }
+
+            var hoverPrimary = CGRect.zero
+            var hoverWords: [String: CGRect] = [:]
+            if let hover = parent.hoverLookup,
+               let page = doc.page(at: hover.pageIndex) {
+                let pInPDF = pdfView.convert(hover.primaryPageRect, from: page)
+                hoverPrimary = pdfView.convert(pInPDF, to: stageView)
+                for item in hover.wordItems {
+                    let wInPDF = pdfView.convert(item.pageRect, from: page)
+                    hoverWords[item.id] = pdfView.convert(wInPDF, to: stageView)
+                }
+            }
+
+            let next = StageScreenGeometrySnapshot(
+                selectionScreenRect: selRect,
+                hoverPrimaryScreenRect: hoverPrimary,
+                hoverWordScreenRects: hoverWords
+            )
+            if abs(next.selectionScreenRect.minX - lastEmittedGeometry.selectionScreenRect.minX) > 0.5
+                || abs(next.selectionScreenRect.minY - lastEmittedGeometry.selectionScreenRect.minY) > 0.5
+                || abs(next.hoverPrimaryScreenRect.minX - lastEmittedGeometry.hoverPrimaryScreenRect.minX) > 0.5
+                || abs(next.hoverPrimaryScreenRect.minY - lastEmittedGeometry.hoverPrimaryScreenRect.minY) > 0.5
+                || next.hoverWordScreenRects.count != lastEmittedGeometry.hoverWordScreenRects.count
+                || next.selectionScreenRect.isEmpty != lastEmittedGeometry.selectionScreenRect.isEmpty
+                || next.hoverPrimaryScreenRect.isEmpty != lastEmittedGeometry.hoverPrimaryScreenRect.isEmpty {
+                lastEmittedGeometry = next
+                let emit = parent.onScreenGeometryChanged
+                Task { @MainActor in
+                    emit(next)
+                }
             }
         }
 
-        func loadDocumentIfNeeded(url: URL?, into pdfView: PDFView, restorePage: Int? = nil, restoreZoom: Double? = nil) {
-            guard url != loadedURL || (url != nil && pdfView.document == nil) else { return }
-            loadedURL = url
-            overlayProvider.resetCache()
-            if let url, let doc = PDFDocument(url: url) {
-                isProgrammaticNavigation = true
-                pdfView.document = doc
-                if let restoreZoom, restoreZoom > 0.1 {
-                    pdfView.autoScales = false
-                    pdfView.scaleFactor = CGFloat(restoreZoom)
-                } else {
-                    pdfView.autoScales = true
+        private func applyInitialRestoreState(_ parent: IntegratedPDFWorkspaceView, to pdfView: PDFView) {
+            guard let doc = pdfView.document else { return }
+            isProgrammaticNavigation = true
+            Task { @MainActor [weak self, weak pdfView] in
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                guard let self, let pdfView else { return }
+                if let targetScale = parent.restoreZoomScale, targetScale > 0.15 {
+                    pdfView.scaleFactor = max(pdfView.minScaleFactor, min(pdfView.maxScaleFactor, targetScale))
+                    self.overlayProvider.applyZoomScale(pdfView.scaleFactor)
                 }
-                if let restorePage, restorePage > 0, restorePage < doc.pageCount, let target = doc.page(at: restorePage) {
-                    Task { @MainActor [weak self, weak pdfView] in
-                        try? await Task.sleep(nanoseconds: 40_000_000)
-                        pdfView?.go(to: target)
-                        self?.isProgrammaticNavigation = false
+                if let targetPage = parent.restorePageIndex, let page = doc.page(at: max(0, min(doc.pageCount - 1, targetPage))) {
+                    pdfView.go(to: page)
+                }
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                self.isProgrammaticNavigation = false
+                self.emitScreenGeometrySnapshot()
+            }
+        }
+
+        private func configureScrollRouting(pdfView: PDFView, inputPolicy: TouchInputPolicy) {
+            guard let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first else { return }
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
+            scrollView.isScrollEnabled = true
+            // 仅允许手指滑动滚屏；Apple Pencil 永不误触发滚屏
+            scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            if let pinch = scrollView.pinchGestureRecognizer {
+                pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            }
+            _ = inputPolicy
+        }
+
+        // MARK: - 跨页直尺贴边 & 无压缩切片处理
+
+        fileprivate func handleCrossPageBegan(touch: UITouch, event: UIEvent) {
+            guard let stage = stageHostView ?? pdfView?.superview else { return }
+            liveSamples.removeAll()
+            lockedRulerEdge = nil
+            appendCoalescedStageSamples(from: touch, event: event, in: stage)
+            redrawLiveStrokePath()
+        }
+
+        fileprivate func handleCrossPageMoved(touch: UITouch, event: UIEvent) {
+            guard let stage = stageHostView ?? pdfView?.superview else { return }
+            appendCoalescedStageSamples(from: touch, event: event, in: stage)
+            redrawLiveStrokePath()
+        }
+
+        fileprivate func handleCrossPageEnded(touch: UITouch, event: UIEvent) {
+            guard let stage = stageHostView ?? pdfView?.superview,
+                  let pdfView,
+                  let doc = pdfView.document else {
+                cancelCrossPageStroke()
+                return
+            }
+            appendCoalescedStageSamples(from: touch, event: event, in: stage)
+            liveStrokeOverlayLayer?.path = nil
+            liveStrokeOverlayLayer?.isHidden = true
+
+            defer {
+                liveSamples.removeAll()
+                lockedRulerEdge = nil
+            }
+            guard !liveSamples.isEmpty else { return }
+
+            let brush = parent.toolMode.brushKind ?? .neutralPen
+            let hex = parent.toolMode == .highlighter ? "#FACC15" : parent.brushHexColor
+            let alpha: CGFloat = {
+                switch parent.toolMode {
+                case .highlighter: return 0.34
+                case .graphitePencil: return 0.84
+                default: return 1.0
+                }
+            }()
+
+            // 将跨页连续坐标按归属页无损分组，跨页边界自动插补接缝点防止 1px 断开
+            var pageBuckets: [(pageIndex: Int, samples: [RawTouchSample])] = []
+            var lastPagePt: CGPoint?
+
+            for sample in liveSamples {
+                let ptInPDF = stage.convert(sample.stagePoint, to: pdfView)
+                guard let page = pdfView.page(for: ptInPDF, nearest: true) else { continue }
+                let pageIndex = doc.index(for: page)
+                let pagePt = pdfView.convert(ptInPDF, to: page)
+                let raw = RawTouchSample(
+                    point: PDFPagePoint(pagePt),
+                    timestamp: sample.timestamp,
+                    force: sample.force,
+                    altitudeAngle: sample.altitude,
+                    azimuthAngle: sample.azimuth,
+                    rollAngle: sample.roll
+                )
+
+                if let lastIdx = pageBuckets.last?.pageIndex, lastIdx == pageIndex {
+                    pageBuckets[pageBuckets.count - 1].samples.append(raw)
+                } else {
+                    if let prevBucket = pageBuckets.last,
+                       let prevSample = prevBucket.samples.last,
+                       let prevPage = doc.page(at: prevBucket.pageIndex) {
+                        // 在前一页末与后一页首同时放入跨页边界连续投射点，保证跨页连接视觉无任何缝隙
+                        let seamOnPrev = pdfView.convert(ptInPDF, to: prevPage)
+                        pageBuckets[pageBuckets.count - 1].samples.append(
+                            RawTouchSample(
+                                point: PDFPagePoint(seamOnPrev),
+                                timestamp: sample.timestamp,
+                                force: sample.force,
+                                altitudeAngle: sample.altitude,
+                                azimuthAngle: sample.azimuth,
+                                rollAngle: sample.roll
+                            )
+                        )
+                        let prevInPDF = pdfView.convert(prevSample.pagePoint.cgPoint, from: prevPage)
+                        let seamOnCur = pdfView.convert(prevInPDF, to: page)
+                        pageBuckets.append((
+                            pageIndex: pageIndex,
+                            samples: [
+                                RawTouchSample(
+                                    point: PDFPagePoint(seamOnCur),
+                                    timestamp: prevSample.timestamp,
+                                    force: prevSample.force,
+                                    altitudeAngle: prevSample.altitudeAngle,
+                                    azimuthAngle: prevSample.azimuthAngle,
+                                    rollAngle: prevSample.rollAngle
+                                ),
+                                raw
+                            ]
+                        ))
+                    } else {
+                        pageBuckets.append((pageIndex: pageIndex, samples: [raw]))
                     }
-                } else {
-                    isProgrammaticNavigation = false
                 }
-            } else {
-                pdfView.document = nil
+                lastPagePt = pagePt
+            }
+            _ = lastPagePt
+
+            let groupID = UUID()
+            var builtSlices: [StrokeRecord] = pageBuckets.map { bucket in
+                var finalSamples = bucket.samples
+                if parent.geometryAssistEnabled && pageBuckets.count == 1,
+                   let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: finalSamples) {
+                    finalSamples = snapped.samples
+                }
+                return StrokeRecord(
+                    pageIndex: bucket.pageIndex,
+                    brush: brush,
+                    baseWidth: parent.baseWidth,
+                    hexColor: hex,
+                    alpha: alpha,
+                    samples: finalSamples,
+                    groupID: pageBuckets.count > 1 ? groupID : nil
+                )
+            }
+
+            if builtSlices.count == 1 && builtSlices[0].samples.count >= 2 && parent.rulerState.isVisible == false && parent.geometryAssistEnabled {
+                if let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: builtSlices[0].samples) {
+                    builtSlices[0].samples = snapped.samples
+                }
+            }
+
+            parent.onCommitCrossPageStrokes(builtSlices)
+            overlayProvider.syncAllVisibleCanvases(forceInvalidate: true)
+        }
+
+        fileprivate func cancelCrossPageStroke() {
+            liveSamples.removeAll()
+            lockedRulerEdge = nil
+            liveStrokeOverlayLayer?.path = nil
+            liveStrokeOverlayLayer?.isHidden = true
+        }
+
+        private func appendCoalescedStageSamples(from touch: UITouch, event: UIEvent, in view: UIView) {
+            let coalesced = event.coalescedTouches(for: touch) ?? [touch]
+            for t in coalesced {
+                var stagePt = t.location(in: view)
+                if parent.rulerState.isVisible,
+                   let snap = parent.rulerState.snapPencilPoint(stagePt, lockedEdge: lockedRulerEdge) {
+                    lockedRulerEdge = snap.railEdge
+                    stagePt = snap.snappedPoint
+                }
+                let normalizedForce: CGFloat = t.maximumPossibleForce > 0
+                    ? max(0.05, min(1.0, t.force / t.maximumPossibleForce))
+                    : 0.5
+                liveSamples.append(StageSample(
+                    stagePoint: stagePt,
+                    timestamp: t.timestamp,
+                    force: normalizedForce,
+                    altitude: t.altitudeAngle,
+                    azimuth: t.azimuthAngle(in: view),
+                    roll: t.rollAngle
+                ))
             }
         }
 
-        func configureScrollRouting(for policy: TouchInputPolicy, in pdfView: PDFView) {
-            let directOnly = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-            let directAndPencil = [
-                NSNumber(value: UITouch.TouchType.direct.rawValue),
-                NSNumber(value: UITouch.TouchType.pencil.rawValue)
-            ]
+        private func redrawLiveStrokePath() {
+            guard let layer = liveStrokeOverlayLayer, liveSamples.count >= 1 else { return }
+            let path = UIBezierPath()
+            path.move(to: liveSamples[0].stagePoint)
+            if liveSamples.count == 2 {
+                path.addLine(to: liveSamples[1].stagePoint)
+            } else if liveSamples.count > 2 {
+                for i in 1..<(liveSamples.count - 1) {
+                    let mid = CGPoint(
+                        x: (liveSamples[i].stagePoint.x + liveSamples[i + 1].stagePoint.x) * 0.5,
+                        y: (liveSamples[i].stagePoint.y + liveSamples[i + 1].stagePoint.y) * 0.5
+                    )
+                    path.addQuadCurve(to: mid, controlPoint: liveSamples[i].stagePoint)
+                }
+                path.addLine(to: liveSamples[liveSamples.count - 1].stagePoint)
+            }
 
-            let allowSelectionGestures = (policy != .pencilOrFinger)
-            tapRecognizer?.isEnabled = allowSelectionGestures
-            longPressRecognizer?.isEnabled = allowSelectionGestures
-            tapRecognizer?.allowedTouchTypes = (policy == .passThroughToReader) ? directAndPencil : directOnly
-            longPressRecognizer?.allowedTouchTypes = (policy == .passThroughToReader) ? directAndPencil : directOnly
-
-            guard let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first else {
-                hasAppliedScrollRoutingOnce = false
-                return
-            }
-            hasAppliedScrollRoutingOnce = true
-
-            let desiredMinTouches = (policy == .pencilOrFinger) ? 2 : 1
-            let desiredAllowed = (policy == .passThroughToReader) ? directAndPencil : directOnly
-            if scrollView.panGestureRecognizer.minimumNumberOfTouches != desiredMinTouches {
-                scrollView.panGestureRecognizer.minimumNumberOfTouches = desiredMinTouches
-            }
-            if scrollView.panGestureRecognizer.allowedTouchTypes != desiredAllowed {
-                scrollView.panGestureRecognizer.allowedTouchTypes = desiredAllowed
-            }
-            let allowScrollContentDelay = (policy == .passThroughToReader)
-            if scrollView.delaysContentTouches != allowScrollContentDelay {
-                scrollView.delaysContentTouches = allowScrollContentDelay
-            }
-            if scrollView.canCancelContentTouches != allowScrollContentDelay {
-                scrollView.canCancelContentTouches = allowScrollContentDelay
-            }
+            let hex = parent.toolMode == .highlighter ? "#FACC15" : parent.brushHexColor
+            let simd = StrokeGeometryBuilder.simdColor(hex: hex, alpha: parent.toolMode == .highlighter ? 0.36 : 0.96)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.isHidden = false
+            layer.strokeColor = UIColor(red: CGFloat(simd.x), green: CGFloat(simd.y), blue: CGFloat(simd.z), alpha: CGFloat(simd.w)).cgColor
+            layer.lineWidth = parent.toolMode == .highlighter
+                ? max(12.0, parent.baseWidth * 4.2)
+                : max(1.6, parent.baseWidth * (pdfView?.scaleFactor ?? 1.0))
+            layer.lineCap = .round
+            layer.lineJoin = .round
+            layer.path = path.cgPath
+            CATransaction.commit()
         }
 
-        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer === tapRecognizer || gestureRecognizer === longPressRecognizer {
-                return !parent.isAddingOcclusionMask && parent.inputPolicy != .pencilOrFinger
-            }
-            return true
-        }
+        // MARK: - 手指选词（双击 & 长按拖动）
 
-        public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer === tapRecognizer, otherGestureRecognizer is UITapGestureRecognizer {
+        public func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if gestureRecognizer === tapRecognizer || gestureRecognizer === doubleTapRecognizer {
                 return true
+            }
+            if gestureRecognizer === longPressRecognizer,
+               let viewName = String(describing: type(of: otherGestureRecognizer)),
+               viewName.contains("ScrollView") {
+                return false
             }
             return false
         }
 
+        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            selectWordAtGestureLocation(recognizer)
+        }
+
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
-            guard !parent.isAddingOcclusionMask,
-                  parent.inputPolicy != .pencilOrFinger,
-                  let pdfView,
-                  let doc = pdfView.document else {
+            if parent.inputPolicy == .readOnlyScroll {
+                selectWordAtGestureLocation(recognizer)
                 return
             }
+            // 在默认书写状态下：单指点按空白处收起当前悬浮译窗/选中操作条
+            if parent.activeSelection != nil {
+                guard let pdfView else { return }
+                let viewPoint = recognizer.location(in: pdfView)
+                if let page = pdfView.page(for: viewPoint, nearest: false),
+                   let doc = pdfView.document {
+                    let pageIdx = doc.index(for: page)
+                    let pagePt = PDFPagePoint(pdfView.convert(viewPoint, to: page))
+                    parent.onSelectTextAtPoint(pageIdx, pagePt)
+                }
+            }
+        }
+
+        private func selectWordAtGestureLocation(_ recognizer: UIGestureRecognizer) {
+            guard let pdfView, let doc = pdfView.document else { return }
             let viewPoint = recognizer.location(in: pdfView)
             guard let page = pdfView.page(for: viewPoint, nearest: false) else { return }
             let pageIndex = doc.index(for: page)
@@ -1051,14 +1102,17 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         @objc func handleLongPressDrag(_ recognizer: UILongPressGestureRecognizer) {
-            guard !parent.isAddingOcclusionMask,
-                  parent.inputPolicy != .pencilOrFinger,
-                  let pdfView,
-                  let doc = pdfView.document else {
+            guard let pdfView, let doc = pdfView.document else { return }
+            let viewPoint = recognizer.location(in: pdfView)
+            let targetPage = pdfView.page(for: viewPoint, nearest: false)
+                ?? dragStart.flatMap { doc.page(at: $0.pageIndex) }
+            guard let page = targetPage else {
+                if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
+                    pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = true
+                    dragStart = nil
+                }
                 return
             }
-            let viewPoint = recognizer.location(in: pdfView)
-            guard let page = pdfView.page(for: viewPoint, nearest: false) else { return }
             let pageIndex = doc.index(for: page)
             let pagePt = PDFPagePoint(pdfView.convert(viewPoint, to: page))
 
@@ -1072,13 +1126,13 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                     parent.onSelectTextRangeLive(pageIndex, start.point, pagePt, false)
                 }
             case .ended:
-                pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = !parent.isAddingOcclusionMask
+                pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = true
                 if let start = dragStart, start.pageIndex == pageIndex {
                     parent.onSelectTextRangeLive(pageIndex, start.point, pagePt, true)
                 }
                 dragStart = nil
             case .cancelled, .failed:
-                pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = !parent.isAddingOcclusionMask
+                pdfView.subviews.compactMap({ $0 as? UIScrollView }).first?.isScrollEnabled = true
                 dragStart = nil
             default:
                 break
@@ -1087,7 +1141,6 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     }
 }
 
-/// 透传容器：弧形工具盘未打开时放行全部触控给 PDFView，不破坏底层的缩放与书写路由。
 private final class ArcPalettePassthroughView: UIView {
     var shouldInterceptTouches: () -> Bool = { false }
 
@@ -1097,9 +1150,10 @@ private final class ArcPalettePassthroughView: UIView {
     }
 }
 
-/// 统一工作台舞台控制器：将 PDF 阅读书写视图与 Apple Pencil 弧形工具盘容纳于同一父视图中，
-/// 统一承接 UIPencilInteraction（双击/Pro挤压）、UIHoverGestureRecognizer（悬停预览与弧盘边缘滑延）、
-/// 双指撤销/三指重做及 UIScribbleInteraction，确保悬停穿过工具盘按钮时也绝不丢帧。
+/// 统一工作台舞台控制器：
+/// - 承接跨页 Pencil 无损矢量墨迹（含直尺磁吸）、双指滚动缩放；
+/// - 承接 `UIHoverGestureRecognizer`（悬停单词/词组多窗释义 + 弧盘边缘伸展与离开自动缩回）；
+/// - 承接 `UIPencilInteraction`（轻捏时若悬停单词则优先自动朗读；否则唤起/控制双层弧形工具盘）。
 @MainActor
 public final class WorkspaceStageViewController: UIViewController, UIPencilInteractionDelegate, UIScribbleInteractionDelegate {
     let pdfCoordinator: IntegratedPDFWorkspaceView.Coordinator
@@ -1107,9 +1161,11 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     public let arcController: ArcPaletteController
 
     var gesturePreferences = PencilGesturePreferences()
-    var activeBrushHex: String = "#1E293B"
+    var activeBrushHex: String = "#1B232E"
     var activeBrushWidth: CGFloat = 2.4
-    var activeInputPolicy: TouchInputPolicy = .pencilOnly
+    var activeInputPolicy: TouchInputPolicy = .pencilPreferredFingerScroll
+    var activeToolMode: WritingToolMode = .neutralPen
+    var hasActiveHoverLookup: () -> Bool = { false }
 
     var onSelectArcSlot: @MainActor (ArcPaletteSlotKind) -> Void
     var onSelectOuterArcSlot: @MainActor (ArcPaletteOuterSlotKind) -> Void
@@ -1120,6 +1176,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     private let passthroughContainer = ArcPalettePassthroughView()
     private var arcHostingController: UIHostingController<ArcToolPaletteOverlayView>?
     private let hoverNibLayer = CAShapeLayer()
+    private let liveStrokeLayer = CAShapeLayer()
     private var lastHoverPoint: CGPoint?
     private var openedArcOnCurrentSqueeze = false
 
@@ -1156,6 +1213,14 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         pdfView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(pdfView)
 
+        liveStrokeLayer.fillColor = UIColor.clear.cgColor
+        liveStrokeLayer.strokeColor = UIColor.label.cgColor
+        liveStrokeLayer.zPosition = 900
+        liveStrokeLayer.isHidden = true
+        view.layer.addSublayer(liveStrokeLayer)
+        pdfCoordinator.liveStrokeOverlayLayer = liveStrokeLayer
+        pdfCoordinator.stageHostView = view
+
         passthroughContainer.frame = view.bounds
         passthroughContainer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         passthroughContainer.backgroundColor = .clear
@@ -1185,7 +1250,6 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         hostVC.didMove(toParent: self)
         self.arcHostingController = hostVC
 
-        // 轻量 CoreAnimation 笔尖悬停预览指示环（不引发 SwiftUI 刷新）
         hoverNibLayer.fillColor = UIColor.clear.cgColor
         hoverNibLayer.strokeColor = UIColor.label.withAlphaComponent(0.45).cgColor
         hoverNibLayer.lineWidth = 1.25
@@ -1199,6 +1263,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         arcController.containerBounds = view.bounds
+        pdfCoordinator.emitScreenGeometrySnapshot()
     }
 
     private func setupInteractionsAndGestures() {
@@ -1208,6 +1273,30 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
 
         let scribble = UIScribbleInteraction(delegate: self)
         view.addInteraction(scribble)
+
+        // 舞台级跨页矢量手写识别器
+        let stageStroke = StageCrossPageStrokeGesture()
+        stageStroke.isWritingActive = { [weak self] in
+            guard let self else { return false }
+            if self.arcController.machine.isPresented { return false }
+            return self.activeToolMode != .eraser && self.activeToolMode != .lasso && self.activeInputPolicy != .readOnlyScroll
+        }
+        stageStroke.allowDirectTouch = { [weak self] in
+            self?.activeInputPolicy == .pencilOrFinger
+        }
+        stageStroke.onStrokeBegan = { [weak self] touch, event in
+            self?.pdfCoordinator.handleCrossPageBegan(touch: touch, event: event)
+        }
+        stageStroke.onStrokeMoved = { [weak self] touch, event in
+            self?.pdfCoordinator.handleCrossPageMoved(touch: touch, event: event)
+        }
+        stageStroke.onStrokeEnded = { [weak self] touch, event in
+            self?.pdfCoordinator.handleCrossPageEnded(touch: touch, event: event)
+        }
+        stageStroke.onStrokeCancelled = { [weak self] in
+            self?.pdfCoordinator.cancelCrossPageStroke()
+        }
+        view.addGestureRecognizer(stageStroke)
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handlePencilHover(_:)))
         hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
@@ -1227,32 +1316,39 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     }
 
     @objc private func handleTwoFingerTap() {
-        guard gesturePreferences.enableTwoFingerUndoThreeFingerRedo,
-              !arcController.machine.isPresented else {
-            return
-        }
+        guard gesturePreferences.enableTwoFingerUndoThreeFingerRedo else { return }
         onTwoFingerUndo()
     }
 
     @objc private func handleThreeFingerTap() {
-        guard gesturePreferences.enableTwoFingerUndoThreeFingerRedo,
-              !arcController.machine.isPresented else {
-            return
-        }
+        guard gesturePreferences.enableTwoFingerUndoThreeFingerRedo else { return }
         onThreeFingerRedo()
     }
 
     @objc private func handlePencilHover(_ recognizer: UIHoverGestureRecognizer) {
-        let pt = recognizer.location(in: view)
+        let loc = recognizer.location(in: view)
+        lastHoverPoint = loc
+
         switch recognizer.state {
         case .began, .changed:
-            lastHoverPoint = pt
             if arcController.machine.isPresented {
-                hoverNibLayer.isHidden = true
-                arcController.handlePencilHover(at: pt, isPencilHover: true)
-            } else if gesturePreferences.enableHoverNibPreview && activeInputPolicy != .passThroughToReader {
+                let locInPalette = view.convert(loc, to: passthroughContainer)
+                arcController.handlePencilHover(at: locInPalette, isPencilHover: true)
+            } else {
+                // 弧盘关闭时识别笔尖悬停词汇与搭配，弹出单字双窗或词组多窗
+                let ptInPDF = view.convert(loc, to: pdfView)
+                if let page = pdfView.page(for: ptInPDF, nearest: false),
+                   let doc = pdfView.document {
+                    let pageIdx = doc.index(for: page)
+                    let pagePt = PDFPagePoint(pdfView.convert(ptInPDF, to: page))
+                    pdfCoordinator.parent.onHoverPagePoint(pageIdx, pagePt)
+                } else {
+                    pdfCoordinator.parent.onHoverCleared()
+                }
+            }
+            if gesturePreferences.enableHoverNibPreview {
                 updateHoverNibPreview(
-                    at: pt,
+                    at: loc,
                     zOffset: recognizer.zOffset,
                     rollAngle: recognizer.rollAngle
                 )
@@ -1262,17 +1358,17 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         case .ended, .cancelled:
             hoverNibLayer.isHidden = true
             if arcController.machine.isPresented {
-                arcController.handlePencilHover(at: pt, isPencilHover: false)
+                arcController.endPencilHover()
             }
+            pdfCoordinator.parent.onHoverCleared()
         default:
             break
         }
     }
 
     private func updateHoverNibPreview(at point: CGPoint, zOffset: CGFloat, rollAngle: CGFloat) {
-        let baseR = max(3.5, activeBrushWidth * 1.6)
-        let proximityScale = max(0.75, 1.35 - zOffset * 0.55)
-        let r = baseR * proximityScale
+        let baseR = max(3.5, activeBrushWidth * 1.45)
+        let r = baseR + zOffset * 6.0
         let inkColorSIMD = StrokeGeometryBuilder.simdColor(hex: activeBrushHex, alpha: 0.72)
         let uiColor = UIColor(
             red: CGFloat(inkColorSIMD.x),
@@ -1286,7 +1382,6 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         hoverNibLayer.isHidden = false
         hoverNibLayer.frame = CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2)
         let path = UIBezierPath(ovalIn: CGRect(origin: .zero, size: CGSize(width: r * 2, height: r * 2)))
-        // 用方向细刻度体现 Pencil Pro 笔杆旋转角 (rollAngle)
         let tickStart = CGPoint(x: r + cos(rollAngle) * (r * 0.35), y: r + sin(rollAngle) * (r * 0.35))
         let tickEnd = CGPoint(x: r + cos(rollAngle) * r, y: r + sin(rollAngle) * r)
         path.move(to: tickStart)
@@ -1297,7 +1392,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         CATransaction.commit()
     }
 
-    // MARK: - UIPencilInteractionDelegate (Double-Tap & Apple Pencil Pro Squeeze)
+    // MARK: - UIPencilInteractionDelegate (轻捏悬停朗读优先 / 弧形工具盘)
 
     public func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
         let loc = tap.hoverPose?.location ?? lastHoverPoint ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
@@ -1310,6 +1405,14 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         let loc = squeeze.hoverPose?.location ?? lastHoverPoint ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         lastHoverPoint = loc
         let resolved = resolveAction(userPref: gesturePreferences.squeezeAction, systemPreferred: UIPencilInteraction.preferredSqueezeAction)
+
+        // 核心规则：当 Pencil 正在悬停某个识别出的词/词组上方时，按捏优先朗读该词/词组，绝不误开工具盘
+        if hasActiveHoverLookup(), resolved == .toggleArcPalette {
+            if squeeze.phase == .ended {
+                onExecutePencilShortcut(resolved, loc, view.bounds)
+            }
+            return
+        }
 
         if resolved == .toggleArcPalette {
             switch squeeze.phase {
@@ -1357,8 +1460,6 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         }
     }
 
-    // MARK: - UIScribbleInteractionDelegate
-
     public nonisolated func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
         false
     }
@@ -1379,35 +1480,41 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     }
 }
 
-/// 宿主界面直接使用的整合视图（PDF 阅读/书写 + Apple Pencil 手势 + 弧形工具盘）。
+/// 宿主界面直接使用的整合视图（PDF 阅读/跨页无损书写 + Pencil 手势与悬停查词 + 双层弧形工具盘）。
 public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
     public let pdfConfig: IntegratedPDFWorkspaceView
     public let arcController: ArcPaletteController
     public let gesturePreferences: PencilGesturePreferences
+    public let hasActiveHoverLookup: @MainActor () -> Bool
     public let onSelectArcSlot: @MainActor (ArcPaletteSlotKind) -> Void
     public let onSelectOuterArcSlot: @MainActor (ArcPaletteOuterSlotKind) -> Void
     public let onExecutePencilShortcut: @MainActor (PencilShortcutAction, CGPoint?, CGRect) -> Void
     public let onTwoFingerUndo: @MainActor () -> Void
     public let onThreeFingerRedo: @MainActor () -> Void
+    public let onAttachPDFView: (@MainActor (PDFView) -> Void)?
 
     public init(
         pdfConfig: IntegratedPDFWorkspaceView,
         arcController: ArcPaletteController,
         gesturePreferences: PencilGesturePreferences,
+        hasActiveHoverLookup: @escaping @MainActor () -> Bool = { false },
         onSelectArcSlot: @escaping @MainActor (ArcPaletteSlotKind) -> Void,
         onSelectOuterArcSlot: @escaping @MainActor (ArcPaletteOuterSlotKind) -> Void = { _ in },
         onExecutePencilShortcut: @escaping @MainActor (PencilShortcutAction, CGPoint?, CGRect) -> Void,
         onTwoFingerUndo: @escaping @MainActor () -> Void,
-        onThreeFingerRedo: @escaping @MainActor () -> Void
+        onThreeFingerRedo: @escaping @MainActor () -> Void,
+        onAttachPDFView: (@MainActor (PDFView) -> Void)? = nil
     ) {
         self.pdfConfig = pdfConfig
         self.arcController = arcController
         self.gesturePreferences = gesturePreferences
+        self.hasActiveHoverLookup = hasActiveHoverLookup
         self.onSelectArcSlot = onSelectArcSlot
         self.onSelectOuterArcSlot = onSelectOuterArcSlot
         self.onExecutePencilShortcut = onExecutePencilShortcut
         self.onTwoFingerUndo = onTwoFingerUndo
         self.onThreeFingerRedo = onThreeFingerRedo
+        self.onAttachPDFView = onAttachPDFView
     }
 
     public func makeUIViewController(context: Context) -> WorkspaceStageViewController {
@@ -1424,7 +1531,10 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
         vc.activeBrushHex = pdfConfig.brushHexColor
         vc.activeBrushWidth = pdfConfig.baseWidth
         vc.activeInputPolicy = pdfConfig.inputPolicy
+        vc.activeToolMode = pdfConfig.toolMode
+        vc.hasActiveHoverLookup = hasActiveHoverLookup
         vc.pdfCoordinator.applyUpdate(pdfConfig, pdfView: vc.pdfView, isInitialSetup: true)
+        onAttachPDFView?(vc.pdfView)
         return vc
     }
 
@@ -1433,6 +1543,8 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
         uiViewController.activeBrushHex = pdfConfig.brushHexColor
         uiViewController.activeBrushWidth = pdfConfig.baseWidth
         uiViewController.activeInputPolicy = pdfConfig.inputPolicy
+        uiViewController.activeToolMode = pdfConfig.toolMode
+        uiViewController.hasActiveHoverLookup = hasActiveHoverLookup
         uiViewController.onSelectArcSlot = onSelectArcSlot
         uiViewController.onSelectOuterArcSlot = onSelectOuterArcSlot
         uiViewController.onExecutePencilShortcut = onExecutePencilShortcut

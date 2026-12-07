@@ -10,6 +10,7 @@ public final class ArcPaletteController {
     public var canUndo: Bool = false
     public var canRedo: Bool = false
     public var geometryAssistActive: Bool = false
+    public var rulerActive: Bool = false
     public var squeezeBeganTimestamp: TimeInterval?
 
     @ObservationIgnored
@@ -88,23 +89,37 @@ public final class ArcPaletteController {
             selectionHaptic.selectionChanged()
         }
 
-        if isPencilHover && (machine.hoveredSlotIndex != nil || machine.hoveredOuterSlotIndex != nil || machine.isHoveringEdgeZone) {
-            retractTask?.cancel()
-        } else if isPencilHover && (machine.trailingExtensionDegrees > 0 || machine.leadingExtensionDegrees > 0) {
-            scheduleSoftRetractIfNeeded()
-        } else if !isPencilHover {
+        if isPencilHover && (machine.isHoveringExtendedWing || machine.hoveredSlotIndex != nil || machine.hoveredOuterSlotIndex != nil) {
+            if machine.hasExtendedWings && !machine.isHoveringExtendedWing {
+                scheduleSoftRetractIfNeeded()
+            } else {
+                cancelRetractTask()
+            }
+        } else if !isPencilHover || machine.hasExtendedWings {
             scheduleSoftRetractIfNeeded()
         }
     }
 
-    private func scheduleSoftRetractIfNeeded() {
-        guard retractTask == nil else { return }
+    public func endPencilHover() {
+        guard machine.isPresented else { return }
+        scheduleSoftRetractIfNeeded(delayNanoseconds: 340_000_000)
+    }
+
+    private func cancelRetractTask() {
+        retractTask?.cancel()
+        retractTask = nil
+    }
+
+    private func scheduleSoftRetractIfNeeded(delayNanoseconds: UInt64 = 420_000_000) {
+        cancelRetractTask()
         retractTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 650_000_000)
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
             guard let self, !Task.isCancelled else { return }
             self.retractTask = nil
-            if self.machine.isPresented && !self.machine.isHoveringEdgeZone && self.machine.hoveredSlotIndex == nil {
-                self.machine.retractTemporaryWings()
+            if self.machine.isPresented && !self.machine.isHoveringExtendedWing {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                    self.machine.retractTemporaryWings()
+                }
             }
         }
     }
@@ -323,6 +338,8 @@ public struct ArcToolPaletteOverlayView: View {
     ) -> some View {
         let d = ArcPaletteStateMachine.discDiameter
         let disabledAction = (slot.kind == .undo && !controller.canUndo) || (slot.kind == .redo && !controller.canRedo)
+        let isOuterActive = (slot.kind == .rulerToggle && controller.rulerActive)
+            || (slot.kind == .readSelect && controller.selectedSlot == .inkColor ? false : false)
 
         Button {
             guard !disabledAction else { return }
@@ -331,16 +348,20 @@ public struct ArcToolPaletteOverlayView: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(isHovered && !disabledAction ? Self.hoverFill : Self.discFill)
+                    .fill(
+                        isOuterActive
+                            ? Self.activeFill
+                            : (isHovered && !disabledAction ? Self.hoverFill : Self.discFill)
+                    )
                     .frame(width: d, height: d)
                     .overlay(
                         Circle().strokeBorder(
-                            isHovered && !disabledAction ? Self.activeFill : Self.discStroke,
-                            lineWidth: isHovered && !disabledAction ? 1.5 : 0.85
+                            (isOuterActive || (isHovered && !disabledAction)) ? Self.activeFill : Self.discStroke,
+                            lineWidth: (isHovered || isOuterActive) && !disabledAction ? 1.5 : 0.85
                         )
                     )
 
-                outerGlyph(for: slot.kind, disabled: disabledAction)
+                outerGlyph(for: slot.kind, disabled: disabledAction, active: isOuterActive)
             }
             .frame(width: d + 4, height: d + 4)
             .contentShape(Circle())
@@ -408,7 +429,7 @@ public struct ArcToolPaletteOverlayView: View {
             }
             .frame(width: 17, height: 17)
         case .precisionTarget:
-            Image(systemName: "scope")
+            Image(systemName: "pencil")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(inkColor)
         case .eraser:
@@ -419,8 +440,8 @@ public struct ArcToolPaletteOverlayView: View {
     }
 
     @ViewBuilder
-    private func outerGlyph(for kind: ArcPaletteOuterSlotKind, disabled: Bool) -> some View {
-        let fg = YuewenTheme.Colors.primaryText.opacity(disabled ? 0.28 : 0.92)
+    private func outerGlyph(for kind: ArcPaletteOuterSlotKind, disabled: Bool, active: Bool) -> some View {
+        let fg = active ? Color.white : YuewenTheme.Colors.primaryText.opacity(disabled ? 0.28 : 0.92)
         switch kind {
         case .undo:
             Image(systemName: "arrow.uturn.backward")
@@ -430,8 +451,8 @@ public struct ArcToolPaletteOverlayView: View {
             Image(systemName: "arrow.uturn.forward")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(fg)
-        case .regionCapture:
-            Image(systemName: "viewfinder")
+        case .rulerToggle:
+            Image(systemName: "ruler")
                 .font(.system(size: 14.5, weight: .medium))
                 .foregroundStyle(fg)
         case .readSelect:

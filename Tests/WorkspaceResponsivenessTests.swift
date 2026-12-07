@@ -5,26 +5,6 @@ import XCTest
 @testable import YuewenPrototype
 
 @MainActor
-@Observable
-private final class LabTabState {
-    var selectedTab: LabPanelTab = .b3Canvas
-}
-
-private struct HostedLabSheetHarness: View {
-    let model: PrototypeWorkspaceModel
-    @Bindable var tabState: LabTabState
-
-    var body: some View {
-        PrototypeLabSheet(
-            model: model,
-            selectedTab: $tabState.selectedTab,
-            onOpenImporter: {},
-            onOpenSettings: {}
-        )
-    }
-}
-
-@MainActor
 final class WorkspaceResponsivenessTests: XCTestCase {
 
     private func makeHostedWindow<Content: View>(rootView: Content, size: CGSize = CGSize(width: 1024, height: 1366)) -> (UIWindow, UIHostingController<Content>) {
@@ -243,6 +223,22 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         XCTAssertEqual(model.workspaceTool, .readSelect)
         XCTAssertFalse(model.arcController.machine.isPresented)
 
+        // 验证 Squeeze 优先朗读语义与弧盘隔离：悬停有词时不唤起弧盘，离开悬停时按捏才召唤双层弧盘
+        await model.loadPageLayer(pageIndex: 0)
+        if let firstWord = model.currentPageLayer?.runs.first(where: { $0.text.count > 3 }) {
+            let hoverResult = HoverLookupEngine.resolveHover(
+                at: PDFPagePoint(x: firstWord.boundingBox.midX, y: firstWord.boundingBox.midY),
+                in: model.currentPageLayer!,
+                documentFingerprint: model.currentDocumentFingerprint
+            )
+            model.hoverLookupTarget = hoverResult
+            model.arcController.close()
+            model.executePencilShortcut(.toggleArcPalette, at: CGPoint(x: 420, y: 420), containerBounds: CGRect(x: 0, y: 0, width: 1024, height: 1366))
+            XCTAssertFalse(model.arcController.machine.isPresented, "悬停识别到词/词组时轻捏必须自动朗读，不得误弹工具弧盘")
+            XCTAssertEqual(model.lastSpokenHoverText, hoverResult?.spokenText)
+            model.clearHoverLookup()
+        }
+
         // 回放样本并测试撤销/重做/选词/高亮按钮动作链
         model.workspaceTool = .neutralPen
         model.replayPencilFixture()
@@ -260,58 +256,37 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         await model.loadPageLayer(pageIndex: 0)
         model.handleTapSelection(pageIndex: 0, pagePoint: PDFPagePoint(x: 150, y: 680))
         pumpMainRunLoop(seconds: 0.05)
+        model.copyCurrentSelectionToPasteboard()
         model.addHighlightFromCurrentSelection()
         pumpMainRunLoop(seconds: 0.02)
 
         let rootElapsed = CFAbsoluteTimeGetCurrent() - switchStart
         XCTAssertLessThan(rootElapsed, 3.0, "高频切换工具栏与交互操作出现异常阻塞（耗时 \(rootElapsed)s）")
 
-        // 验证打开「实验室」且渲染 DiagnosticsOverlayView + StandalonePencilCanvasWrapper 时不存在 @Observable 无限重绘死循环
-        let tabState = LabTabState()
-        let labSheet = HostedLabSheetHarness(model: model, tabState: tabState)
-        let (labWindow, _) = makeHostedWindow(rootView: labSheet, size: CGSize(width: 900, height: 1100))
-        defer { teardownWindow(labWindow) }
-
-        let labStart = CFAbsoluteTimeGetCurrent()
+        // 验证硬质雨玻/液态水滴首页与超净阅读界面均可零死循环挂载，且空闲状态不触发渲染循环
         let idleFramesBefore = model.diagnostics.recentFrameTimesMs.count
-        pumpMainRunLoop(seconds: 0.15)
+        model.isReaderActive = true
+        model.rulerState.isVisible = true
+        model.isCapsuleExpanded = true
+        model.isInkDrawerOpen = true
+        pumpMainRunLoop(seconds: 0.12)
         let idleFramesAfter = model.diagnostics.recentFrameTimesMs.count
-        XCTAssertEqual(idleFramesAfter, idleFramesBefore, "打开实验室空闲期绝不能触发 draw(in:) -> @Observable 无限刷新循环")
+        XCTAssertEqual(idleFramesAfter, idleFramesBefore, "阅读与胶囊界面空闲期绝不能触发 draw(in:) -> @Observable 无限刷新循环")
 
-        for tab in LabPanelTab.allCases {
-            tabState.selectedTab = tab
-            pumpMainRunLoop(seconds: 0.02)
-        }
-        let labElapsed = CFAbsoluteTimeGetCurrent() - labStart
-        XCTAssertLessThan(labElapsed, 2.0, "实验室面板切换出现卡顿或死循环（耗时 \(labElapsed)s）")
-
-        // 切换 4 大商业工作空间 + 检查抽屉 + 专注模式 + 检索浮层（全界面零阻塞）
-        for space in YuewenAppSpace.allCases {
-            model.activeSpace = space
-            pumpMainRunLoop(seconds: 0.02)
-        }
-        model.activeSpace = .reader
-        model.showingInspectorDrawer = true
-        pumpMainRunLoop(seconds: 0.02)
-        model.isZenImmersionMode = true
-        pumpMainRunLoop(seconds: 0.02)
-        model.isZenImmersionMode = false
-        model.showingInspectorDrawer = false
-        pumpMainRunLoop(seconds: 0.02)
-
-        // 验证资料库、个人词典、全局检索、备份与手势设置弹窗均可在真实 UIWindow 顺畅挂载且零阻塞
-        let sheets: [(String, AnyView)] = [
-            ("Library", AnyView(LibrarySheetView(model: model, onOpenImporter: {}))),
+        let panels: [(String, AnyView)] = [
+            ("Home", AnyView(HomeLibraryView(model: model, onTapOpenDocuments: {}, onOpenBackdropSettings: {}, onOpenDictionary: {}, onOpenBackupSettings: {}))),
+            ("Reader", AnyView(FluidReaderStageView(model: model, onTapOpenDocumentPicker: {}, onExportPDFURL: { _ in }))),
+            ("Backdrop", AnyView(BackdropSettingsView(model: model, onOpenBackupSettings: {}, onClose: {}))),
             ("Dictionary", AnyView(PersonalDictionarySheet(model: model))),
             ("Search", AnyView(GlobalSearchSheet(model: model))),
-            ("Settings", AnyView(BackupAndSettingsSheet(model: model, onOpenLabB2: {})))
+            ("Settings", AnyView(BackupAndSettingsSheet(model: model)))
         ]
-        for (name, view) in sheets {
+        for (name, view) in panels {
             let t0 = CFAbsoluteTimeGetCurrent()
-            let (sheetWin, _) = makeHostedWindow(rootView: view, size: CGSize(width: 720, height: 900))
+            let (sheetWin, _) = makeHostedWindow(rootView: view, size: CGSize(width: 900, height: 1100))
             pumpMainRunLoop(seconds: 0.03)
             teardownWindow(sheetWin)
-            XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - t0, 1.0, "\(name) 弹窗加载耗时异常")
+            XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - t0, 1.2, "\(name) 视图挂载耗时异常")
         }
     }
 }

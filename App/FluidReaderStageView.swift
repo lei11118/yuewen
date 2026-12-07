@@ -1,0 +1,810 @@
+import PDFKit
+import SwiftUI
+
+/// V5.0 超净全屏阅读舞台：
+/// - 屏幕无常驻顶栏、无底部工具坞、无侧边抽屉，阅读面 100% 舒展干净；
+/// - 仅保留一枚可自由拖动位置的「液态水滴胶囊」，轻点即向周边空间散发弹出各类常用工具（返回首页/打开资料、物理直尺、笔刷抽屉、检索/词典、背景设置、弧形工具盘）；
+/// - 统一集成：跨页无压缩矢量书写、自研物理光学折射直尺、Pencil 悬停双窗/词组多窗与轻捏自动朗读、手指双击/长按选择与上方编辑工具栏。
+public struct FluidReaderStageView: View {
+    @Bindable public var model: PrototypeWorkspaceModel
+    public let onTapOpenDocumentPicker: () -> Void
+    public let onExportPDFURL: (URL) -> Void
+
+    @State private var screenGeometry = StageScreenGeometrySnapshot()
+    @State private var attachedPDFView: PDFView?
+
+    // 可自由移动的液态胶囊坐标 & 拖曳粘性剪切
+    @State private var capsulePosition: CGPoint?
+    @GestureState private var capsuleDragTranslation: CGSize = .zero
+
+    // 可移动笔刷/墨迹抽屉坐标 & 硬质->液态转变态
+    @State private var inkDrawerOffset: CGSize = .zero
+    @GestureState private var inkDrawerDrag: CGSize = .zero
+    @State private var inkDrawerMorphProgress: CGFloat = 0.0
+
+    public init(
+        model: PrototypeWorkspaceModel,
+        onTapOpenDocumentPicker: @escaping () -> Void,
+        onExportPDFURL: @escaping (URL) -> Void
+    ) {
+        self.model = model
+        self.onTapOpenDocumentPicker = onTapOpenDocumentPicker
+        self.onExportPDFURL = onExportPDFURL
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                // 1. 全幅无遮挡阅读/书写主场
+                readerCanvasBody(viewportSize: geo.size)
+                    .zIndex(0)
+
+                // 2. 自研无限长物理光学折射直尺覆盖层（1指拖拽、2指旋转并在两指中间显示角度水滴徽章）
+                PhysicalRulerOverlay(
+                    rulerState: $model.rulerState,
+                    snapshotSourceViewProvider: { attachedPDFView },
+                    refreshToken: model.canvasRevisionToken + model.activePageIndex * 31
+                )
+                .zIndex(12)
+
+                // 3. Pencil 悬停词/词组实时智能弹窗（单词：上下两小窗；词组：逐词小窗 + 统领大窗）
+                if let hover = model.hoverLookupTarget,
+                   !screenGeometry.hoverPrimaryScreenRect.isEmpty,
+                   !model.arcController.machine.isPresented {
+                    HoverTranslationPopupsView(
+                        lookup: hover,
+                        primaryScreenRect: screenGeometry.hoverPrimaryScreenRect,
+                        wordScreenRects: screenGeometry.hoverWordScreenRects,
+                        lastSpokenText: model.lastSpokenHoverText,
+                        onTapSpeak: {
+                            model.speakSelectionText(hover.spokenText, languageCode: hover.sourceLanguage)
+                            model.lastSpokenHoverText = hover.spokenText
+                        },
+                        onOpenSelectionDetail: {
+                            model.selectCustomTextSnippet(
+                                hover.spokenText,
+                                context: hover.contextSentence,
+                                pageIndex: hover.pageIndex
+                            )
+                            model.openDetailTranslationForSelection()
+                        }
+                    )
+                    .zIndex(24)
+                }
+
+                // 4. 手指长按或双击选中文字后的上方自由操作条（复制 · 翻译 · 编辑 · 查询 · 共享）
+                if let sel = model.activeSelection, !model.arcController.machine.isPresented {
+                    SelectionCalloutBar(
+                        selectionScreenRect: screenGeometry.selectionScreenRect,
+                        selectedText: sel.selectedNormalizedText,
+                        onCopy: { model.copyCurrentSelectionToPasteboard() },
+                        onTranslate: { model.openDetailTranslationForSelection() },
+                        onEdit: { model.beginEditingCurrentSelection() },
+                        onQuery: { model.queryCurrentSelection() },
+                        onShare: { model.shareCurrentSelection() },
+                        onSpeak: { model.speakSelectionText(sel.selectedNormalizedText) },
+                        onDismiss: { model.dismissActiveTranslation() }
+                    )
+                    .zIndex(28)
+                }
+
+                // 5. 唯一的液态水滴效果胶囊 + 点击后向外散发弹出的工具花瓣 + 可演变笔刷抽屉
+                movableCapsuleAndRadialPetals(in: geo.size)
+                    .zIndex(35)
+
+                if model.isInkDrawerOpen {
+                    inkBrushMorphDrawer(in: geo.size)
+                        .zIndex(38)
+                }
+
+                // 6. 所有可自由拖动、自由调整大小的液态浮窗群
+                if model.isDetailTranslationWindowOpen, let sel = model.activeSelection {
+                    detailTranslationFloatingWindow(for: sel)
+                        .zIndex(42)
+                }
+
+                if model.isSelectionEditSheetOpen, let sel = model.activeSelection {
+                    selectionEditFloatingWindow(for: sel)
+                        .zIndex(44)
+                }
+
+                if model.isSearchSheetOpen {
+                    ResizableFloatingWindow(
+                        windowID: "search",
+                        title: "检索",
+                        subtitle: "DOCUMENTS & DICT",
+                        minSize: CGSize(width: 340, height: 280),
+                        defaultSize: CGSize(width: 560, height: 460),
+                        initialNormalizedOrigin: CGPoint(x: 0.34, y: 0.45),
+                        allowsBackgroundInteraction: true,
+                        closeIdentifier: "search.closeBtn",
+                        onClose: { model.isSearchSheetOpen = false }
+                    ) {
+                        GlobalSearchSheet(model: model, onClose: { model.isSearchSheetOpen = false })
+                    }
+                    .zIndex(46)
+                }
+
+                if model.isDictionarySheetOpen {
+                    ResizableFloatingWindow(
+                        windowID: "dictionary",
+                        title: "个人词典",
+                        subtitle: "GLOSSARY",
+                        minSize: CGSize(width: 340, height: 280),
+                        defaultSize: CGSize(width: 540, height: 460),
+                        initialNormalizedOrigin: CGPoint(x: 0.65, y: 0.48),
+                        allowsBackgroundInteraction: true,
+                        closeIdentifier: "dictionary.closeBtn",
+                        onClose: { model.isDictionarySheetOpen = false }
+                    ) {
+                        PersonalDictionarySheet(model: model)
+                    }
+                    .zIndex(48)
+                }
+
+                if model.isBackdropSettingsOpen {
+                    BackdropSettingsView(
+                        model: model,
+                        onOpenBackupSettings: {
+                            model.isBackdropSettingsOpen = false
+                            model.isBackupSettingsOpen = true
+                        },
+                        onClose: { model.isBackdropSettingsOpen = false }
+                    )
+                    .zIndex(50)
+                }
+
+                if model.isBackupSettingsOpen {
+                    ResizableFloatingWindow(
+                        windowID: "settings",
+                        title: "系统设置与安全备份",
+                        subtitle: "PENCIL & BACKUP",
+                        minSize: CGSize(width: 380, height: 340),
+                        defaultSize: CGSize(width: 600, height: 540),
+                        initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.50),
+                        allowsBackgroundInteraction: true,
+                        closeIdentifier: "settings.closeBtn",
+                        onClose: { model.isBackupSettingsOpen = false }
+                    ) {
+                        BackupAndSettingsSheet(model: model, onClose: { model.isBackupSettingsOpen = false })
+                    }
+                    .zIndex(52)
+                }
+
+                // 7. 轻量操作反馈液态小提示
+                if let banner = model.selectionActionBanner {
+                    Text(banner)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(LiquidPuddleSurface(accentTint: YuewenTheme.Colors.swissCobalt, seed: 0x4241_4E4E))
+                        .position(x: geo.size.width * 0.5, y: 42)
+                        .zIndex(60)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .onChange(of: model.rulerState.isVisible) { _, isVisible in
+                model.arcController.rulerActive = isVisible
+            }
+        }
+    }
+
+    // MARK: - 主文档阅读画布
+
+    @ViewBuilder
+    private func readerCanvasBody(viewportSize: CGSize) -> some View {
+        if model.currentMediaFormat == .epub {
+            EPUBReaderView(model: model)
+        } else {
+            WorkspaceCanvasStageView(
+                pdfConfig: IntegratedPDFWorkspaceView(
+                    documentURL: model.currentPDFURL,
+                    documentFingerprint: model.currentDocumentFingerprint,
+                    editor: model.strokeEditor,
+                    diagnostics: model.diagnostics,
+                    toolMode: model.effectiveToolMode,
+                    inputPolicy: model.effectiveInputPolicy,
+                    brushHexColor: model.brushHexColor,
+                    baseWidth: model.baseStrokeWidth,
+                    geometryAssistEnabled: model.geometryAssistEnabled,
+                    granularity: model.selectionGranularity,
+                    activeSelection: model.activeSelection,
+                    savedHighlights: model.savedHighlights,
+                    hoverLookup: model.hoverLookupTarget,
+                    rulerState: model.rulerState,
+                    revisionToken: model.canvasRevisionToken,
+                    restorePageIndex: model.restorePageIndex,
+                    restoreZoomScale: model.restoreZoomScale,
+                    jumpToPageToken: model.jumpToPageToken,
+                    requestedPageIndex: model.requestedPageIndex,
+                    zoomRequestToken: model.zoomRequestToken,
+                    requestedZoomScale: model.requestedZoomScale,
+                    onSelectTextAtPoint: { pageIdx, point in
+                        model.handleTapSelection(pageIndex: pageIdx, pagePoint: point)
+                    },
+                    onSelectTextRange: { pageIdx, fromPt, toPt in
+                        model.handleRangeSelection(pageIndex: pageIdx, from: fromPt, to: toPt, isFinal: true)
+                    },
+                    onSelectTextRangeLive: { pageIdx, fromPt, toPt, isFinal in
+                        model.handleRangeSelection(pageIndex: pageIdx, from: fromPt, to: toPt, isFinal: isFinal)
+                    },
+                    onAdjustSelectionEdge: { pageIdx, isStart, point, isFinal in
+                        model.adjustSelectionEdge(pageIndex: pageIdx, isStartEdge: isStart, to: point, isFinal: isFinal)
+                    },
+                    onCanvasMutated: {
+                        model.onCanvasStrokeMutated()
+                    },
+                    onCommitCrossPageStrokes: { slices in
+                        model.commitCrossPageStrokeGroup(slices)
+                    },
+                    onReadingStateChanged: { pageIdx, zoomScale in
+                        model.updateReadingPosition(pageIndex: pageIdx, zoomScale: zoomScale)
+                    },
+                    onHoverPagePoint: { pageIdx, pt in
+                        model.updateHoverLookup(pageIndex: pageIdx, pagePoint: pt)
+                    },
+                    onHoverCleared: {
+                        model.clearHoverLookup()
+                    },
+                    onScreenGeometryChanged: { snapshot in
+                        screenGeometry = snapshot
+                    }
+                ),
+                arcController: model.arcController,
+                gesturePreferences: model.gesturePreferences,
+                hasActiveHoverLookup: { model.hoverLookupTarget != nil },
+                onSelectArcSlot: { slot in
+                    model.handleArcSlotSelection(slot)
+                },
+                onSelectOuterArcSlot: { outer in
+                    model.handleOuterArcSlotSelection(outer)
+                },
+                onExecutePencilShortcut: { action, loc, bounds in
+                    model.executePencilShortcut(action, at: loc, containerBounds: bounds)
+                },
+                onTwoFingerUndo: {
+                    model.undoStroke()
+                },
+                onThreeFingerRedo: {
+                    model.redoStroke()
+                },
+                onAttachPDFView: { pdfView in
+                    attachedPDFView = pdfView
+                }
+            )
+            .frame(width: viewportSize.width, height: viewportSize.height)
+        }
+    }
+
+    // MARK: - 可自由移动的液态水滴胶囊 + 点击向外散发工具花瓣
+
+    @ViewBuilder
+    private func movableCapsuleAndRadialPetals(in viewport: CGSize) -> some View {
+        let defaultPos = CGPoint(x: viewport.width - 178, y: viewport.height - 54)
+        let saved = capsulePosition ?? defaultPos
+        let livePos = CGPoint(
+            x: max(112, min(viewport.width - 112, saved.x + capsuleDragTranslation.width)),
+            y: max(46, min(viewport.height - 46, saved.y + capsuleDragTranslation.height))
+        )
+
+        // 根据胶囊相对视口边缘的象限，自动决定工具花瓣向中心内侧扇形散发，绝不飞出屏幕边界
+        let isNearRight = livePos.x > viewport.width * 0.52
+        let isNearBottom = livePos.y > viewport.height * 0.50
+        let baseAngle: Double = {
+            switch (isNearRight, isNearBottom) {
+            case (true, true): return -142.0 // 向左上放射
+            case (false, true): return -38.0  // 向右上放射
+            case (true, false): return 142.0  // 向左下放射
+            case (false, false): return 38.0  // 向右下放射
+            }
+        }()
+
+        let petalSpecs: [(id: String, title: String, icon: String, active: Bool, action: () -> Void)] = [
+            ("home", "首页/文件", "house", false, {
+                model.isCapsuleExpanded = false
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                    model.returnHome()
+                }
+            }),
+            ("openFile", "打开资料", "folder.badge.plus", false, {
+                model.isCapsuleExpanded = false
+                onTapOpenDocumentPicker()
+            }),
+            ("ruler", "直尺", "ruler", model.rulerState.isVisible, {
+                withAnimation(.spring(response: 0.40, dampingFraction: 0.78)) {
+                    model.toggleRuler(in: viewport)
+                }
+            }),
+            ("ink", "笔刷盒", "paintbrush.pointed", model.isInkDrawerOpen, {
+                model.isCapsuleExpanded = false
+                withAnimation(.spring(response: 0.46, dampingFraction: 0.76)) {
+                    model.isInkDrawerOpen.toggle()
+                }
+            }),
+            ("arc", "工具弧盘", "circle.dashed", model.arcController.machine.isPresented, {
+                model.isCapsuleExpanded = false
+                let center = CGPoint(x: max(180, viewport.width * 0.56), y: max(220, viewport.height * 0.54))
+                model.arcController.open(at: center, within: CGRect(origin: .zero, size: viewport))
+            }),
+            ("search", "检索", "magnifyingglass", model.isSearchSheetOpen, {
+                model.isCapsuleExpanded = false
+                model.isSearchSheetOpen.toggle()
+            }),
+            ("dict", "词典", "character.book.closed", model.isDictionarySheetOpen, {
+                model.isCapsuleExpanded = false
+                model.isDictionarySheetOpen.toggle()
+            }),
+            ("backdrop", "背景/设置", "photo.artframe", model.isBackdropSettingsOpen, {
+                model.isCapsuleExpanded = false
+                model.isBackdropSettingsOpen.toggle()
+            })
+        ]
+
+        ZStack {
+            if model.isCapsuleExpanded {
+                // 轻点胶囊以外任意处平滑收回发散的工具组
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                            model.isCapsuleExpanded = false
+                        }
+                    }
+                    .accessibilityLabel("收起悬浮胶囊工具")
+                    .accessibilityIdentifier("capsule.dismissBackdrop")
+            }
+
+            // 向外散发弹出的液态工具瓣
+            ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
+                let spread = 112.0
+                let offsetAngleDeg = baseAngle + (Double(idx) - Double(petalSpecs.count - 1) * 0.5) * 26.0
+                let radius = model.isCapsuleExpanded ? (idx % 2 == 0 ? spread + 18.0 : spread + 52.0) : 0.0
+                let rad = offsetAngleDeg * .pi / 180.0
+                let rawX = livePos.x + cos(rad) * radius
+                let rawY = livePos.y + sin(rad) * radius
+                let px = max(48, min(viewport.width - 48, rawX))
+                let py = max(44, min(viewport.height - 44, rawY))
+
+                Button(action: spec.action) {
+                    VStack(spacing: 3) {
+                        Image(systemName: spec.icon)
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(spec.title)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
+                    .frame(width: 60, height: 50)
+                    .background {
+                        if spec.active {
+                            LiquidPuddleShape(morphProgress: 1.0, cornerRadius: 14, seed: Double(idx + 3))
+                                .fill(YuewenTheme.Colors.swissCobalt)
+                        } else {
+                            LiquidPuddleSurface(
+                                accentTint: YuewenTheme.Colors.aqueousCyan,
+                                seed: UInt64(1700 + idx)
+                            )
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .position(x: px, y: py)
+                .scaleEffect(model.isCapsuleExpanded ? 1.0 : 0.15)
+                .opacity(model.isCapsuleExpanded ? 1.0 : 0.0)
+                .allowsHitTesting(model.isCapsuleExpanded)
+                .animation(.spring(response: 0.44, dampingFraction: 0.72).delay(Double(idx) * 0.018), value: model.isCapsuleExpanded)
+                .accessibilityLabel(spec.title)
+                .accessibilityIdentifier("capsule.petal.\(spec.id)")
+            }
+
+            // 唯一的常驻可移动液态水滴胶囊（只展示简短必要信息：文档简名 + 页码 + 现役笔迹点）
+            capsulePillBody
+                .background(
+                    LiquidPuddleSurface(
+                        shear: capsuleDragTranslation,
+                        accentTint: YuewenTheme.Colors.swissCobalt,
+                        seed: 0x4341_5053_554C
+                    )
+                )
+                .position(livePos)
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .updating($capsuleDragTranslation) { val, state, _ in
+                            state = val.translation
+                        }
+                        .onEnded { val in
+                            let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
+                            let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.74)) {
+                                capsulePosition = CGPoint(x: nx, y: ny)
+                            }
+                        }
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("reader.capsule")
+        }
+    }
+
+    private var capsulePillBody: some View {
+        Button {
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.72)) {
+                model.isCapsuleExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(inkSwiftColor(hex: model.brushHexColor))
+                    .frame(width: 11, height: 11)
+                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.4))
+
+                Text(shortDocumentName)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .lineLimit(1)
+
+                Text("\(model.activePageIndex + 1)/\(max(1, model.currentDocumentPageCount))")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+
+                Image(systemName: model.workspaceTool.iconName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                Image(systemName: model.isCapsuleExpanded ? "xmark.circle.fill" : "ellipsis.circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("阅读胶囊工具控制")
+    }
+
+    private var shortDocumentName: String {
+        let raw = model.currentDocumentTitle
+        return raw.count <= 10 ? raw : String(raw.prefix(9)) + "…"
+    }
+
+    // MARK: - 笔型/墨色与硬质→液态真实形变浮盒
+
+    @ViewBuilder
+    private func inkBrushMorphDrawer(in viewport: CGSize) -> some View {
+        let brushes: [WorkspaceTool] = [
+            .neutralPen, .fountainPen, .brushPen, .graphitePencil, .highlighter, .eraser, .lasso, .readSelect
+        ]
+        let isDragging = inkDrawerDrag != .zero
+        let activeMorph: CGFloat = isDragging ? 1.0 : inkDrawerMorphProgress
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Capsule()
+                    .fill(YuewenTheme.Colors.swissCobalt)
+                    .frame(width: 20, height: 4)
+                Text("书写笔型与导出")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        model.isInkDrawerOpen = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭笔盒")
+                .accessibilityIdentifier("ink.closeBtn")
+            }
+
+            // 全套多笔型选择栏
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(brushes) { tool in
+                        let selected = (model.workspaceTool == tool)
+                        Button {
+                            model.workspaceTool = tool
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: tool.iconName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(tool.title)
+                                    .font(.system(size: 11.5, weight: selected ? .bold : .medium))
+                            }
+                            .foregroundStyle(selected ? Color.white : YuewenTheme.Colors.primaryText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(selected ? YuewenTheme.Colors.swissCobalt : Color.white.opacity(0.45))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("ink.tool.\(tool.rawValue)")
+                    }
+                }
+            }
+
+            HStack(spacing: 12) {
+                // 墨色圆滴
+                HStack(spacing: 6) {
+                    ForEach(PrototypeWorkspaceModel.availableInkColors, id: \.hex) { item in
+                        let active = model.brushHexColor.caseInsensitiveCompare(item.hex) == .orderedSame
+                        Button {
+                            model.brushHexColor = item.hex
+                        } label: {
+                            Circle()
+                                .fill(inkSwiftColor(hex: item.hex))
+                                .frame(width: active ? 22 : 18, height: active ? 22 : 18)
+                                .overlay(
+                                    Circle().strokeBorder(Color.white, lineWidth: active ? 2.2 : 1.0)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.name)
+                    }
+                }
+
+                Divider().frame(height: 18)
+
+                // 线宽三挡
+                HStack(spacing: 4) {
+                    ForEach(PrototypeWorkspaceModel.availableStrokeWeights, id: \.name) { w in
+                        let active = abs(model.baseStrokeWidth - w.width) < 0.2
+                        Button(w.name) {
+                            model.baseStrokeWidth = w.width
+                        }
+                        .font(.system(size: 11, weight: active ? .bold : .medium))
+                        .foregroundStyle(active ? Color.white : YuewenTheme.Colors.primaryText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule().fill(active ? YuewenTheme.Colors.primaryText : Color.white.opacity(0.4))
+                        )
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                // 撤销 / 重做 / 规整 / 导出
+                Button { model.undoStroke() } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .disabled(!model.strokeEditor.canUndo)
+
+                Button { model.redoStroke() } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                }
+                .disabled(!model.strokeEditor.canRedo)
+
+                Button {
+                    model.allowFingerWriting.toggle()
+                } label: {
+                    Text(model.allowFingerWriting ? "指绘开" : "指绘")
+                        .font(.system(size: 10.5, weight: .bold))
+                }
+                .foregroundStyle(model.allowFingerWriting ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.secondaryText)
+                .accessibilityIdentifier("ink.fingerToggle")
+
+                Button {
+                    model.geometryAssistEnabled.toggle()
+                } label: {
+                    Text(model.geometryAssistEnabled ? "规整开" : "规整")
+                        .font(.system(size: 10.5, weight: .bold))
+                }
+                .foregroundStyle(model.geometryAssistEnabled ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.secondaryText)
+
+                Button {
+                    if let url = model.exportMergedAnnotatedPDF() {
+                        onExportPDFURL(url)
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 13, weight: .semibold))
+        }
+        .padding(14)
+        .frame(width: min(560, viewport.width - 32))
+        .background(
+            RigidToLiquidMorphSurface(
+                morphProgress: activeMorph,
+                cornerRadius: 14,
+                shear: inkDrawerDrag,
+                accentTint: YuewenTheme.Colors.swissCobalt,
+                rainSeed: 0x494E_4B44_5241
+            )
+        )
+        .position(
+            x: max(220, min(viewport.width - 220, viewport.width * 0.5 + inkDrawerOffset.width + inkDrawerDrag.width)),
+            y: max(90, min(viewport.height - 90, 86 + inkDrawerOffset.height + inkDrawerDrag.height))
+        )
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .updating($inkDrawerDrag) { val, state, _ in
+                    state = val.translation
+                }
+                .onEnded { val in
+                    inkDrawerOffset.width += val.translation.width
+                    inkDrawerOffset.height += val.translation.height
+                }
+        )
+        .onAppear {
+            inkDrawerMorphProgress = 0.0
+            withAnimation(.spring(response: 0.56, dampingFraction: 0.74)) {
+                inkDrawerMorphProgress = 0.90
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("reader.inkDrawer")
+    }
+
+    // MARK: - 选区详释与用户自由编辑可调液态窗
+
+    @ViewBuilder
+    private func detailTranslationFloatingWindow(for selection: PrototypeTextSelection) -> some View {
+        ResizableFloatingWindow(
+            windowID: "detailTranslation",
+            title: "语境与词典详释",
+            subtitle: selection.selectedNormalizedText,
+            minSize: CGSize(width: 310, height: 240),
+            defaultSize: CGSize(width: 440, height: 340),
+            initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.34),
+            allowsBackgroundInteraction: true,
+            closeIdentifier: "detailTranslation.closeBtn",
+            onClose: { model.isDetailTranslationWindowOpen = false }
+        ) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        SelectableEditorialTextView(
+                            text: selection.selectedNormalizedText,
+                            font: .systemFont(ofSize: 18, weight: .bold),
+                            textColor: UIColor(YuewenTheme.Colors.primaryText),
+                            lineSpacing: 4,
+                            onTranslateSelection: { s, c in model.selectCustomTextSnippet(s, context: c) },
+                            onSpeakSelection: { txt in model.speakSelectionText(txt) }
+                        )
+                        Spacer()
+                        Button {
+                            model.speakSelectionText(selection.selectedNormalizedText)
+                        } label: {
+                            Label("朗读", systemImage: "speaker.wave.2")
+                        }
+                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                    }
+
+                    if let res = model.translationResult {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("语境翻译 · \(res.mode == .contextAware ? "上下文消歧" : "直译")")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                            SelectableEditorialTextView(
+                                text: res.primaryTranslation,
+                                font: .systemFont(ofSize: 15, weight: .semibold),
+                                textColor: UIColor(YuewenTheme.Colors.primaryText),
+                                lineSpacing: 5,
+                                onTranslateSelection: { s, c in model.selectCustomTextSnippet(s, context: c) }
+                            )
+                        }
+
+                        if let sense = res.senseNote, !sense.isEmpty {
+                            SwissRule()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("词典释义与用法注释")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(YuewenTheme.Colors.swissOchre)
+                                SelectableEditorialTextView(
+                                    text: sense,
+                                    font: .systemFont(ofSize: 13.5),
+                                    textColor: UIColor(YuewenTheme.Colors.secondaryText),
+                                    lineSpacing: 5,
+                                    onTranslateSelection: { s, c in model.selectCustomTextSnippet(s, context: c) }
+                                )
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button("收入个人词典") {
+                                model.saveCurrentTranslationToDictionary()
+                            }
+                            .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+
+                            Button("高亮标黄原文") {
+                                model.addHighlightFromCurrentSelection()
+                            }
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
+
+                            Button("修改译文") {
+                                model.beginEditingCurrentSelection()
+                            }
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                        }
+                    } else if model.isTranslating {
+                        ProgressView("解析语境释义中…")
+                    } else if let err = model.translationErrorMessage {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(YuewenTheme.Colors.swissRed)
+                    }
+
+                    if !selection.contextSentence.isEmpty {
+                        SwissRule()
+                        Text("原文上下文")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        SelectableEditorialTextView(
+                            text: selection.contextSentence,
+                            font: .italicSystemFont(ofSize: 13),
+                            textColor: UIColor(YuewenTheme.Colors.secondaryText),
+                            lineSpacing: 5,
+                            onTranslateSelection: { s, c in model.selectCustomTextSnippet(s, context: c) },
+                            onSpeakSelection: { txt in model.speakSelectionText(txt) }
+                        )
+                    }
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func selectionEditFloatingWindow(for selection: PrototypeTextSelection) -> some View {
+        ResizableFloatingWindow(
+            windowID: "selectionEdit",
+            title: "编辑译文与个人注释",
+            subtitle: selection.selectedNormalizedText,
+            minSize: CGSize(width: 320, height: 260),
+            defaultSize: CGSize(width: 440, height: 340),
+            initialNormalizedOrigin: CGPoint(x: 0.52, y: 0.42),
+            allowsBackgroundInteraction: true,
+            closeIdentifier: "selectionEdit.closeBtn",
+            onClose: { model.isSelectionEditSheetOpen = false }
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("词条：\(selection.selectedNormalizedText)")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+
+                TextField("自定义释义", text: $model.selectionEditTranslationDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("selectionEdit.translationField")
+
+                TextEditor(text: $model.selectionEditNoteDraft)
+                    .font(.system(size: 13.5))
+                    .padding(6)
+                    .background(Color.white.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+
+                HStack {
+                    Spacer()
+                    Button("取消") {
+                        model.isSelectionEditSheetOpen = false
+                    }
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
+
+                    Button("保存并更新词典") {
+                        model.saveEditedSelectionTranslation()
+                    }
+                    .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+                    .accessibilityIdentifier("selectionEdit.saveBtn")
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func inkSwiftColor(hex: String) -> Color {
+        let c = StrokeGeometryBuilder.simdColor(hex: hex, alpha: 1.0)
+        return Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z))
+    }
+}

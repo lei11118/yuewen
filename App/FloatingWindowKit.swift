@@ -1,11 +1,11 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-/// 瑞士国际风格可自由拖动、自由缩放尺寸的浮窗容器（全站统一底座）：
-/// - 0pt 锐利直角 + 1.5pt 纯黑建筑级外框 + 反白高对比纯黑顶部拖拽控制条 + 瑞士红标识方块；
-/// - 顶栏全区可自由移动，右下角折角标尺手柄可无级缩放；
-/// - `allowsBackgroundInteraction = true` 时不阻断底层阅读滚屏与文本拖选。
-public struct FloatingResizableWindow<Content: View>: View {
+/// V5.0 液态可移动/可缩放浮窗容器：
+/// - 静止时呈现克制的半液化玻璃，拖拽移动或缩放时 `RigidToLiquidMorphSurface` 动画进入完整摊平液态水滴形变状态（带拖尾粘性剪切 `shear`）；
+/// - 全局所有浮窗（翻译详情、自由编辑、全文检索、个人词典、设置与背景定制度）皆可自由拖动位置并从右下角调整尺寸。
+public struct ResizableFloatingWindow<Content: View>: View {
     public let windowID: String
     public let title: String
     public let subtitle: String?
@@ -17,19 +17,20 @@ public struct FloatingResizableWindow<Content: View>: View {
     public let onClose: () -> Void
     @ViewBuilder public let content: () -> Content
 
-    @State private var currentSize: CGSize
     @State private var currentOffset: CGSize?
+    @State private var currentSize: CGSize
     @GestureState private var liveDragDelta: CGSize = .zero
     @GestureState private var liveResizeDelta: CGSize = .zero
+    @State private var morphProgress: CGFloat = 0.0
 
     public init(
         windowID: String,
         title: String,
         subtitle: String? = nil,
         minSize: CGSize = CGSize(width: 300, height: 220),
-        defaultSize: CGSize = CGSize(width: 440, height: 420),
+        defaultSize: CGSize = CGSize(width: 540, height: 420),
         initialNormalizedOrigin: CGPoint? = nil,
-        allowsBackgroundInteraction: Bool = false,
+        allowsBackgroundInteraction: Bool = true,
         closeIdentifier: String? = nil,
         onClose: @escaping () -> Void,
         @ViewBuilder content: @escaping () -> Content
@@ -65,10 +66,12 @@ public struct FloatingResizableWindow<Content: View>: View {
             let baseOffset = currentOffset ?? CGSize(width: defaultX, height: defaultY)
             let effectiveX = max(12, min(geo.size.width - clampedWidth - 12, baseOffset.width + liveDragDelta.width))
             let effectiveY = max(12, min(geo.size.height - clampedHeight - 12, baseOffset.height + liveDragDelta.height))
+            let isActivelyMoving = (liveDragDelta != .zero) || (liveResizeDelta != .zero)
+            let activeMorph = isActivelyMoving ? 1.0 : morphProgress
 
             ZStack(alignment: .topLeading) {
                 if !allowsBackgroundInteraction {
-                    Color.black.opacity(0.24)
+                    Color(red: 0.08, green: 0.14, blue: 0.22).opacity(0.16)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -78,70 +81,77 @@ public struct FloatingResizableWindow<Content: View>: View {
                 }
 
                 VStack(spacing: 0) {
-                    // 纯黑高反差瑞士风格拖拽顶栏
+                    // 顶部液态抓握标题栏（拖曳即呈现液体流动伸展与张力高光）
                     HStack(spacing: 10) {
-                        Rectangle()
-                            .fill(YuewenTheme.Colors.swissRed)
-                            .frame(width: 8, height: 8)
+                        Capsule()
+                            .fill(YuewenTheme.Colors.swissCobalt)
+                            .frame(width: 24, height: 4)
 
                         Text(title)
-                            .font(.system(size: 12.5, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(YuewenTheme.Colors.paperSurface)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
                             .lineLimit(1)
 
                         if let subtitle, !subtitle.isEmpty {
-                            Text("/ \(subtitle)")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.paperSurface.opacity(0.70))
+                            Text("· \(subtitle)")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 .lineLimit(1)
                         }
 
                         Spacer(minLength: 8)
 
                         Text("\(Int(clampedWidth))×\(Int(clampedHeight))")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(YuewenTheme.Colors.paperSurface.opacity(0.65))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.75))
 
                         Button(action: onClose) {
                             Image(systemName: "xmark")
-                                .font(.system(size: 10.5, weight: .bold))
+                                .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                .frame(width: 24, height: 24)
-                                .background(YuewenTheme.Colors.paperSurface)
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    Circle()
+                                        .fill(Color.white.opacity(0.65))
+                                        .overlay(Circle().strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                                )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("关闭")
                         .accessibilityIdentifier(closeIdentifier ?? "window.\(windowID).close")
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(YuewenTheme.Colors.primaryText)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.28))
                     .contentShape(Rectangle())
-                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("window.\(windowID).dragBar")
                     .gesture(
-                        DragGesture(minimumDistance: 3, coordinateSpace: .named("FloatingBounds_\(windowID)"))
+                        DragGesture(minimumDistance: 2, coordinateSpace: .named("FloatingBounds_\(windowID)"))
                             .updating($liveDragDelta) { value, state, _ in
                                 state = value.translation
                             }
                             .onEnded { value in
-                                let originNow = currentOffset ?? CGSize(width: defaultX, height: defaultY)
-                                currentOffset = CGSize(
-                                    width: max(12, min(geo.size.width - clampedWidth - 12, originNow.width + value.translation.width)),
-                                    height: max(12, min(geo.size.height - clampedHeight - 12, originNow.height + value.translation.height))
-                                )
+                                let origin = currentOffset ?? CGSize(width: defaultX, height: defaultY)
+                                let nextX = max(12, min(geo.size.width - clampedWidth - 12, origin.width + value.translation.width))
+                                let nextY = max(12, min(geo.size.height - clampedHeight - 12, origin.height + value.translation.height))
+                                currentOffset = CGSize(width: nextX, height: nextY)
                             }
                     )
+
+                    SwissRule(weight: 0.8)
 
                     content()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .frame(width: clampedWidth, height: clampedHeight)
-                .background(YuewenTheme.Colors.elevatedCard)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.5)
+                .background(
+                    RigidToLiquidMorphSurface(
+                        morphProgress: activeMorph,
+                        cornerRadius: 14,
+                        shear: liveDragDelta,
+                        accentTint: YuewenTheme.Colors.swissCobalt,
+                        rainSeed: UInt64(abs(windowID.hashValue))
+                    )
                 )
                 .overlay(alignment: .bottomTrailing) {
                     ResizeCornerGrip()
@@ -167,6 +177,13 @@ public struct FloatingResizableWindow<Content: View>: View {
                 .accessibilityIdentifier("window.\(windowID)")
             }
             .coordinateSpace(name: "FloatingBounds_\(windowID)")
+            .onAppear {
+                // 真实硬质到液态摊平水滴的开窗演变动画（0 -> 0.92）
+                morphProgress = 0.0
+                withAnimation(.spring(response: 0.56, dampingFraction: 0.74)) {
+                    morphProgress = 0.92
+                }
+            }
         }
     }
 }
@@ -175,18 +192,18 @@ private struct ResizeCornerGrip: View {
     var body: some View {
         Canvas { ctx, size in
             var p1 = Path()
-            p1.move(to: CGPoint(x: size.width - 14, y: size.height - 4))
-            p1.addLine(to: CGPoint(x: size.width - 4, y: size.height - 14))
+            p1.move(to: CGPoint(x: size.width - 14, y: size.height - 5))
+            p1.addLine(to: CGPoint(x: size.width - 5, y: size.height - 14))
             var p2 = Path()
-            p2.move(to: CGPoint(x: size.width - 9, y: size.height - 4))
-            p2.addLine(to: CGPoint(x: size.width - 4, y: size.height - 9))
-            ctx.stroke(p1, with: .color(YuewenTheme.Colors.primaryText), style: StrokeStyle(lineWidth: 1.5, lineCap: .square))
-            ctx.stroke(p2, with: .color(YuewenTheme.Colors.swissRed), style: StrokeStyle(lineWidth: 1.5, lineCap: .square))
+            p2.move(to: CGPoint(x: size.width - 9, y: size.height - 5))
+            p2.addLine(to: CGPoint(x: size.width - 5, y: size.height - 9))
+            ctx.stroke(p1, with: .color(YuewenTheme.Colors.primaryText.opacity(0.6)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            ctx.stroke(p2, with: .color(YuewenTheme.Colors.swissCobalt), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         }
     }
 }
 
-/// 原生可读自由选字编辑器包装（允许单字/任意跨句拖拽选择并调起「跃文翻译 / 朗读 / 加入智库 / 制卡 / 复制」系统菜单）。
+/// 原生可读自由选字视图（允许任意拖拽选区，右键/浮条触发「翻译 · 朗读 · 编辑 · 查询 · 共享 · 复制」）。
 public struct SelectableEditorialTextView: UIViewRepresentable {
     public let text: String
     public let font: UIFont
@@ -194,8 +211,8 @@ public struct SelectableEditorialTextView: UIViewRepresentable {
     public let lineSpacing: CGFloat
     public let onTranslateSelection: @MainActor (String, String) -> Void
     public let onSpeakSelection: (@MainActor (String) -> Void)?
-    public let onSaveToKnowledge: (@MainActor (String, String) -> Void)?
-    public let onSaveToMemory: (@MainActor (String, String) -> Void)?
+    public let onEditSelection: (@MainActor (String, String) -> Void)?
+    public let onQuerySelection: (@MainActor (String) -> Void)?
     public let onSelectionChanged: (@MainActor (String, String) -> Void)?
 
     public init(
@@ -205,8 +222,8 @@ public struct SelectableEditorialTextView: UIViewRepresentable {
         lineSpacing: CGFloat = 6.0,
         onTranslateSelection: @escaping @MainActor (String, String) -> Void,
         onSpeakSelection: (@MainActor (String) -> Void)? = nil,
-        onSaveToKnowledge: (@MainActor (String, String) -> Void)? = nil,
-        onSaveToMemory: (@MainActor (String, String) -> Void)? = nil,
+        onEditSelection: (@MainActor (String, String) -> Void)? = nil,
+        onQuerySelection: (@MainActor (String) -> Void)? = nil,
         onSelectionChanged: (@MainActor (String, String) -> Void)? = nil
     ) {
         self.text = text
@@ -215,8 +232,8 @@ public struct SelectableEditorialTextView: UIViewRepresentable {
         self.lineSpacing = lineSpacing
         self.onTranslateSelection = onTranslateSelection
         self.onSpeakSelection = onSpeakSelection
-        self.onSaveToKnowledge = onSaveToKnowledge
-        self.onSaveToMemory = onSaveToMemory
+        self.onEditSelection = onEditSelection
+        self.onQuerySelection = onQuerySelection
         self.onSelectionChanged = onSelectionChanged
     }
 
@@ -230,7 +247,7 @@ public struct SelectableEditorialTextView: UIViewRepresentable {
         tv.isSelectable = true
         tv.isScrollEnabled = false
         tv.backgroundColor = .clear
-        tv.tintColor = UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 1.0)
+        tv.tintColor = UIColor(red: 0.098, green: 0.404, blue: 0.824, alpha: 1.0)
         tv.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
         tv.textContainer.lineFragmentPadding = 0
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -311,8 +328,7 @@ public struct SelectableEditorialTextView: UIViewRepresentable {
                 title: "跃文翻译",
                 image: UIImage(systemName: "character.bubble")
             ) { [weak self] _ in
-                guard let self else { return }
-                self.parent.onTranslateSelection(snippet, contextParagraph)
+                self?.parent.onTranslateSelection(snippet, contextParagraph)
             })
 
             if let onSpeak = parent.onSpeakSelection {
@@ -324,25 +340,137 @@ public struct SelectableEditorialTextView: UIViewRepresentable {
                 })
             }
 
-            if let onKnow = parent.onSaveToKnowledge {
+            if let onEdit = parent.onEditSelection {
                 customActions.append(UIAction(
-                    title: "入智库",
-                    image: UIImage(systemName: "point.3.connected.trianglepath.dotted")
+                    title: "编辑注释",
+                    image: UIImage(systemName: "square.and.pencil")
                 ) { _ in
-                    onKnow(snippet, contextParagraph)
+                    onEdit(snippet, contextParagraph)
                 })
             }
 
-            if let onMem = parent.onSaveToMemory {
+            if let onQuery = parent.onQuerySelection {
                 customActions.append(UIAction(
-                    title: "制记忆卡",
-                    image: UIImage(systemName: "brain.head.profile")
+                    title: "查询",
+                    image: UIImage(systemName: "magnifyingglass")
                 ) { _ in
-                    onMem(snippet, contextParagraph)
+                    onQuery(snippet)
                 })
             }
 
             return UIMenu(children: customActions + suggestedActions)
         }
     }
+}
+
+/// 空白空态面板：以清爽磨砂玻璃字阶展示当前模块无内容引导。
+public struct YuewenEmptyState: View {
+    public let icon: String
+    public let title: String
+    public let subtitle: String
+
+    public init(icon: String, title: String, subtitle: String) {
+        self.icon = icon
+        self.title = title
+        self.subtitle = subtitle
+    }
+
+    public var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(YuewenTheme.Colors.swissCobalt.opacity(0.75))
+            Text(title)
+                .font(.system(size: 14.5, weight: .bold))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+            Text(subtitle)
+                .font(.system(size: 12))
+                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .padding(.vertical, 24)
+    }
+}
+
+/// 原生文档、备份包与安全作用域目录选择器。
+public struct SystemDocumentPicker: UIViewControllerRepresentable {
+    public enum Mode {
+        case documentImport
+        case folderAuthorization
+        case backupArchiveImport
+    }
+
+    public let mode: Mode
+    public let onPick: (URL) -> Void
+    public let onCancel: () -> Void
+
+    public init(mode: Mode, onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        self.mode = mode
+        self.onPick = onPick
+        self.onCancel = onCancel
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker: UIDocumentPickerViewController
+        switch mode {
+        case .documentImport:
+            let types: [UTType] = [.pdf, .epub]
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        case .folderAuthorization:
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        case .backupArchiveImport:
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip, .archive], asCopy: true)
+        }
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    public final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        let onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first {
+                onPick(url)
+            } else {
+                onCancel()
+            }
+        }
+
+        public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
+}
+
+/// 系统原生共享面板（支持文本摘要、批注 PDF 及独立 JSON 文件分享）。
+public struct ShareActivitySheet: UIViewControllerRepresentable {
+    public let activityItems: [Any]
+
+    public init(urls: [URL]) {
+        self.activityItems = urls
+    }
+
+    public init(items: [Any]) {
+        self.activityItems = items
+    }
+
+    public func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    public func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

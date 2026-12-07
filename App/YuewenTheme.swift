@@ -1,62 +1,64 @@
 import SwiftUI
 import UIKit
 
-/// 跃文（Neue Grafik · 瑞士国际主义设计系统）：
-/// - 严格遵循 Josef Müller-Brockmann 网格秩序、Massimo Vignelli 零圆角建筑线条与 Dieter Rams 克制功能主义；
-/// - 全局采用 0pt 直角几何、纯白/画廊灰高反差素地、纯黑结构线与唯一信号主色瑞士红 (#E10600)；
-/// - 杜绝柔和圆角卡片堆砌、模糊阴影与工程冗余装饰，所有控件为清晰排版秩序与操作直觉让步。
+/// 跃文 V5.0 · 白色磨砂纹理 + 硬质雨滴玻璃 + 液态水滴设计语言：
+/// - 保留既有语义令牌名以便现有Sheet兼容；
+/// - 视觉重心收敛为“素白磨砂底布 + 高对比深墨字阶 + 硬质雨玻/液态水膜双重材质”，彻底摆脱僵硬纯黑边框堆砌。
 public enum YuewenTheme {
     public enum Colors {
         public static let deskBackground = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.039, green: 0.039, blue: 0.043, alpha: 1.0) // #0A0A0B
-                : UIColor(red: 0.957, green: 0.957, blue: 0.949, alpha: 1.0) // #F4F4F2 画廊哑光灰
+                ? UIColor(red: 0.075, green: 0.105, blue: 0.138, alpha: 1.0)
+                : UIColor(red: 0.941, green: 0.955, blue: 0.976, alpha: 1.0)
         })
 
         public static let paperSurface = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.078, green: 0.078, blue: 0.086, alpha: 1.0) // #141416
-                : UIColor.white                                              // #FFFFFF
+                ? UIColor(red: 0.112, green: 0.152, blue: 0.192, alpha: 0.92)
+                : UIColor(red: 0.992, green: 0.995, blue: 1.000, alpha: 0.94)
         })
 
         public static let elevatedCard = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.078, green: 0.078, blue: 0.086, alpha: 1.0)
-                : UIColor.white
+                ? UIColor(red: 0.125, green: 0.168, blue: 0.214, alpha: 0.90)
+                : UIColor(red: 0.985, green: 0.991, blue: 0.998, alpha: 0.88)
         })
 
         public static let railSurface = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.110, green: 0.110, blue: 0.122, alpha: 1.0) // #1C1C1F
-                : UIColor(red: 0.925, green: 0.925, blue: 0.914, alpha: 1.0) // #ECECE9
+                ? UIColor(red: 0.155, green: 0.205, blue: 0.258, alpha: 0.85)
+                : UIColor(red: 0.910, green: 0.938, blue: 0.968, alpha: 0.86)
         })
 
-        /// 国际信号红（Swiss Signal Red）：唯二焦点色之一，仅用于激活标记、首要动作与临界提醒
+        /// 焦灼珊瑚信号红：仅用于紧急/清空/破坏性动作与焦距标记
         public static let swissRed = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.000, green: 0.231, blue: 0.188, alpha: 1.0) // #FF3B30
-                : UIColor(red: 0.882, green: 0.024, blue: 0.000, alpha: 1.0) // #E10600
+                ? UIColor(red: 0.980, green: 0.340, blue: 0.280, alpha: 1.0)
+                : UIColor(red: 0.851, green: 0.220, blue: 0.161, alpha: 1.0)
         })
 
-        /// 包豪斯钴蓝：用于次级功能语义编码（如“轻松”间隔/第二序列区分）
+        /// 液态冰钴蓝：主激活与折射焦点色
         public static let swissCobalt = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.290, green: 0.545, blue: 1.000, alpha: 1.0) // #4A8BFF
-                : UIColor(red: 0.000, green: 0.278, blue: 0.733, alpha: 1.0) // #0047BB
+                ? UIColor(red: 0.360, green: 0.650, blue: 0.980, alpha: 1.0)
+                : UIColor(red: 0.098, green: 0.404, blue: 0.824, alpha: 1.0)
         })
 
-        /// 矿石赭黄：次级标注辅助
+        /// 浅水青釉：用于语境释义卡与物理直尺折射边缘微色散
+        public static let aqueousCyan = Color(red: 0.13, green: 0.53, blue: 0.67)
+
+        /// 暖珀强调：词典与提示角标
         public static let swissOchre = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.961, green: 0.718, blue: 0.000, alpha: 1.0)
-                : UIColor(red: 0.788, green: 0.541, blue: 0.000, alpha: 1.0) // #C98A00
+                ? UIColor(red: 0.961, green: 0.718, blue: 0.200, alpha: 1.0)
+                : UIColor(red: 0.765, green: 0.514, blue: 0.043, alpha: 1.0)
         })
 
-        /// 炭黑主墨色（映射原有 inkJade 符号，全局结构主体与反白按键）
+        /// 深海墨slate（主正文及实心按钮色）
         public static let inkJade = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.961, green: 0.961, blue: 0.953, alpha: 1.0) // #F5F5F3
-                : UIColor(red: 0.055, green: 0.055, blue: 0.063, alpha: 1.0) // #0E0E10
+                ? UIColor(red: 0.945, green: 0.962, blue: 0.980, alpha: 1.0)
+                : UIColor(red: 0.055, green: 0.094, blue: 0.141, alpha: 1.0)
         })
 
         public static let sumiInk = swissCobalt
@@ -67,53 +69,41 @@ public enum YuewenTheme {
 
         public static let primaryText = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.961, green: 0.961, blue: 0.953, alpha: 1.0)
-                : UIColor(red: 0.055, green: 0.055, blue: 0.063, alpha: 1.0)
+                ? UIColor(red: 0.950, green: 0.966, blue: 0.984, alpha: 1.0)
+                : UIColor(red: 0.055, green: 0.094, blue: 0.141, alpha: 1.0)
         })
 
         public static let secondaryText = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.620, green: 0.620, blue: 0.643, alpha: 1.0)
-                : UIColor(red: 0.353, green: 0.353, blue: 0.376, alpha: 1.0) // #5A5A60
+                ? UIColor(red: 0.670, green: 0.735, blue: 0.800, alpha: 1.0)
+                : UIColor(red: 0.294, green: 0.365, blue: 0.443, alpha: 1.0)
         })
 
         public static let hairlineBorder = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.180, green: 0.180, blue: 0.196, alpha: 1.0) // #2E2E32
-                : UIColor(red: 0.824, green: 0.824, blue: 0.808, alpha: 1.0) // #D2D2CE
+                ? UIColor(red: 0.350, green: 0.440, blue: 0.530, alpha: 0.42)
+                : UIColor(red: 0.620, green: 0.720, blue: 0.820, alpha: 0.45)
         })
 
-        public static let strongBorder = primaryText
+        public static let strongBorder = hairlineBorder
 
         public static let inkPalette: [(name: String, hex: String)] = [
-            ("墨黑", "#0E0E10"),
-            ("瑞士红", "#E10600"),
-            ("包豪斯蓝", "#0047BB"),
-            ("石墨灰", "#525257"),
-            ("亮黄", "#D99B00")
+            ("深海墨", "#1B232E"),
+            ("琉璃蓝", "#1E5494"),
+            ("朱砂红", "#B83C2F"),
+            ("松霜绿", "#1F513F"),
+            ("琥珀金", "#D99B16")
         ]
     }
 
-    public static func cardBackground(cornerRadius: CGFloat = 0) -> some View {
-        Rectangle()
-            .fill(Colors.elevatedCard)
-            .overlay(
-                Rectangle()
-                    .strokeBorder(Colors.strongBorder, lineWidth: 1.0)
-            )
+    public static func cardBackground(cornerRadius: CGFloat = 10) -> some View {
+        HardRainGlassSurface(cornerRadius: cornerRadius, accentTint: Colors.swissCobalt)
     }
 
-    public static func frostedBarBackground(cornerRadius: CGFloat = 0) -> some View {
-        Rectangle()
-            .fill(Colors.paperSurface)
-            .overlay(
-                Rectangle()
-                    .strokeBorder(Colors.strongBorder, lineWidth: 1.25)
-            )
+    public static func frostedBarBackground(cornerRadius: CGFloat = 10) -> some View {
+        HardRainGlassSurface(cornerRadius: cornerRadius, accentTint: Colors.aqueousCyan)
     }
 }
-
-// MARK: - Swiss International Typographic Primitives
 
 public enum SwissButtonVariant {
     case primary
@@ -134,39 +124,60 @@ public struct SwissButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         let fg: Color = switch variant {
-        case .primary: YuewenTheme.Colors.paperSurface
+        case .primary: Color.white
         case .signal, .cobalt: .white
         case .outline, .ghost: YuewenTheme.Colors.primaryText
         }
-        let bg: Color = switch variant {
-        case .primary: YuewenTheme.Colors.primaryText
-        case .signal: YuewenTheme.Colors.swissRed
-        case .cobalt: YuewenTheme.Colors.swissCobalt
-        case .outline: YuewenTheme.Colors.paperSurface
-        case .ghost: .clear
-        }
-        let borderColor: Color = switch variant {
-        case .signal: YuewenTheme.Colors.swissRed
-        case .cobalt: YuewenTheme.Colors.swissCobalt
-        case .ghost: .clear
-        case .primary, .outline: YuewenTheme.Colors.primaryText
-        }
 
         configuration.label
-            .font(.system(size: compact ? 11 : 12.5, weight: .semibold))
+            .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
             .foregroundStyle(fg)
-            .padding(.horizontal, compact ? 9 : 13)
-            .padding(.vertical, compact ? 5 : 8)
-            .background(bg)
-            .overlay(
-                Rectangle()
-                    .strokeBorder(borderColor, lineWidth: variant == .ghost ? 0 : 1.0)
-            )
-            .opacity(configuration.isPressed ? 0.72 : 1.0)
+            .padding(.horizontal, compact ? 11 : 15)
+            .padding(.vertical, compact ? 6 : 9)
+            .background {
+                switch variant {
+                case .primary:
+                    RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.08, green: 0.14, blue: 0.22),
+                                    Color(red: 0.13, green: 0.21, blue: 0.31)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.9)
+                        )
+                case .signal:
+                    RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                        .fill(YuewenTheme.Colors.swissRed)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.9)
+                        )
+                case .cobalt:
+                    RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                        .fill(YuewenTheme.Colors.swissCobalt)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.9)
+                        )
+                case .outline:
+                    HardRainGlassSurface(cornerRadius: compact ? 8 : 10)
+                case .ghost:
+                    Color.clear
+                }
+            }
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.8), value: configuration.isPressed)
     }
 }
 
-/// 瑞士风格直角等分网格式分段条（1pt 黑框 + 垂直格线 + 反白高亮，彻底替代系统气泡分段器）
 public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
     public let options: [Option]
     @Binding public var selection: Option
@@ -186,34 +197,35 @@ public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(options.enumerated()), id: \.element.id) { idx, option in
+        HStack(spacing: 4) {
+            ForEach(Array(options.enumerated()), id: \.element.id) { _, option in
                 let isSelected = (selection == option)
                 Button {
-                    selection = option
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                        selection = option
+                    }
                 } label: {
                     Text(label(option))
-                        .font(.system(size: compact ? 11 : 12, weight: isSelected ? .bold : .medium))
-                        .foregroundStyle(isSelected ? YuewenTheme.Colors.paperSurface : YuewenTheme.Colors.primaryText)
-                        .padding(.horizontal, compact ? 10 : 13)
-                        .padding(.vertical, compact ? 5.5 : 7)
+                        .font(.system(size: compact ? 11.5 : 12.5, weight: isSelected ? .bold : .medium))
+                        .foregroundStyle(isSelected ? Color.white : YuewenTheme.Colors.primaryText)
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
-                        .background(isSelected ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.paperSurface)
+                        .padding(.vertical, compact ? 6 : 8)
+                        .padding(.horizontal, compact ? 8 : 12)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(YuewenTheme.Colors.swissCobalt)
+                            } else {
+                                Color.clear
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
-
-                if idx < options.count - 1 {
-                    Rectangle()
-                        .fill(YuewenTheme.Colors.primaryText)
-                        .frame(width: 1)
-                }
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .overlay(
-            Rectangle()
-                .strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1.0)
-        )
+        .padding(3)
+        .background(HardRainGlassSurface(cornerRadius: 10))
     }
 }
 
@@ -225,7 +237,7 @@ public struct SwissRule: View {
     public init(
         axis: Axis = .horizontal,
         weight: CGFloat = 1.0,
-        color: Color = YuewenTheme.Colors.primaryText
+        color: Color = YuewenTheme.Colors.hairlineBorder
     ) {
         self.axis = axis
         self.weight = weight
@@ -246,16 +258,16 @@ public struct SwissRule: View {
 }
 
 public struct YuewenDoubleHairline: View {
-    public var accentColor: Color = YuewenTheme.Colors.primaryText
+    public var accentColor: Color = YuewenTheme.Colors.hairlineBorder
 
-    public init(accentColor: Color = YuewenTheme.Colors.primaryText) {
+    public init(accentColor: Color = YuewenTheme.Colors.hairlineBorder) {
         self.accentColor = accentColor
     }
 
     public var body: some View {
         Rectangle()
             .fill(accentColor)
-            .frame(height: 1.5)
+            .frame(height: 1.0)
     }
 }
 
@@ -265,7 +277,7 @@ public struct YuewenPaperCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     public init(
-        cornerRadius: CGFloat = 0,
+        cornerRadius: CGFloat = 10,
         padding: CGFloat = 14,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -277,7 +289,7 @@ public struct YuewenPaperCard<Content: View>: View {
     public var body: some View {
         content()
             .padding(padding)
-            .background(YuewenTheme.cardBackground())
+            .background(YuewenTheme.cardBackground(cornerRadius: cornerRadius))
     }
 }
 
@@ -288,7 +300,7 @@ public struct YuewenBadge: View {
 
     public init(
         _ text: String,
-        tint: Color = YuewenTheme.Colors.primaryText,
+        tint: Color = YuewenTheme.Colors.swissCobalt,
         filled: Bool = false
     ) {
         self.text = text
@@ -297,59 +309,19 @@ public struct YuewenBadge: View {
     }
 
     public var body: some View {
-        let fg: Color = if filled {
-            tint == YuewenTheme.Colors.primaryText ? YuewenTheme.Colors.paperSurface : Color.white
-        } else {
-            tint
-        }
-        let bg: Color = if filled {
-            tint
-        } else {
-            tint == YuewenTheme.Colors.swissRed ? tint.opacity(0.08) : YuewenTheme.Colors.railSurface
-        }
         Text(text)
-            .font(.system(size: 10, weight: .bold))
-            .tracking(0.5)
-            .foregroundStyle(fg)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(bg)
-            .overlay(
-                Rectangle()
-                    .strokeBorder(filled ? tint : tint.opacity(0.75), lineWidth: 0.9)
+            .font(.system(size: 10.5, weight: .semibold))
+            .tracking(0.3)
+            .foregroundStyle(filled ? Color.white : tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule()
+                    .fill(filled ? tint : tint.opacity(0.11))
             )
-    }
-}
-
-public struct YuewenEmptyState: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-
-    public init(icon: String, title: String, subtitle: String) {
-        self.icon = icon
-        self.title = title
-        self.subtitle = subtitle
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(YuewenTheme.Colors.swissRed)
-                Text(title)
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-            }
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                .multilineTextAlignment(.leading)
-            SwissRule(weight: 1.0, color: YuewenTheme.Colors.hairlineBorder)
-                .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 18)
+            .overlay(
+                Capsule()
+                    .strokeBorder(tint.opacity(filled ? 0.0 : 0.35), lineWidth: 0.8)
+            )
     }
 }

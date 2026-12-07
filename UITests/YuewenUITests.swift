@@ -6,265 +6,145 @@ final class YuewenUITests: XCTestCase {
     }
 
     @MainActor
-    func testFullProductWorkflowAndScreenshots() throws {
+    func testHomeFlowCleanReaderCapsuleSelectionAndMorphWindows() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. 阅览室启动默认书写状态（全景顶部刊头 + 无左侧遮栏 + 砚台底坞）
-        let writeModeBtn = app.buttons["reader.mode.write"]
-        XCTAssertTrue(writeModeBtn.waitForExistence(timeout: 5.0), "Top mode switch should exist")
-        Thread.sleep(forTimeInterval: 0.8)
-        attachScreenshot(named: "01_reader_write_mode")
+        // 1. 极简首页：白色磨砂纹理 + 硬质雨滴玻璃 + 「打开资料」按钮
+        let openDocsBtn = app.buttons["home.openDocumentsBtn"]
+        XCTAssertTrue(openDocsBtn.waitForExistence(timeout: 6.0), "Home '打开资料' button must exist")
+        Thread.sleep(forTimeInterval: 0.6)
+        attachScreenshot(named: "01_home_frosted_rain_glass")
 
-        // 1b. 解锁手指书写绘制真实 Metal 墨迹 + 框选生成真实自由遮挡蒙版
-        let pencilOnlyBtn = app.buttons["reader.pencilOnlyToggle"]
-        if pencilOnlyBtn.waitForExistence(timeout: 2.0), pencilOnlyBtn.label == "仅 Pencil 书写" {
-            pencilOnlyBtn.tap()
-            Thread.sleep(forTimeInterval: 0.35)
-        }
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.54))
-            .press(forDuration: 0.12, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.53)))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.62))
-            .press(forDuration: 0.12, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.59)))
-        Thread.sleep(forTimeInterval: 0.4)
-
-        let undoBtn = app.buttons["reader.undoBtn"]
-        XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0) && undoBtn.isEnabled, "Undo button should enable after Metal stroke")
-
-        let occlusionBtn = app.buttons["reader.occlusionToggle"]
-        if occlusionBtn.waitForExistence(timeout: 2.0) {
-            occlusionBtn.tap()
-            Thread.sleep(forTimeInterval: 0.2)
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.34))
-                .press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.42)))
-            Thread.sleep(forTimeInterval: 0.35)
-        }
-        attachScreenshot(named: "01b_reader_ink_and_occlusion")
-
-        // 1c. 展开可移动缩放「页码·缩放·目录·书签」浮窗
-        let pageJumpBtn = app.buttons["reader.pageJump"]
-        if pageJumpBtn.waitForExistence(timeout: 2.0) {
-            pageJumpBtn.tap()
-            let navClose = app.buttons["window.navigator.close"]
-            XCTAssertTrue(navClose.waitForExistence(timeout: 2.0), "Resizable navigator window should appear")
-            Thread.sleep(forTimeInterval: 0.35)
-            attachScreenshot(named: "01c_reader_nav_popover")
-            navClose.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-
-        // 2. 唤起严格对齐视频的双同心零阴影弧形工具盘（外圈 5 + 内圈 4）
-        let arcBtn = app.buttons["reader.arcToggle"]
-        XCTAssertTrue(arcBtn.waitForExistence(timeout: 3.0), "Bottom dock arc toggle should exist")
-        arcBtn.tap()
-        XCTAssertTrue(app.buttons["arc.slot.neutralPen"].waitForExistence(timeout: 2.0), "Inner arc tools should appear")
-        XCTAssertTrue(app.buttons["arc.outer.readSelect"].waitForExistence(timeout: 2.0), "Outer utility arc should appear")
-        Thread.sleep(forTimeInterval: 0.4)
-        attachScreenshot(named: "02_reader_arc_compact")
-
-        // 3. 沿双翼延展弧盘（右侧顺时针几何/目标/橡皮 + 底侧逆时针画笔/钢笔）
-        let expandCW = app.buttons["arc.expandEdge"]
-        if expandCW.waitForExistence(timeout: 2.0) { expandCW.tap() }
-        let expandCCW = app.buttons["arc.expandEdgeCCW"]
-        if expandCCW.waitForExistence(timeout: 1.5) { expandCCW.tap() }
-        XCTAssertTrue(
-            app.buttons["arc.slot.eraser"].waitForExistence(timeout: 2.0)
-                || app.buttons["arc.slot.fountainPen"].waitForExistence(timeout: 2.0),
-            "Extended dual wings should appear"
-        )
-        Thread.sleep(forTimeInterval: 0.4)
-        attachScreenshot(named: "03_reader_arc_expanded")
-
-        let arcBackdropBtn = app.buttons["arc.backdropDismiss"]
-        if arcBackdropBtn.exists {
-            arcBackdropBtn.tap()
-        } else {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.25)).tap()
-        }
-        Thread.sleep(forTimeInterval: 0.3)
-
-        // 4. 切至阅读模式点/划选单词并呼出可自由拖动与拉伸尺寸的悬浮翻译窗
-        let readModeBtn = app.buttons["reader.mode.read"]
-        XCTAssertTrue(readModeBtn.waitForExistence(timeout: 2.0))
-        readModeBtn.tap()
-        Thread.sleep(forTimeInterval: 0.3)
-
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.185)).tap()
-        let dismissCardBtn = app.buttons["translation.dismiss"]
-        if !dismissCardBtn.waitForExistence(timeout: 2.0) {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.185)).tap()
-        }
-        if dismissCardBtn.waitForExistence(timeout: 2.0) {
-            // 验证悬浮翻译窗真实支持自由移动与自由调整尺寸
-            let dragBar = app.otherElements["window.translation.dragBar"]
-            if dragBar.exists {
-                let startFrame = dragBar.frame
-                let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.0))
-                    .withOffset(CGVector(dx: startFrame.midX, dy: startFrame.midY))
-                let dstCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.0))
-                    .withOffset(CGVector(dx: startFrame.midX - 70, dy: startFrame.midY - 60))
-                startCoord.press(forDuration: 0.05, thenDragTo: dstCoord)
-            }
-            let resizeGrip = app.otherElements["window.translation.resizeHandle"]
-            if resizeGrip.exists {
-                let f = resizeGrip.frame
-                let gStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.0))
-                    .withOffset(CGVector(dx: f.midX, dy: f.midY))
-                let gEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.0))
-                    .withOffset(CGVector(dx: f.midX + 35, dy: f.midY + 45))
-                gStart.press(forDuration: 0.05, thenDragTo: gEnd)
-            }
-
-            let expandToggle = app.buttons["translation.expandToggle"]
-            if expandToggle.exists { expandToggle.tap() }
-            let saveDict = app.buttons["translation.saveDict"]
-            if saveDict.exists && saveDict.isEnabled { saveDict.tap() }
-            let saveKnowledge = app.buttons["translation.saveKnowledge"]
-            if saveKnowledge.exists { saveKnowledge.tap() }
-            let saveMemory = app.buttons["translation.saveMemory"]
-            if saveMemory.exists { saveMemory.tap() }
-            Thread.sleep(forTimeInterval: 0.45)
-        }
-        attachScreenshot(named: "04_reader_read_and_translate")
-
-        if dismissCardBtn.exists {
-            dismissCardBtn.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-
-        // 5. 展开右侧多功能抽屉（OCR 校对）
-        let inspectorBtn = app.buttons["reader.inspectorToggle"]
-        XCTAssertTrue(inspectorBtn.waitForExistence(timeout: 2.0))
-        inspectorBtn.tap()
-        let ocrTab = app.buttons["OCR 校对"]
-        XCTAssertTrue(ocrTab.waitForExistence(timeout: 2.0), "Inspector tabs should appear")
-        ocrTab.tap()
-        Thread.sleep(forTimeInterval: 0.35)
-        attachScreenshot(named: "05_reader_inspector_ocr")
-        inspectorBtn.tap()
+        // 2. 打开「磨砂背景与观感定制」可移动浮窗，验证切换预置背景并保留清晰读感
+        let backdropBtn = app.buttons["home.backdropBtn"]
+        XCTAssertTrue(backdropBtn.waitForExistence(timeout: 3.0))
+        backdropBtn.tap()
+        XCTAssertTrue(app.buttons["backdrop.preset.rainMistSlate"].waitForExistence(timeout: 3.0))
+        app.buttons["backdrop.preset.rainMistSlate"].tap()
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "02_home_backdrop_customizer")
+        app.buttons["backdrop.closeBtn"].tap()
         Thread.sleep(forTimeInterval: 0.25)
 
-        // 6. 切换至「文库」（藏书阁精装书脊画廊）并打开真实 EPUB 示范章节
-        let libBtn = app.buttons["space.library"]
-        XCTAssertTrue(libBtn.waitForExistence(timeout: 3.0))
-        libBtn.tap()
-        Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "06_library_studio")
+        // 3. 打开内置双页学术样章直达纯净阅读舞台：验证唯一可移动液态胶囊存在
+        let sampleBtn = app.buttons["home.sample.multiPage"]
+        XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
+        sampleBtn.tap()
 
-        let epubSampleBtn = app.buttons["library.sample.epub"]
-        XCTAssertTrue(epubSampleBtn.waitForExistence(timeout: 2.5), "Sample EPUB book should exist")
-        epubSampleBtn.tap()
-        let tocToggle = app.buttons["epub.tocToggle"]
-        XCTAssertTrue(tocToggle.waitForExistence(timeout: 3.0), "EPUB Reader should open")
+        let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch
+        XCTAssertTrue(capsule.waitForExistence(timeout: 5.0), "Reader must contain movable liquid capsule")
+        Thread.sleep(forTimeInterval: 0.6)
+
+        // 自由拖动移动液态胶囊位置
+        let capFrame = capsule.frame
+        let cStart = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: capFrame.midX, dy: capFrame.midY))
+        let cEnd = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: capFrame.midX - 180, dy: capFrame.midY - 80))
+        cStart.press(forDuration: 0.06, thenDragTo: cEnd)
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "03_reader_clean_capsule_moved")
+
+        // 4. 点开液态胶囊：向外散发弹出各类常用工具花瓣
+        capsule.tap()
+        XCTAssertTrue(app.buttons["capsule.petal.ruler"].waitForExistence(timeout: 2.5))
+        XCTAssertTrue(app.buttons["capsule.petal.ink"].waitForExistence(timeout: 2.0))
         Thread.sleep(forTimeInterval: 0.5)
-        // 验证 EPUB 原生可选择正文（拖拽划选文字片段并调起浮动译注/复制栏）
-        let textView = app.textViews.firstMatch
-        if textView.exists {
-            let tf = textView.frame
-            let selA = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.0))
-                .withOffset(CGVector(dx: tf.minX + 60, dy: tf.minY + 18))
-            let selB = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.0))
-                .withOffset(CGVector(dx: tf.minX + 185, dy: tf.minY + 18))
-            selA.press(forDuration: 0.55, thenDragTo: selB)
-        }
-        Thread.sleep(forTimeInterval: 0.4)
-        attachScreenshot(named: "07_epub_reader")
+        attachScreenshot(named: "04_reader_capsule_bloomed")
 
-        // 7. 切换至「智库」验证手稿正文页、标签、人工关联与知识星图
-        let knowBtn = app.buttons["space.knowledge"]
-        XCTAssertTrue(knowBtn.waitForExistence(timeout: 3.0))
-        knowBtn.tap()
-        let newNodeBtn = app.buttons["knowledge.newNode"]
-        if newNodeBtn.waitForExistence(timeout: 2.5) {
-            newNodeBtn.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-        let addRelBtn = app.buttons["knowledge.addRelationBtn"]
-        if addRelBtn.waitForExistence(timeout: 2.0) {
-            addRelBtn.tap()
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        let tagField = app.textFields["knowledge.tagField"]
-        if tagField.waitForExistence(timeout: 2.0) {
-            tagField.tap()
-            tagField.typeText("核心概念")
-            let addTagBtn = app.buttons["knowledge.addTagBtn"]
-            if addTagBtn.waitForExistence(timeout: 1.5) { addTagBtn.tap() }
-            if app.keyboards.buttons["Hide keyboard"].exists {
-                app.keyboards.buttons["Hide keyboard"].tap()
-            } else {
-                let saveSnap = app.buttons["knowledge.saveSnapshot"]
-                if saveSnap.exists { saveSnap.tap() }
-            }
-        }
-        Thread.sleep(forTimeInterval: 0.4)
-        attachScreenshot(named: "08_knowledge_studio")
-
-        let graphToggleBtn = app.buttons["knowledge.graphToggle"]
-        if graphToggleBtn.waitForExistence(timeout: 2.0) {
-            graphToggleBtn.tap()
-            Thread.sleep(forTimeInterval: 0.4)
-            attachScreenshot(named: "08b_knowledge_graph")
-        }
-
-        // 8. 切换至「记忆」检查卡匣、自由移动编辑卡浮窗、FSRS 评分与 6 维认知雷达档案
-        let memBtn = app.buttons["space.memory"]
-        XCTAssertTrue(memBtn.waitForExistence(timeout: 3.0))
-        memBtn.tap()
-        let editCardBtn = app.buttons["memory.editCard"]
-        if editCardBtn.waitForExistence(timeout: 2.0) {
-            editCardBtn.tap()
-            let closeEdit = app.buttons["window.memoryEditCard.close"]
-            if closeEdit.waitForExistence(timeout: 2.0) {
-                closeEdit.tap()
-            }
-        }
-        let revealBtn = app.buttons["memory.revealAnswer"]
-        if revealBtn.waitForExistence(timeout: 2.0) {
-            revealBtn.tap()
-        }
+        // 5. 打开硬质->液态形变笔刷与导出浮盒（支持所有笔型 + 指绘模式 + 导出）
+        app.buttons["capsule.petal.ink"].tap()
+        let inkDrawer = app.descendants(matching: .any)["reader.inkDrawer"].firstMatch
+        XCTAssertTrue(inkDrawer.waitForExistence(timeout: 2.5))
+        let brushBtn = app.buttons["ink.tool.brushPen"]
+        if brushBtn.exists { brushBtn.tap() }
+        let fingerBtn = app.buttons["ink.fingerToggle"]
+        if fingerBtn.exists { fingerBtn.tap() }
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "09_memory_studio")
+        attachScreenshot(named: "05_reader_ink_morph_drawer")
 
-        let goodRatingBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '良好'")).firstMatch
-        if goodRatingBtn.waitForExistence(timeout: 1.5) {
-            goodRatingBtn.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-        let analyticsTab = app.buttons["学习档案"]
-        if analyticsTab.waitForExistence(timeout: 2.0) {
-            analyticsTab.tap()
-            Thread.sleep(forTimeInterval: 0.4)
-            attachScreenshot(named: "09b_memory_analytics")
-        }
-
-        // 9. 可自由移动缩放的全域检阅浮窗
-        let searchBtn = app.buttons["space.search"]
-        XCTAssertTrue(searchBtn.waitForExistence(timeout: 2.0))
-        searchBtn.tap()
-        let searchInput = app.textFields["search.inputField"]
-        if searchInput.waitForExistence(timeout: 2.0) {
-            searchInput.tap()
-            searchInput.typeText("engineer")
-        }
-        Thread.sleep(forTimeInterval: 0.55)
-        attachScreenshot(named: "10_global_search")
-        let closeSearchBtn = app.buttons["window.search.close"]
-        if closeSearchBtn.exists { closeSearchBtn.tap() }
+        // 用指绘在页面书写连续平滑矢量笔迹后关闭笔盒
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.55))
+            .press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.58)))
         Thread.sleep(forTimeInterval: 0.25)
+        if fingerBtn.exists { fingerBtn.tap() }
+        if app.buttons["ink.tool.readSelect"].exists { app.buttons["ink.tool.readSelect"].tap() }
 
-        // 10. 可自由移动缩放的设置浮窗
-        let settingsBtn = app.buttons["space.settings"]
-        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 2.0))
-        settingsBtn.tap()
-        Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "11_settings_sheet")
+        let inkClose = app.buttons["ink.closeBtn"]
+        if inkClose.exists { inkClose.tap() }
+        Thread.sleep(forTimeInterval: 0.3)
+
+        // 6. 手指双击 / 长按选中文字 -> 上方弹出「复制 · 翻译 · 编辑 · 查询 · 共享」并唤起可调翻译详情窗
+        let wordCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.24))
+        wordCoord.doubleTap()
+        let callout = app.descendants(matching: .any)["selection.calloutBar"].firstMatch
+        if !callout.waitForExistence(timeout: 2.0) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.20)).tap()
+        }
+        if callout.waitForExistence(timeout: 3.0) {
+            XCTAssertTrue(app.buttons["selection.btn.copy"].exists)
+            XCTAssertTrue(app.buttons["selection.btn.translate"].exists)
+            XCTAssertTrue(app.buttons["selection.btn.edit"].exists)
+            XCTAssertTrue(app.buttons["selection.btn.query"].exists)
+            XCTAssertTrue(app.buttons["selection.btn.share"].exists)
+            app.buttons["selection.btn.translate"].tap()
+            Thread.sleep(forTimeInterval: 0.45)
+            attachScreenshot(named: "06_selection_callout_and_detail")
+            if app.buttons["detailTranslation.closeBtn"].exists {
+                app.buttons["detailTranslation.closeBtn"].tap()
+            }
+            if app.buttons["selection.btn.dismiss"].exists {
+                app.buttons["selection.btn.dismiss"].tap()
+            }
+        }
     }
 
     @MainActor
-    private func attachScreenshot(named name: String) {
-        let shot = XCUIScreen.main.screenshot()
-        let attachment = XCTAttachment(screenshot: shot)
+    func testHoverSingleWordAndPhrasePopupsRulerAndArcPaletteScreenshots() throws {
+        // 场景 A：Pencil 悬停单词 -> 上下双自适应窗（语境翻译 + 词典翻译）
+        let appSingle = XCUIApplication()
+        appSingle.launchArguments = ["-YUEWEN_SCENE_SINGLE_HOVER"]
+        appSingle.launch()
+        XCTAssertTrue(appSingle.descendants(matching: .any)["hover.popupContainer"].firstMatch.waitForExistence(timeout: 6.0))
+        Thread.sleep(forTimeInterval: 0.5)
+        attachScreenshot(from: appSingle, named: "07_hover_single_word_dual_popups")
+        appSingle.terminate()
+
+        // 场景 B：Pencil 悬停识别词组（river bank）-> 逐词上方小窗 + 统领大窗
+        let appPhrase = XCUIApplication()
+        appPhrase.launchArguments = ["-YUEWEN_SCENE_PHRASE_HOVER"]
+        appPhrase.launch()
+        XCTAssertTrue(appPhrase.descendants(matching: .any)["hover.phraseSummaryPopup"].firstMatch.waitForExistence(timeout: 6.0))
+        XCTAssertTrue(appPhrase.descendants(matching: .any)["hover.miniWord.0"].firstMatch.exists)
+        XCTAssertTrue(appPhrase.descendants(matching: .any)["hover.miniWord.1"].firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        attachScreenshot(from: appPhrase, named: "08_hover_phrase_multi_popups")
+        appPhrase.terminate()
+
+        // 场景 C：自研无限光学折射直尺 + 实时角度水滴 + 跨页连续矢量笔迹
+        let appRuler = XCUIApplication()
+        appRuler.launchArguments = ["-YUEWEN_SCENE_RULER_CROSSPAGE", "-YUEWEN_SCENE_MIST_FROST"]
+        appRuler.launch()
+        XCTAssertTrue(appRuler.descendants(matching: .any)["reader.physicalRuler"].firstMatch.waitForExistence(timeout: 6.0))
+        XCTAssertTrue(appRuler.descendants(matching: .any)["ruler.angleBadge"].firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.6)
+        attachScreenshot(from: appRuler, named: "09_physical_ruler_refraction_crosspage")
+        appRuler.terminate()
+
+        // 场景 D：双层同心零阴影工具弧盘展开（外层通用、内层标记，边缘悬浮伸长）
+        let appArc = XCUIApplication()
+        appArc.launchArguments = ["-YUEWEN_SCENE_ARC_EXTENDED", "-YUEWEN_SCENE_DARK_FROST"]
+        appArc.launch()
+        XCTAssertTrue(appArc.descendants(matching: .any)["arc.overlay"].firstMatch.waitForExistence(timeout: 6.0))
+        XCTAssertTrue(appArc.buttons["arc.outer.rulerToggle"].exists)
+        XCTAssertTrue(appArc.buttons["arc.slot.eraser"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        attachScreenshot(from: appArc, named: "10_arc_palette_dual_layer_dark_frost")
+        appArc.terminate()
+    }
+
+    private func attachScreenshot(from app: XCUIApplication? = nil, named name: String) {
+        let img = (app ?? XCUIApplication()).screenshot()
+        let attachment = XCTAttachment(screenshot: img)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

@@ -179,3 +179,24 @@ public struct BackupRestoreReport: Hashable, Sendable {
         self.requiresCredentialReentry = requiresCredentialReentry
     }
 }
+
+/// V5.0 白色磨砂纹理下的用户可自定义底图预设（硬质玻璃与液态水滴组件的光学底层画布）。
+public enum BackdropPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case pureFrostedWhite = "pureFrostedWhite"
+    case rainMistSlate = "rainMistSlate"
+    case warmParchmentFrost = "warmParchmentFrost"
+    case deepNordicGlass = "deepNordicGlass"
+    case customPhoto = "customPhoto"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .pureFrostedWhite: return "素白磨砂"
+        case .rainMistSlate: return "雨雾青灰"
+        case .warmParchmentFrost: return "晨雾宣纸"
+        case .deepNordicGlass: return "深海冷玻"
+        case .customPhoto: return "自定义底图"
+        }
+    }
+}

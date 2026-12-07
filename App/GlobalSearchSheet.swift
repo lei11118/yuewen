@@ -14,13 +14,17 @@ struct GlobalSearchSheet: View {
         return model.searchResults.filter { $0.domain == filter }
     }
 
+    private var activeDomains: [GlobalSearchDomain] {
+        [.library, .dictionary, .ocrAnnotation]
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
-                TextField("搜索 PDF/EPUB、词典、知识节点、记忆卡与批注...", text: $query)
+                TextField("搜索 PDF/EPUB 资料、个人词典与 OCR 批注...", text: $query)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -55,7 +59,7 @@ struct GlobalSearchSheet: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     domainChip(title: "全部 (\(model.searchResults.count))", domain: nil)
-                    ForEach(GlobalSearchDomain.allCases) { domain in
+                    ForEach(activeDomains) { domain in
                         let count = model.searchResults.filter { $0.domain == domain }.count
                         domainChip(title: "\(domain.title) (\(count))", domain: domain)
                     }
@@ -64,13 +68,13 @@ struct GlobalSearchSheet: View {
                 .padding(.vertical, 10)
             }
 
-            SwissRule(weight: 1.0, color: YuewenTheme.Colors.primaryText)
+            SwissRule(weight: 1.0)
 
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 YuewenEmptyState(
                     icon: "text.magnifyingglass",
-                    title: "输入关键词全域定位",
-                    subtitle: "点选结果可直接跳回资料对应页码、知识节点或复习卡片。"
+                    title: "输入关键词检索资料与词典",
+                    subtitle: "点选命中结果可直接定位并跳转至对应页码或释义。"
                 )
                 .padding(.top, 20)
                 Spacer(minLength: 0)
