@@ -67,7 +67,8 @@ public struct SelectionCalloutBar: View {
                         Image(systemName: "speaker.wave.2")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .frame(width: 28, height: 30)
+                            .frame(minWidth: 38, minHeight: 38)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("朗读")
@@ -77,20 +78,22 @@ public struct SelectionCalloutBar: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                            .frame(width: 24, height: 30)
+                            .frame(minWidth: 38, minHeight: 38)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消选择")
                     .accessibilityIdentifier("selection.btn.dismiss")
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
                 .frame(maxWidth: barW)
                 .background(
                     LiquidPuddleSurface(
                         cornerRadius: 14,
                         accentTint: YuewenTheme.Colors.swissCobalt,
-                        seed: 0x5345_4C45_4354
+                        seed: 0x5345_4C45_4354,
+                        clarity: .adaptive
                     )
                 )
             }

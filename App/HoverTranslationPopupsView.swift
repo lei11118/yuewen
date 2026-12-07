@@ -101,45 +101,47 @@ public struct HoverTranslationPopupsView: View {
         )
         let clampedLargeLeftX = max(16, min(safeW - largeCardWidth - 16, centerSpanX - largeCardWidth * 0.5))
 
+        let resolvedMiniPopups = resolveHorizontalPositions(items: phraseScreenRects, safeW: safeW)
+
         GlassEffectContainer(spacing: 16) {
             ZStack(alignment: .topLeading) {
-                // 1. 每个组成词正上方的轻量独立小窗（严格对齐词自身宽度中轴）
-                ForEach(Array(phraseScreenRects.enumerated()), id: \.element.item.id) { idx, pair in
-                    let miniW = adaptiveWidth(for: pair.item.shortGloss + pair.item.word, minW: 72, maxW: 124)
-                    let miniX = max(miniW * 0.5 + 10, min(safeW - miniW * 0.5 - 10, pair.rect.midX))
+                // 1. 每个组成词正上方的轻量独立小窗（2-Pass 水平防碰撞推开，绝不重叠）
+                ForEach(Array(resolvedMiniPopups.enumerated()), id: \.element.item.id) { idx, entry in
                     VStack(spacing: 1.5) {
-                        Text(pair.item.word)
-                            .font(.system(size: 10.5, weight: .bold))
+                        Text(entry.item.word)
+                            .font(.caption2.weight(.bold))
                             .foregroundStyle(YuewenTheme.Colors.swissCobalt)
                             .lineLimit(1)
-                        Text(pair.item.shortGloss)
-                            .font(.system(size: 11, weight: .medium))
+                        Text(entry.item.shortGloss)
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 9)
-                    .padding(.vertical, 4.5)
+                    .padding(.vertical, 5)
+                    .frame(minWidth: entry.width)
                     .background(
                         LiquidPuddleSurface(
                             cornerRadius: 12,
                             accentTint: YuewenTheme.Colors.aqueousCyan,
-                            seed: UInt64(9001 + idx)
+                            seed: UInt64(9001 + idx),
+                            clarity: .adaptive
                         )
                     )
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("hover.miniWord.\(idx)")
-                    .position(x: miniX, y: miniRowY)
+                    .position(x: entry.centerX, y: miniRowY)
                 }
 
                 // 2. 所有逐词小窗上方同时弹出的自适应双轨统领大窗（绝不与下排逐词小窗重叠）
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 8) {
                         Text(lookup.spokenText)
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.subheadline.weight(.bold))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                         if let phonetic = lookup.phonetic, !phonetic.isEmpty {
                             Text(phonetic)
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.caption2.monospaced())
                                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                         }
                         Spacer(minLength: 6)
@@ -148,10 +150,10 @@ public struct HoverTranslationPopupsView: View {
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         Text("语境翻译")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.caption2.weight(.bold))
                             .foregroundStyle(YuewenTheme.Colors.swissCobalt)
                         Text(lookup.contextualTranslation)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.callout.weight(.semibold))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -160,10 +162,10 @@ public struct HoverTranslationPopupsView: View {
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         Text("词典翻译")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.caption2.weight(.bold))
                             .foregroundStyle(YuewenTheme.Colors.swissOchre)
                         Text(lookup.dictionaryTranslation)
-                            .font(.system(size: 11.5))
+                            .font(.footnote)
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -175,7 +177,8 @@ public struct HoverTranslationPopupsView: View {
                     LiquidPuddleSurface(
                         cornerRadius: 16,
                         accentTint: YuewenTheme.Colors.swissCobalt,
-                        seed: 0x7068_7261_7365
+                        seed: 0x7068_7261_7365,
+                        clarity: .adaptive
                     )
                 )
                 .onTapGesture {
@@ -203,13 +206,13 @@ public struct HoverTranslationPopupsView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("语境翻译")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .foregroundStyle(YuewenTheme.Colors.swissCobalt)
                 Spacer(minLength: 4)
                 speakButtonPill
             }
             Text(lookup.contextualTranslation)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -220,7 +223,8 @@ public struct HoverTranslationPopupsView: View {
             LiquidPuddleSurface(
                 cornerRadius: 16,
                 accentTint: YuewenTheme.Colors.swissCobalt,
-                seed: 0x636F_6E74_6578
+                seed: 0x636F_6E74_6578,
+                clarity: .adaptive
             )
         )
         .onTapGesture {
@@ -233,21 +237,21 @@ public struct HoverTranslationPopupsView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("词典翻译")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .foregroundStyle(YuewenTheme.Colors.swissOchre)
                 if let pos = lookup.partOfSpeech, !pos.isEmpty {
                     Text(pos)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .font(.caption2.weight(.medium).monospaced())
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 }
                 if let ipa = lookup.phonetic, !ipa.isEmpty {
                     Text(ipa)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.caption2.monospaced())
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 }
             }
             Text(lookup.dictionaryTranslation)
-                .font(.system(size: 11.5))
+                .font(.footnote)
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -258,7 +262,8 @@ public struct HoverTranslationPopupsView: View {
             LiquidPuddleSurface(
                 cornerRadius: 16,
                 accentTint: YuewenTheme.Colors.aqueousCyan,
-                seed: 0x6469_6374_696F
+                seed: 0x6469_6374_696F,
+                clarity: .adaptive
             )
         )
         .onTapGesture {
@@ -271,21 +276,70 @@ public struct HoverTranslationPopupsView: View {
         return Button(action: onTapSpeak) {
             HStack(spacing: 3) {
                 Image(systemName: isSpeakingSame ? "speaker.wave.3.fill" : "speaker.wave.2")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                 Text("轻捏朗读")
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.caption2.weight(.medium))
             }
             .foregroundStyle(isSpeakingSame ? Color.white : YuewenTheme.Colors.swissCobalt)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2.5)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isSpeakingSame ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.swissCobalt.opacity(0.12))
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("朗读")
         .accessibilityIdentifier("hover.speakBtn")
+    }
+
+    private func resolveHorizontalPositions(
+        items: [(item: HoverWordGlossItem, rect: CGRect)],
+        safeW: CGFloat,
+        minSpacing: CGFloat = 6
+    ) -> [(item: HoverWordGlossItem, rect: CGRect, width: CGFloat, centerX: CGFloat)] {
+        let sorted = items.sorted { $0.rect.midX < $1.rect.midX }
+        guard !sorted.isEmpty else { return [] }
+
+        var widths: [CGFloat] = []
+        var xs: [CGFloat] = []
+        widths.reserveCapacity(sorted.count)
+        xs.reserveCapacity(sorted.count)
+
+        for pair in sorted {
+            let w = adaptiveWidth(for: pair.item.shortGloss + pair.item.word, minW: 72, maxW: 124)
+            widths.append(w)
+            xs.append(max(10 + w * 0.5, min(safeW - 10 - w * 0.5, pair.rect.midX)))
+        }
+
+        // Pass 1: left -> right push-apart
+        xs[0] = max(10 + widths[0] * 0.5, xs[0])
+        if xs.count > 1 {
+            for i in 1..<xs.count {
+                let minX = xs[i - 1] + widths[i - 1] * 0.5 + minSpacing + widths[i] * 0.5
+                if xs[i] < minX {
+                    xs[i] = minX
+                }
+            }
+        }
+
+        // Pass 2: right -> left clamp & push-back
+        let last = xs.count - 1
+        xs[last] = min(safeW - 10 - widths[last] * 0.5, xs[last])
+        if xs.count > 1 {
+            for i in stride(from: last - 1, through: 0, by: -1) {
+                let maxX = xs[i + 1] - widths[i + 1] * 0.5 - minSpacing - widths[i] * 0.5
+                if xs[i] > maxX {
+                    xs[i] = maxX
+                }
+            }
+            xs[0] = max(10 + widths[0] * 0.5, xs[0])
+        }
+
+        return sorted.indices.map { idx in
+            (sorted[idx].item, sorted[idx].rect, widths[idx], xs[idx])
+        }
     }
 
     private func adaptiveWidth(for content: String, minW: CGFloat, maxW: CGFloat) -> CGFloat {

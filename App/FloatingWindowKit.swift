@@ -20,7 +20,8 @@ public struct ResizableFloatingWindow<Content: View>: View {
     @State private var currentSize: CGSize
     @GestureState private var liveDragDelta: CGSize = .zero
     @GestureState private var liveResizeDelta: CGSize = .zero
-    @State private var morphProgress: CGFloat = 0.0
+    @State private var morphProgress: CGFloat = 1.0
+    @State private var hasAppeared: Bool = false
     @State private var rippleDate: Date?
     @State private var rippleOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5)
     @State private var smoothedShear: CGSize = .zero
@@ -104,9 +105,12 @@ public struct ResizableFloatingWindow<Content: View>: View {
 
                             Spacer(minLength: 6)
 
-                            Text("\(Int(clampedWidth))×\(Int(clampedHeight))")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.75))
+                            if liveResizeDelta != .zero {
+                                Text("\(Int(clampedWidth))×\(Int(clampedHeight))")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.85))
+                                    .transition(.opacity)
+                            }
                         }
                         .contentShape(Rectangle())
                         .accessibilityIdentifier("window.\(windowID).dragBar")
@@ -140,17 +144,24 @@ public struct ResizableFloatingWindow<Content: View>: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 .frame(width: 28, height: 28)
-                                .glassEffect(
-                                    .regular.interactive(),
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(Color.primary.opacity(0.08))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .strokeBorder(YuewenTheme.Colors.hairlineBorder.opacity(0.55), lineWidth: 0.6)
+                                        )
                                 )
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("关闭")
                         .accessibilityIdentifier(closeIdentifier ?? "window.\(windowID).close")
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 4)
                     .background(Color.white.opacity(0.08))
 
                     SwissRule(weight: 0.8)
@@ -175,8 +186,9 @@ public struct ResizableFloatingWindow<Content: View>: View {
                 )
                 .overlay(alignment: .bottomTrailing) {
                     ResizeCornerGrip()
-                        .frame(width: 28, height: 28)
-                        .padding(8)
+                        .frame(width: 24, height: 24)
+                        .padding(4)
+                        .frame(width: 44, height: 44, alignment: .bottomTrailing)
                         .contentShape(Rectangle())
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("调整\(title)大小")
@@ -195,18 +207,19 @@ public struct ResizableFloatingWindow<Content: View>: View {
                                 }
                         )
                 }
+                .scaleEffect(hasAppeared ? 1.0 : 0.96)
+                .opacity(hasAppeared ? 1.0 : 0.0)
                 .offset(x: effectiveX, y: effectiveY)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("window.\(windowID)")
             }
             .coordinateSpace(name: "FloatingBounds_\(windowID)")
             .onAppear {
-                // 浮窗平稳落定动画（0 -> 0.92）
-                morphProgress = 0.0
+                morphProgress = 1.0
                 rippleOrigin = CGPoint(x: 0.5, y: 0.5)
                 rippleDate = Date()
                 withAnimation(YuewenMotion.windowPresent) {
-                    morphProgress = 0.92
+                    hasAppeared = true
                 }
             }
         }

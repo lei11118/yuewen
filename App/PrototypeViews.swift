@@ -17,6 +17,17 @@ public struct PrototypeRootView: View {
         _model = State(initialValue: model ?? PrototypeWorkspaceModel())
     }
 
+    private var resolvedColorScheme: ColorScheme? {
+        switch model.backdropPreset {
+        case .deepNordicGlass:
+            return .dark
+        case .pureFrostedWhite, .rainMistSlate, .warmParchmentFrost:
+            return .light
+        case .customPhoto:
+            return nil
+        }
+    }
+
     public var body: some View {
         ZStack {
             FrostedBackdropCanvas(
@@ -102,6 +113,7 @@ public struct PrototypeRootView: View {
                 ))
             }
         }
+        .preferredColorScheme(resolvedColorScheme)
         .sheet(isPresented: $showingImporter) {
             SystemDocumentPicker(
                 mode: .documentImport,

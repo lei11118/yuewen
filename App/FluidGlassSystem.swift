@@ -16,10 +16,13 @@ public enum FrostedGrainTextureProvider {
                 let cross = Int((state >> 40) & 0xFF)
                 let mineral = UInt8(min(255, max(196, 224 + ((fine - cross) / 10))))
                 let alpha = UInt8(min(72, 16 + (fine % 44)))
+                let r = UInt8((Int(mineral) * Int(alpha)) / 255)
+                let g = r
+                let b = UInt8((min(255, Int(mineral) + 4) * Int(alpha)) / 255)
                 let idx = (y * size + x) * bytesPerPixel
-                pixels[idx] = mineral
-                pixels[idx + 1] = mineral
-                pixels[idx + 2] = UInt8(min(255, Int(mineral) + 4))
+                pixels[idx] = r
+                pixels[idx + 1] = g
+                pixels[idx + 2] = b
                 pixels[idx + 3] = alpha
             }
         }
@@ -59,6 +62,9 @@ public struct FrostedBackdropCanvas: View {
     public let rainIntensity: Double
     public let isPaused: Bool
 
+    @State private var cachedCustomImage: UIImage?
+    @State private var cachedCustomKey: String = ""
+
     public init(
         preset: BackdropPreset,
         customImageURL: URL? = nil,
@@ -73,6 +79,11 @@ public struct FrostedBackdropCanvas: View {
         self.frostDensity = frostDensity
         self.rainIntensity = rainIntensity
         self.isPaused = isPaused
+    }
+
+    private var customImageLoadKey: String {
+        guard preset == .customPhoto, let customImageURL else { return "" }
+        return "\(customImageURL.path)#\(customImageToken)"
     }
 
     public var body: some View {
@@ -111,13 +122,27 @@ public struct FrostedBackdropCanvas: View {
                 .allowsHitTesting(false)
         }
         .ignoresSafeArea()
+        .task(id: customImageLoadKey) {
+            let key = customImageLoadKey
+            guard !key.isEmpty, let path = customImageURL?.path else {
+                cachedCustomImage = nil
+                cachedCustomKey = ""
+                return
+            }
+            if cachedCustomKey == key, cachedCustomImage != nil { return }
+            let loaded: UIImage? = await Task.detached(priority: .userInitiated) {
+                UIImage(contentsOfFile: path)
+            }.value
+            guard !Task.isCancelled else { return }
+            cachedCustomImage = loaded
+            cachedCustomKey = key
+        }
     }
 
     @ViewBuilder
     private var baseLayer: some View {
         if preset == .customPhoto,
-           let customImageURL,
-           let uiImage = UIImage(contentsOfFile: customImageURL.path) {
+           let uiImage = cachedCustomImage {
             GeometryReader { geo in
                 Image(uiImage: uiImage)
                     .resizable()
@@ -132,7 +157,7 @@ public struct FrostedBackdropCanvas: View {
                     .overlay(
                         Color.white.opacity(0.10 + frostDensity * 0.18)
                     )
-                    .id("\(customImageURL.lastPathComponent)_\(customImageToken)")
+                    .id(cachedCustomKey)
             }
         } else {
             LinearGradient(
@@ -290,10 +315,14 @@ public struct RigidToLiquidMorphSurface: View {
         self.isInteractive = isInteractive
     }
 
-    private var resolvedGlass: Glass {
+    private func resolvedGlass(clamped: CGFloat) -> Glass {
         let base: Glass = switch clarity {
         case .adaptive:
-            .regular.tint(accentTint.opacity(0.03))
+            if clamped < 0.5 {
+                .regular.tint(YuewenTheme.Colors.paperSurface.opacity(max(0.03, 0.45 * (1.0 - Double(clamped) * 1.7))))
+            } else {
+                .regular.tint(accentTint.opacity(0.03))
+            }
         case .clearWater:
             .clear.tint(Color.white.opacity(0.05))
         }
@@ -303,63 +332,33 @@ public struct RigidToLiquidMorphSurface: View {
     public var body: some View {
         let clamped = max(0.0, min(1.0, morphProgress))
         let rectShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let topHighlightOpacity = 0.78 - (0.43 - 0.30 * rainIntensity) * Double(clamped)
+        let midBorderColor = YuewenTheme.Colors.hairlineBorder.opacity(0.65 * (1.0 - Double(clamped)) + 0.16 * Double(clamped))
 
-        if clamped < 0.05 {
-            // 固定书库与设置卡片：触感书纸玻璃，正文对比度极佳且层次清透
-            Color.clear
-                .glassEffect(
-                    .regular.tint(YuewenTheme.Colors.paperSurface.opacity(0.45)),
-                    in: rectShape
-                )
-                .overlay {
-                    rectShape
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.78),
-                                    YuewenTheme.Colors.hairlineBorder.opacity(0.65),
-                                    Color.black.opacity(0.06)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.65
-                        )
-                        .allowsHitTesting(false)
-                }
-                .shadow(
-                    color: Color.black.opacity(0.05),
-                    radius: 8,
-                    x: 0,
-                    y: 3
-                )
-        } else {
-            // 浮动胶囊、浮窗与交互条：纯粹苹果 iOS 26 Liquid Glass + 细微顶部玻璃斜边高光
-            Color.clear
-                .glassEffect(resolvedGlass, in: rectShape)
-                .overlay {
-                    rectShape
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.35 + 0.30 * rainIntensity),
-                                    Color.white.opacity(0.10),
-                                    Color.black.opacity(0.06)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.65
-                        )
-                        .allowsHitTesting(false)
-                }
-                .shadow(
-                    color: Color.black.opacity(0.09),
-                    radius: 10 + 6 * clamped,
-                    x: 0,
-                    y: 4 + 2 * clamped
-                )
-        }
+        Color.clear
+            .glassEffect(resolvedGlass(clamped: clamped), in: rectShape)
+            .overlay {
+                rectShape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(topHighlightOpacity),
+                                midBorderColor,
+                                Color.black.opacity(0.06)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.65
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: Color.black.opacity(0.05 + 0.04 * Double(clamped)),
+                radius: 8 + 5 * clamped,
+                x: 0,
+                y: 3 + 2 * clamped
+            )
     }
 }
 

@@ -384,24 +384,14 @@ public struct FluidReaderStageView: View {
                                 }
                                 .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
                                 .frame(width: 60, height: 50)
-                                .background {
-                                    if spec.active {
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(YuewenTheme.Colors.swissCobalt.opacity(0.88))
-                                            .glassEffect(
-                                                .regular.tint(YuewenTheme.Colors.swissCobalt).interactive(),
-                                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            )
-                                    } else {
-                                        LiquidPuddleSurface(
-                                            cornerRadius: 14,
-                                            accentTint: YuewenTheme.Colors.aqueousCyan,
-                                            seed: UInt64(1700 + idx)
-                                        )
-                                    }
-                                }
                             }
                             .buttonStyle(.plain)
+                            .glassEffect(
+                                spec.active
+                                    ? .regular.tint(YuewenTheme.Colors.swissCobalt).interactive()
+                                    : .regular.tint(YuewenTheme.Colors.aqueousCyan.opacity(0.08)).interactive(),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
                             .glassEffectID("petal.\(spec.id)", in: glassMorphNamespace)
                             .transition(.scale(scale: 0.25).combined(with: .opacity))
                             .accessibilityLabel(spec.title)
@@ -412,14 +402,9 @@ public struct FluidReaderStageView: View {
 
                     // 唯一的常驻可移动圆矩形液态水滴主控（拖拽与无障碍标识紧贴本体，禁止越过 .position 扩成全屏）
                     capsulePillBody
-                        .background(
-                            LiquidPuddleSurface(
-                                cornerRadius: 16,
-                                shear: capsuleDragTranslation,
-                                accentTint: YuewenTheme.Colors.swissCobalt,
-                                seed: 0x4341_5053_554C,
-                                rippleDate: capsuleRippleDate
-                            )
+                        .glassEffect(
+                            .regular.tint(YuewenTheme.Colors.swissCobalt.opacity(0.05)).interactive(),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                         )
                         .glassEffectID("reader.capsule", in: glassMorphNamespace)
                         .gesture(
