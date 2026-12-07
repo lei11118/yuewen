@@ -87,24 +87,20 @@ private struct AtmosphericWorldBackdrop: View {
             ZStack {
                 LinearGradient(colors: skyColors, startPoint: .topLeading, endPoint: .bottomTrailing)
 
-                // 窗外远景建筑/山岚微弱剪影层，提供被雨滴折射时的真实轮廓深度
-                Canvas { ctx, size in
-                    let horizonY = size.height * 0.68
-                    var skyline = Path()
-                    skyline.move(to: CGPoint(x: 0, y: size.height))
-                    skyline.addLine(to: CGPoint(x: 0, y: horizonY))
-                    let steps = 10
-                    for i in 0...steps {
-                        let t = Double(i) / Double(steps)
-                        let px = t * size.width
-                        let undulation = sin(t * 7.2 + 0.8) * 26.0 + cos(t * 13.5) * 14.0
-                        skyline.addLine(to: CGPoint(x: px, y: horizonY + undulation))
-                    }
-                    skyline.addLine(to: CGPoint(x: size.width, y: size.height))
-                    skyline.closeSubpath()
-                    ctx.fill(skyline, with: .color(horizonTint))
+                // 窗外远景天际深度渐变层（无离屏模糊开销，为雨滴折射提供真实轮廓深度）
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    LinearGradient(
+                        colors: [
+                            Color.clear,
+                            horizonTint.opacity(0.45),
+                            horizonTint
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: h * 0.36)
                 }
-                .blur(radius: 26)
 
                 // 多景深漫射散景光斑（雨夜灯火 / 晨雾微光 / 咖啡馆暖灯）
                 ForEach(bokehOrbs.indices, id: \.self) { idx in
@@ -112,25 +108,26 @@ private struct AtmosphericWorldBackdrop: View {
                     let driftX = sin(time * orb.speed + Double(idx) * 1.4) * 16.0
                     let driftY = cos(time * orb.speed * 0.78 + Double(idx) * 2.1) * 12.0
                     let pulse = 0.88 + 0.12 * sin(time * 0.85 + Double(idx) * 1.9)
+                    let softRadius = orb.radius * 1.15
                     Circle()
                         .fill(
                             RadialGradient(
-                                colors: [
-                                    orb.color.opacity(orb.opacity * pulse),
-                                    orb.color.opacity(orb.opacity * 0.35 * pulse),
-                                    Color.clear
+                                stops: [
+                                    .init(color: orb.color.opacity(orb.opacity * pulse), location: 0.0),
+                                    .init(color: orb.color.opacity(orb.opacity * 0.62 * pulse), location: 0.36),
+                                    .init(color: orb.color.opacity(orb.opacity * 0.20 * pulse), location: 0.70),
+                                    .init(color: Color.clear, location: 1.0)
                                 ],
                                 center: .center,
-                                startRadius: 4,
-                                endRadius: orb.radius
+                                startRadius: 2,
+                                endRadius: softRadius
                             )
                         )
-                        .frame(width: orb.radius * 2, height: orb.radius * 2)
+                        .frame(width: softRadius * 2, height: softRadius * 2)
                         .position(
                             x: orb.normalizedPos.x * w + driftX,
                             y: orb.normalizedPos.y * h + driftY
                         )
-                        .blur(radius: orb.blur)
                 }
 
                 // 窗棂上方斜射而下的自然漫反射光束
@@ -207,35 +204,35 @@ private struct AtmosphericWorldBackdrop: View {
         }
     }
 
-    private var bokehOrbs: [(normalizedPos: CGPoint, radius: CGFloat, blur: CGFloat, color: Color, opacity: Double, speed: Double)] {
+    private var bokehOrbs: [(normalizedPos: CGPoint, radius: CGFloat, color: Color, opacity: Double, speed: Double)] {
         switch preset {
         case .pureFrostedWhite:
             return [
-                (CGPoint(x: 0.18, y: 0.20), 210, 28, .white, 0.75, 0.18),
-                (CGPoint(x: 0.76, y: 0.32), 160, 22, Color(red: 0.72, green: 0.88, blue: 1.0), 0.45, 0.14),
-                (CGPoint(x: 0.42, y: 0.78), 190, 26, Color(red: 0.85, green: 0.93, blue: 1.0), 0.50, 0.12),
-                (CGPoint(x: 0.86, y: 0.80), 130, 18, Color(red: 0.98, green: 0.95, blue: 0.88), 0.40, 0.20)
+                (CGPoint(x: 0.18, y: 0.20), 210, .white, 0.75, 0.18),
+                (CGPoint(x: 0.76, y: 0.32), 160, Color(red: 0.72, green: 0.88, blue: 1.0), 0.45, 0.14),
+                (CGPoint(x: 0.42, y: 0.78), 190, Color(red: 0.85, green: 0.93, blue: 1.0), 0.50, 0.12),
+                (CGPoint(x: 0.86, y: 0.80), 130, Color(red: 0.98, green: 0.95, blue: 0.88), 0.40, 0.20)
             ]
         case .rainMistSlate:
             return [
-                (CGPoint(x: 0.22, y: 0.26), 170, 20, Color(red: 0.88, green: 0.95, blue: 1.0), 0.55, 0.16),
-                (CGPoint(x: 0.74, y: 0.54), 140, 16, Color(red: 0.98, green: 0.88, blue: 0.72), 0.32, 0.12),
-                (CGPoint(x: 0.56, y: 0.18), 200, 26, .white, 0.48, 0.10),
-                (CGPoint(x: 0.28, y: 0.76), 115, 14, Color(red: 0.58, green: 0.82, blue: 0.98), 0.36, 0.18)
+                (CGPoint(x: 0.22, y: 0.26), 170, Color(red: 0.88, green: 0.95, blue: 1.0), 0.55, 0.16),
+                (CGPoint(x: 0.74, y: 0.54), 140, Color(red: 0.98, green: 0.88, blue: 0.72), 0.32, 0.12),
+                (CGPoint(x: 0.56, y: 0.18), 200, .white, 0.48, 0.10),
+                (CGPoint(x: 0.28, y: 0.76), 115, Color(red: 0.58, green: 0.82, blue: 0.98), 0.36, 0.18)
             ]
         case .warmParchmentFrost:
             return [
-                (CGPoint(x: 0.20, y: 0.24), 190, 24, Color(red: 1.0, green: 0.94, blue: 0.82), 0.68, 0.15),
-                (CGPoint(x: 0.78, y: 0.42), 145, 18, Color(red: 1.0, green: 0.78, blue: 0.46), 0.42, 0.19),
-                (CGPoint(x: 0.46, y: 0.72), 170, 22, Color(red: 0.98, green: 0.88, blue: 0.74), 0.50, 0.12)
+                (CGPoint(x: 0.20, y: 0.24), 190, Color(red: 1.0, green: 0.94, blue: 0.82), 0.68, 0.15),
+                (CGPoint(x: 0.78, y: 0.42), 145, Color(red: 1.0, green: 0.78, blue: 0.46), 0.42, 0.19),
+                (CGPoint(x: 0.46, y: 0.72), 170, Color(red: 0.98, green: 0.88, blue: 0.74), 0.50, 0.12)
             ]
         case .deepNordicGlass:
             return [
-                (CGPoint(x: 0.18, y: 0.28), 110, 12, Color(red: 1.0, green: 0.74, blue: 0.38), 0.58, 0.22),
-                (CGPoint(x: 0.34, y: 0.68), 85, 10, Color(red: 0.98, green: 0.64, blue: 0.32), 0.48, 0.16),
-                (CGPoint(x: 0.74, y: 0.24), 150, 18, Color(red: 0.36, green: 0.72, blue: 1.0), 0.52, 0.14),
-                (CGPoint(x: 0.82, y: 0.72), 125, 14, Color(red: 0.48, green: 0.85, blue: 0.95), 0.44, 0.20),
-                (CGPoint(x: 0.54, y: 0.50), 95, 12, Color(red: 1.0, green: 0.85, blue: 0.58), 0.35, 0.13)
+                (CGPoint(x: 0.18, y: 0.28), 110, Color(red: 1.0, green: 0.74, blue: 0.38), 0.58, 0.22),
+                (CGPoint(x: 0.34, y: 0.68), 85, Color(red: 0.98, green: 0.64, blue: 0.32), 0.48, 0.16),
+                (CGPoint(x: 0.74, y: 0.24), 150, Color(red: 0.36, green: 0.72, blue: 1.0), 0.52, 0.14),
+                (CGPoint(x: 0.82, y: 0.72), 125, Color(red: 0.48, green: 0.85, blue: 0.95), 0.44, 0.20),
+                (CGPoint(x: 0.54, y: 0.50), 95, Color(red: 1.0, green: 0.85, blue: 0.58), 0.35, 0.13)
             ]
         case .customPhoto:
             return []

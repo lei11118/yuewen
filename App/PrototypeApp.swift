@@ -6,7 +6,11 @@ public struct YuewenPrototypeApp: App {
 
     public var body: some Scene {
         WindowGroup {
-            PrototypeRootView()
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                Color.clear
+            } else {
+                PrototypeRootView()
+            }
         }
     }
 }
