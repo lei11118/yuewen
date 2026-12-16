@@ -113,7 +113,7 @@ fragment float4 rulerRefractionFragmentShader(
     float2 uvG = clamp((screenPt + offsetPx * 1.00) / max(u.viewportSize, float2(1.0)), float2(0.0), float2(1.0));
     float2 uvB = clamp((screenPt + offsetPx * 1.18) / max(u.viewportSize, float2(1.0)), float2(0.0), float2(1.0));
 
-    float3 refractedColor = float3(0.92, 0.96, 1.0);
+    float3 refractedColor = float3(0.92, 0.97, 0.94);
     if (u.hasBackdropTexture > 0.5) {
         float r = backdropTex.sample(s, uvR).r;
         float g = backdropTex.sample(s, uvG).g;
@@ -125,20 +125,20 @@ fragment float4 rulerRefractionFragmentShader(
         refractedColor = mix(refractedColor, (neighborA + neighborB) * 0.5, 0.22);
     } else {
         float4 baseFallback = backdropTex.sample(s, uvBase);
-        refractedColor = mix(float3(0.91, 0.95, 0.99), baseFallback.rgb, 0.25);
+        refractedColor = mix(float3(0.91, 0.97, 0.93), baseFallback.rgb, 0.25);
     }
 
-    // 蓝白高铅玻璃体色与斜切棱线 Fresnel 反光
-    float3 crownGlassTint = float3(0.86, 0.93, 0.99);
+    // 植物青瓷水晶玻璃体色与斜切棱线 Fresnel 反光
+    float3 crownGlassTint = float3(0.86, 0.96, 0.90);
     float3 bodyColor = mix(refractedColor, crownGlassTint, 0.26 + 0.16 * bevel);
 
     // 棱镜斜边焦散色散与高光条纹
     float fresnelRim = pow(bevel, 2.2) * 0.42;
     float edgeHighlight = smoothstep(0.90, 0.985, absNorm) * (normPos < 0.0 ? 0.58 : 0.36);
     float edgeBoundary = 1.0 - smoothstep(0.0, 2.0, abs(halfH - abs(signedNormal)));
-    float3 rimRGB = mix(float3(1.0), float3(0.55, 0.85, 1.0), bevel * 0.35);
+    float3 rimRGB = mix(float3(1.0), float3(0.56, 0.90, 0.72), bevel * 0.35);
 
-    float3 finalRGB = bodyColor + rimRGB * (fresnelRim + edgeHighlight) + float3(0.95, 0.98, 1.0) * edgeBoundary * 0.38;
+    float3 finalRGB = bodyColor + rimRGB * (fresnelRim + edgeHighlight) + float3(0.94, 0.99, 0.96) * edgeBoundary * 0.38;
     float outAlpha = edgeMask * (0.90 + 0.08 * bevel);
     return float4(clamp(finalRGB, 0.0, 1.0) * outAlpha, outAlpha);
 }

@@ -10,13 +10,32 @@ final class YuewenUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. 极简首页：白色磨砂纹理 + 硬质雨滴玻璃 + 「打开资料」按钮
+        // 1. 极简绿白艺术首页：左上账户设置 + 左侧书籍分布栏 + 右侧每日金句与 1/4 立体翡翠描边 3D 金葵花
         let openDocsBtn = app.buttons["home.openDocumentsBtn"]
-        XCTAssertTrue(openDocsBtn.waitForExistence(timeout: 6.0), "Home '打开资料' button must exist")
-        Thread.sleep(forTimeInterval: 0.6)
-        attachScreenshot(named: "01_home_frosted_rain_glass")
+        XCTAssertTrue(openDocsBtn.waitForExistence(timeout: 6.0), "Home '导入' button must exist")
+        XCTAssertTrue(app.buttons["home.accountSettingsBtn"].waitForExistence(timeout: 3.0), "Top-left account & settings entry must exist")
+        XCTAssertTrue(app.descendants(matching: .any)["home.sunflower3D"].firstMatch.waitForExistence(timeout: 3.0), "3D golden sunflower artwork must render on right canvas")
+        XCTAssertTrue(app.descendants(matching: .any)["home.dailyQuote"].firstMatch.exists, "Daily refreshed literary quote must be visible")
 
-        // 2. 打开「磨砂背景与观感定制」可移动浮窗，验证切换预置背景并保留清晰读感
+        // 验证左侧类别分布栏切换与每日金句刷新动画
+        let pdfCategory = app.buttons["home.category.pdf"]
+        if pdfCategory.waitForExistence(timeout: 2.0) {
+            pdfCategory.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+        let allCategory = app.buttons["home.category.all"]
+        if allCategory.exists {
+            allCategory.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+        let refreshQuote = app.buttons["home.refreshQuoteBtn"]
+        if refreshQuote.exists {
+            refreshQuote.tap()
+            Thread.sleep(forTimeInterval: 0.45)
+        }
+        attachScreenshot(named: "01_home_botanical_sunflower_3d")
+
+        // 2. 打开「磨砂背景与光影定制」可移动浮窗，验证切换绿白/暗夜翡翠氛围
         let backdropBtn = app.buttons["home.backdropBtn"]
         XCTAssertTrue(backdropBtn.waitForExistence(timeout: 3.0))
         backdropBtn.tap()
@@ -27,24 +46,25 @@ final class YuewenUITests: XCTestCase {
         let closeBackdrop = app.descendants(matching: .any)["backdrop.closeBtn"].firstMatch
         XCTAssertTrue(closeBackdrop.waitForExistence(timeout: 3.0), "Backdrop close button should be visible and accessible")
         closeBackdrop.tap()
-        Thread.sleep(forTimeInterval: 0.25)
+        Thread.sleep(forTimeInterval: 0.3)
 
-        // 3. 打开内置双页学术样章直达纯净阅读舞台：验证唯一可移动液态胶囊存在
+        // 3. 点击书籍 -> 金葵花平滑让位 + 3D 实体封面打开 -> 进入超净无多余信息纯阅读舞台
         let sampleBtn = app.buttons["home.sample.multiPage"]
         XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
         sampleBtn.tap()
 
         let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch
-        XCTAssertTrue(capsule.waitForExistence(timeout: 5.0), "Reader must contain movable liquid capsule")
-        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(capsule.waitForExistence(timeout: 7.0), "Pure reader must settle after 3D book-opening transition")
+        Thread.sleep(forTimeInterval: 0.5)
+        attachScreenshot(named: "03_pure_reader_open_book")
 
-        // 自由拖动移动液态胶囊位置
+        // 自由拖动移动角落书签晶珠
         let capFrame = capsule.frame
         let cStart = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: capFrame.midX, dy: capFrame.midY))
         let cEnd = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: capFrame.midX - 180, dy: capFrame.midY - 80))
         cStart.press(forDuration: 0.06, thenDragTo: cEnd)
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "03_reader_clean_capsule_moved")
+        attachScreenshot(named: "03b_reader_corner_leaf_moved")
 
         // 4. 点开液态胶囊：向外散发弹出各类常用工具花瓣
         capsule.tap()

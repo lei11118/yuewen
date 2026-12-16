@@ -1,42 +1,38 @@
 import SwiftUI
 import UIKit
 
-/// 档案馆细腻纸张磨砂微纹理生成器（启动期生成一次并缓存为可平铺 128×128 Mineral Paper Texture，零实时能耗）。
+/// 植物宣纸微观纤维底纹生成器（预乘 Alpha 严格对齐，深浅绿调底布均无灰白噪点）。
 public enum FrostedGrainTextureProvider {
     public static let tileImage: UIImage = {
-        let size = 128
-        let bytesPerPixel = 4
-        var pixels = [UInt8](repeating: 0, count: size * size * bytesPerPixel)
-        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
-        for y in 0..<size {
-            for x in 0..<size {
-                state = state &* 6364136223846793005 &+ 1442695040888963407
-                let fine = Int((state >> 48) & 0xFF)
-                state = state &* 6364136223846793005 &+ 1442695040888963407
-                let cross = Int((state >> 40) & 0xFF)
-                let mineral = UInt8(min(255, max(196, 224 + ((fine - cross) / 10))))
-                let alpha = UInt8(min(72, 16 + (fine % 44)))
-                let r = UInt8((Int(mineral) * Int(alpha)) / 255)
-                let g = r
-                let b = UInt8((min(255, Int(mineral) + 4) * Int(alpha)) / 255)
-                let idx = (y * size + x) * bytesPerPixel
-                pixels[idx] = r
-                pixels[idx + 1] = g
-                pixels[idx + 2] = b
-                pixels[idx + 3] = alpha
-            }
+        let size = 96
+        let bytesPerRow = size * 4
+        var pixels = [UInt8](repeating: 0, count: size * bytesPerRow)
+        var state: UInt64 = 0x5945_5745_4E37
+        for i in 0..<(size * size) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let hi = Int((state >> 48) & 0xFF)
+            let isBrightFiber = hi > 165
+            let alpha: UInt8 = UInt8(((state >> 24) & 0x09) + 3) // 3...12 柔和透明度
+            // 浅绿灰纤维预乘色值：严格满足 RGB <= A
+            let rVal: UInt8 = isBrightFiber ? alpha : 0
+            let gVal: UInt8 = isBrightFiber ? alpha : UInt8(Int(alpha) / 2)
+            let bVal: UInt8 = isBrightFiber ? UInt8((Int(alpha) * 235) / 255) : UInt8(Int(alpha) / 3)
+            let off = i * 4
+            pixels[off + 0] = rVal
+            pixels[off + 1] = gVal
+            pixels[off + 2] = bVal
+            pixels[off + 3] = alpha
         }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
         guard let provider = CGDataProvider(data: Data(pixels) as CFData),
               let cg = CGImage(
                 width: size,
                 height: size,
                 bitsPerComponent: 8,
                 bitsPerPixel: 32,
-                bytesPerRow: size * bytesPerPixel,
+                bytesPerRow: bytesPerRow,
                 space: colorSpace,
-                bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                 provider: provider,
                 decode: nil,
                 shouldInterpolate: false,
@@ -48,12 +44,49 @@ public enum FrostedGrainTextureProvider {
     }()
 }
 
-/// 澄净书斋背景画布（零耗能、零闪烁、适配全天候无眩光阅读与自定义照片柔光）：
-/// - `pureFrostedWhite`: 素宣微光（Warm Archival Ivory `#F7F6F2` → `#EFECE5`）
-/// - `rainMistSlate`: 青雾砚台（Nordic Slate `#E6ECF1` → `#D9E2EA`）
-/// - `warmParchmentFrost`: 古籍羊皮（Warm Parchment `#F5EFE4` → `#EAE0CF`）
-/// - `deepNordicGlass`: 墨夜静读（Midnight Ink `#10141A` → `#18202B`）
-/// - `customPhoto`: 自定义摄影底图配以书斋柔光磨砂薄纱
+public extension BackdropPreset {
+    /// 与预设氛围严格联动的系统明暗色彩倾向，避免浅字配浅底或深字配深底。
+    var preferredColorScheme: ColorScheme {
+        switch self {
+        case .deepNordicGlass:
+            return .dark
+        case .pureFrostedWhite, .rainMistSlate, .warmParchmentFrost, .customPhoto:
+            return .light
+        }
+    }
+
+    var botanicalTitle: String {
+        switch self {
+        case .pureFrostedWhite:
+            return "素瓷晨露"
+        case .rainMistSlate:
+            return "烟雨竹雾"
+        case .warmParchmentFrost:
+            return "宣纸日光"
+        case .deepNordicGlass:
+            return "松烟夜读"
+        case .customPhoto:
+            return "自选映衬"
+        }
+    }
+
+    var botanicalSubtitle: String {
+        switch self {
+        case .pureFrostedWhite:
+            return "白瓷清透 · 浅翠边缘微晕"
+        case .rainMistSlate:
+            return "雾色青竹 · 护眼柔和绿韵"
+        case .warmParchmentFrost:
+            return "温润米白 · 日光植物宣纸"
+        case .deepNordicGlass:
+            return "深林松烟 · 暗夜翡翠护目"
+        case .customPhoto:
+            return "自选画作 · 柔化玻璃衬底"
+        }
+    }
+}
+
+/// 跃文 · 植物白绿静谧光影衬底（支持异步解码自选底图、零闲置重绘耗能）。
 public struct FrostedBackdropCanvas: View {
     public let preset: BackdropPreset
     public let customImageURL: URL?
@@ -63,7 +96,7 @@ public struct FrostedBackdropCanvas: View {
     public let isPaused: Bool
 
     @State private var cachedCustomImage: UIImage?
-    @State private var cachedCustomKey: String = ""
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(
         preset: BackdropPreset,
@@ -81,162 +114,181 @@ public struct FrostedBackdropCanvas: View {
         self.isPaused = isPaused
     }
 
-    private var customImageLoadKey: String {
-        guard preset == .customPhoto, let customImageURL else { return "" }
+    private var customBackdropCacheKey: String {
+        guard preset == .customPhoto, let customImageURL else { return "none" }
         return "\(customImageURL.path)#\(customImageToken)"
     }
 
     public var body: some View {
         ZStack {
-            baseLayer
+            ambientBaseGradient
 
-            // 书斋顶部侧窗自然漫射柔光层
-            RadialGradient(
-                colors: [
-                    skylightColor.opacity(0.28 + 0.16 * rainIntensity),
-                    skylightColor.opacity(0.06),
-                    Color.clear
-                ],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 960
-            )
-            .allowsHitTesting(false)
+            if preset == .customPhoto, let uiImage = cachedCustomImage {
+                GeometryReader { proxy in
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                        .blur(radius: CGFloat(max(8.0, frostDensity * 34.0)))
+                        .overlay(
+                            Color(red: 0.96, green: 0.99, blue: 0.96)
+                                .opacity(min(0.84, 0.36 + frostDensity * 0.44))
+                        )
+                }
+                .transition(.opacity)
+            }
 
-            // 右下角沉稳墨韵压暗，增强浮动液态玻璃与阅读纸张的景深层次
-            RadialGradient(
-                colors: [
-                    depthShadowTint.opacity(0.14 + 0.08 * frostDensity),
-                    Color.clear
-                ],
-                center: .bottomTrailing,
-                startRadius: 40,
-                endRadius: 880
-            )
-            .allowsHitTesting(false)
-
-            // 细腻矿物纸纹颗粒（零实时能耗）
+            // 极轻微纸张纤维感，不与文字和 3D 植物花瓣抢视觉焦点
             Image(uiImage: FrostedGrainTextureProvider.tileImage)
                 .resizable(resizingMode: .tile)
-                .opacity(0.16 + frostDensity * 0.24)
+                .opacity(colorScheme == .dark ? 0.10 : 0.22)
                 .allowsHitTesting(false)
         }
         .ignoresSafeArea()
-        .task(id: customImageLoadKey) {
-            let key = customImageLoadKey
-            guard !key.isEmpty, let path = customImageURL?.path else {
+        .allowsHitTesting(false)
+        .task(id: customBackdropCacheKey) {
+            guard preset == .customPhoto, let url = customImageURL else {
                 cachedCustomImage = nil
-                cachedCustomKey = ""
                 return
             }
-            if cachedCustomKey == key, cachedCustomImage != nil { return }
-            let loaded: UIImage? = await Task.detached(priority: .userInitiated) {
-                UIImage(contentsOfFile: path)
+            let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return UIImage(data: data)
             }.value
-            guard !Task.isCancelled else { return }
-            cachedCustomImage = loaded
-            cachedCustomKey = key
+            if !Task.isCancelled {
+                withAnimation(YuewenMotion.gentleSettle) {
+                    cachedCustomImage = decoded
+                }
+            }
         }
     }
 
     @ViewBuilder
-    private var baseLayer: some View {
-        if preset == .customPhoto,
-           let uiImage = cachedCustomImage {
-            GeometryReader { geo in
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .overlay(
-                        Rectangle()
-                            .fill(.ultraThinMaterial)
-                            .opacity(0.32 + frostDensity * 0.56)
-                    )
-                    .overlay(
-                        Color.white.opacity(0.10 + frostDensity * 0.18)
-                    )
-                    .id(cachedCustomKey)
+    private var ambientBaseGradient: some View {
+        switch preset {
+        case .pureFrostedWhite:
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.984, green: 0.994, blue: 0.984),
+                        Color(red: 0.949, green: 0.976, blue: 0.955),
+                        Color(red: 0.973, green: 0.988, blue: 0.974)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [
+                        Color(red: 0.855, green: 0.937, blue: 0.882).opacity(0.42),
+                        Color.clear
+                    ],
+                    center: .bottomTrailing,
+                    startRadius: 40,
+                    endRadius: 640
+                )
+                RadialGradient(
+                    colors: [
+                        Color.white.opacity(0.75),
+                        Color.clear
+                    ],
+                    center: .topLeading,
+                    startRadius: 20,
+                    endRadius: 520
+                )
             }
-        } else {
+
+        case .rainMistSlate:
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.914, green: 0.953, blue: 0.925),
+                        Color(red: 0.855, green: 0.918, blue: 0.875),
+                        Color(red: 0.941, green: 0.969, blue: 0.945)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [
+                        Color(red: 0.24, green: 0.56, blue: 0.40).opacity(0.14),
+                        Color.clear
+                    ],
+                    center: .bottomTrailing,
+                    startRadius: 50,
+                    endRadius: 580
+                )
+            }
+
+        case .warmParchmentFrost:
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.976, green: 0.976, blue: 0.941),
+                        Color(red: 0.937, green: 0.957, blue: 0.910),
+                        Color(red: 0.969, green: 0.973, blue: 0.933)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [
+                        Color(red: 0.82, green: 0.72, blue: 0.42).opacity(0.12),
+                        Color.clear
+                    ],
+                    center: .bottomTrailing,
+                    startRadius: 30,
+                    endRadius: 540
+                )
+            }
+
+        case .deepNordicGlass:
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.039, green: 0.094, blue: 0.067),
+                        Color(red: 0.059, green: 0.145, blue: 0.102),
+                        Color(red: 0.031, green: 0.078, blue: 0.055)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [
+                        Color(red: 0.18, green: 0.48, blue: 0.34).opacity(0.24),
+                        Color.clear
+                    ],
+                    center: .bottomTrailing,
+                    startRadius: 40,
+                    endRadius: 620
+                )
+            }
+
+        case .customPhoto:
             LinearGradient(
-                colors: studioColors,
+                colors: [
+                    Color(red: 0.969, green: 0.984, blue: 0.969),
+                    Color(red: 0.922, green: 0.957, blue: 0.933)
+                ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
         }
     }
-
-    private var studioColors: [Color] {
-        switch preset {
-        case .pureFrostedWhite:
-            return [
-                Color(red: 0.969, green: 0.965, blue: 0.949), // #F7F6F2 Archival Ivory
-                Color(red: 0.953, green: 0.945, blue: 0.922),
-                Color(red: 0.937, green: 0.925, blue: 0.898)  // #EFECE5
-            ]
-        case .rainMistSlate:
-            return [
-                Color(red: 0.902, green: 0.925, blue: 0.945), // #E6ECF1 Nordic Slate
-                Color(red: 0.878, green: 0.906, blue: 0.933),
-                Color(red: 0.851, green: 0.886, blue: 0.918)  // #D9E2EA
-            ]
-        case .warmParchmentFrost:
-            return [
-                Color(red: 0.961, green: 0.937, blue: 0.894), // #F5EFE4 Warm Parchment
-                Color(red: 0.937, green: 0.906, blue: 0.851),
-                Color(red: 0.918, green: 0.878, blue: 0.812)  // #EAE0CF
-            ]
-        case .deepNordicGlass:
-            return [
-                Color(red: 0.063, green: 0.078, blue: 0.102), // #10141A Midnight Ink
-                Color(red: 0.078, green: 0.102, blue: 0.137),
-                Color(red: 0.094, green: 0.125, blue: 0.169)  // #18202B
-            ]
-        case .customPhoto:
-            return [
-                Color(red: 0.961, green: 0.957, blue: 0.945),
-                Color(red: 0.925, green: 0.922, blue: 0.906)
-            ]
-        }
-    }
-
-    private var skylightColor: Color {
-        switch preset {
-        case .deepNordicGlass:
-            return Color(red: 0.34, green: 0.56, blue: 0.82)
-        case .warmParchmentFrost:
-            return Color(red: 1.00, green: 0.96, blue: 0.88)
-        default:
-            return Color.white
-        }
-    }
-
-    private var depthShadowTint: Color {
-        switch preset {
-        case .deepNordicGlass:
-            return Color.black
-        case .warmParchmentFrost:
-            return Color(red: 0.42, green: 0.34, blue: 0.24)
-        default:
-            return Color(red: 0.22, green: 0.30, blue: 0.40)
-        }
-    }
 }
 
-/// 连续圆矩形轮廓（保持既有参数签名兼容，统一输出连续曲率 `RoundedRectangle`）。
+/// 连续平滑圆矩形轮廓（严格遵循“所有 UI 采用圆矩形”准则，兼容形变剪裁接口）。
 public struct LiquidPuddleShape: InsettableShape {
     public var morphProgress: CGFloat
     public var cornerRadius: CGFloat
     public var shear: CGSize
     public var seed: Double
     public var phase: Double
-    private var insetAmount: CGFloat = 0
+    public var insetAmount: CGFloat = 0
 
     public init(
         morphProgress: CGFloat = 1.0,
-        cornerRadius: CGFloat = 14,
+        cornerRadius: CGFloat = 16,
         shear: CGSize = .zero,
         seed: Double = 1.7,
         phase: Double = 0.0
@@ -262,23 +314,23 @@ public struct LiquidPuddleShape: InsettableShape {
         }
     }
 
-    public func path(in rawRect: CGRect) -> Path {
-        let rect = rawRect.insetBy(dx: insetAmount, dy: insetAmount)
-        return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: rect)
+    public func path(in rect: CGRect) -> Path {
+        let insetRect = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard insetRect.width > 1, insetRect.height > 1 else { return Path() }
+        let clampedR = min(min(insetRect.width, insetRect.height) * 0.48, max(6, cornerRadius))
+        return RoundedRectangle(cornerRadius: clampedR, style: .continuous).path(in: insetRect)
     }
 }
 
-/// 苹果 iOS 26 液态玻璃透光度层级。
+/// 液态玻璃通透度语义层：默认采用高可读 `.adaptive`，避免正文上方的浮层透出乱字花屏。
 public enum GlassClarity: Sendable {
-    /// 自适应可读液态玻璃（适合大卡片、系统面板与浮动大窗）
     case adaptive
-    /// 高通透清澈水滴液态玻璃（最大程度透出背后实景折射，适合胶囊、工具瓣、浮条）
     case clearWater
 }
 
-/// 触感书纸玻璃与原生 iOS 26 Liquid Glass 统一表面容器：
-/// - `morphProgress < 0.05`：固定书库卡片与分段控件专用的**档案馆素纸玻璃**（`paperSurface` 微透柔光 + 0.6pt 顶光斜切线 + 柔和环境投影）；
-/// - `morphProgress >= 0.05`：浮动交互控件专用的**纯正原生 iOS 26 Liquid Glass**（系统合成器实时折射背后正文与背景 + 极细顶部高光棱线）。
+/// 跃文 V7.0 · 植物翡翠素瓷与原生 iOS 26 Liquid Glass 无缝渐变表面：
+/// - 消除了旧版 `< 0.05` 条件分支硬切造成的开窗首帧跳闪；
+/// - 统一圆矩形几何 + 精细植物翡翠高光描边，可交互态启用原生 `.glassEffect`。
 public struct RigidToLiquidMorphSurface: View {
     public let morphProgress: CGFloat
     public let cornerRadius: CGFloat
@@ -291,11 +343,13 @@ public struct RigidToLiquidMorphSurface: View {
     public let clarity: GlassClarity
     public let isInteractive: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
+
     public init(
         morphProgress: CGFloat,
-        cornerRadius: CGFloat = 14,
+        cornerRadius: CGFloat = 16,
         shear: CGSize = .zero,
-        accentTint: Color = YuewenTheme.Colors.swissCobalt,
+        accentTint: Color = YuewenTheme.Colors.botanicalEmerald,
         rainSeed: UInt64 = 0x517C_C1B7_2722_0A95,
         rippleDate: Date? = nil,
         rippleOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5),
@@ -315,63 +369,86 @@ public struct RigidToLiquidMorphSurface: View {
         self.isInteractive = isInteractive
     }
 
-    private func resolvedGlass(clamped: CGFloat) -> Glass {
-        let base: Glass = switch clarity {
-        case .adaptive:
-            if clamped < 0.5 {
-                .regular.tint(YuewenTheme.Colors.paperSurface.opacity(max(0.03, 0.45 * (1.0 - Double(clamped) * 1.7))))
-            } else {
-                .regular.tint(accentTint.opacity(0.03))
-            }
-        case .clearWater:
-            .clear.tint(Color.white.opacity(0.05))
-        }
-        return isInteractive ? base.interactive() : base
-    }
-
     public var body: some View {
-        let clamped = max(0.0, min(1.0, morphProgress))
-        let rectShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let topHighlightOpacity = 0.78 - (0.43 - 0.30 * rainIntensity) * Double(clamped)
-        let midBorderColor = YuewenTheme.Colors.hairlineBorder.opacity(0.65 * (1.0 - Double(clamped)) + 0.16 * Double(clamped))
+        let m = max(0, min(1, morphProgress))
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = (colorScheme == .dark)
 
-        Color.clear
-            .glassEffect(resolvedGlass(clamped: clamped), in: rectShape)
-            .overlay {
-                rectShape
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(topHighlightOpacity),
-                                midBorderColor,
-                                Color.black.opacity(0.06)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.65
-                    )
-                    .allowsHitTesting(false)
-            }
-            .shadow(
-                color: Color.black.opacity(0.05 + 0.04 * Double(clamped)),
-                radius: 8 + 5 * clamped,
-                x: 0,
-                y: 3 + 2 * clamped
+        let baseGlassTint: Color = switch clarity {
+        case .adaptive:
+            isDark
+                ? Color(red: 0.075, green: 0.165, blue: 0.120).opacity(0.68)
+                : Color(red: 0.985, green: 0.996, blue: 0.985).opacity(0.64)
+        case .clearWater:
+            accentTint.opacity(isDark ? 0.18 : 0.08)
+        }
+
+        let staticBaseOpacity = max(0.28, 1.0 - m * 0.72)
+        let glassOverlayOpacity = min(1.0, 0.35 + m * 0.65)
+
+        let basePorcelain = shape
+            .fill(YuewenTheme.Colors.paperSurface)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isDark ? 0.22 : 0.85),
+                            accentTint.opacity(isDark ? 0.34 : 0.22)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.95
+                )
             )
+
+        ZStack {
+            basePorcelain
+                .opacity(staticBaseOpacity)
+
+            Group {
+                switch clarity {
+                case .adaptive:
+                    if isInteractive {
+                        Color.clear
+                            .glassEffect(.regular.tint(baseGlassTint).interactive(), in: shape)
+                    } else {
+                        Color.clear
+                            .glassEffect(.regular.tint(baseGlassTint), in: shape)
+                    }
+                case .clearWater:
+                    if isInteractive {
+                        Color.clear
+                            .glassEffect(.clear.tint(baseGlassTint).interactive(), in: shape)
+                    } else {
+                        Color.clear
+                            .glassEffect(.clear.tint(baseGlassTint), in: shape)
+                    }
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    accentTint.opacity(isDark ? 0.32 : 0.16),
+                    lineWidth: 0.8
+                )
+            )
+            .opacity(glassOverlayOpacity)
+        }
     }
 }
 
-/// 不可移动 UI 组件专用的触感书纸玻璃（`morphProgress == 0.0`）。
+/// 静态素瓷清玻璃容器（首页卡片、分类栏、设置段选、提示徽标统一载体）。
 public struct HardRainGlassSurface: View {
     public let cornerRadius: CGFloat
     public let accentTint: Color
     public let rainSeed: UInt64
     public let rainIntensity: Double
 
+    @Environment(\.colorScheme) private var colorScheme
+
     public init(
-        cornerRadius: CGFloat = 12,
-        accentTint: Color = YuewenTheme.Colors.swissCobalt,
+        cornerRadius: CGFloat = 14,
+        accentTint: Color = YuewenTheme.Colors.botanicalEmerald,
         rainSeed: UInt64 = 0x517C_C1B7_2722_0A95,
         rainIntensity: Double = 0.78
     ) {
@@ -382,20 +459,50 @@ public struct HardRainGlassSurface: View {
     }
 
     public var body: some View {
-        RigidToLiquidMorphSurface(
-            morphProgress: 0.0,
-            cornerRadius: cornerRadius,
-            shear: .zero,
-            accentTint: accentTint,
-            rainSeed: rainSeed,
-            rainIntensity: rainIntensity,
-            clarity: .adaptive,
-            isInteractive: true
-        )
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = (colorScheme == .dark)
+
+        shape
+            .fill(
+                LinearGradient(
+                    colors: isDark
+                        ? [
+                            Color(red: 0.082, green: 0.176, blue: 0.129).opacity(0.92),
+                            Color(red: 0.059, green: 0.137, blue: 0.098).opacity(0.88)
+                        ]
+                        : [
+                            Color.white.opacity(0.92),
+                            Color(red: 0.945, green: 0.976, blue: 0.953).opacity(0.88)
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .overlay(
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isDark ? 0.20 : 0.95),
+                                accentTint.opacity(isDark ? 0.36 : 0.20),
+                                YuewenTheme.Colors.sunflowerGold.opacity(isDark ? 0.22 : 0.12)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.0
+                    )
+            )
+            .shadow(
+                color: accentTint.opacity(isDark ? 0.18 : 0.07),
+                radius: 14,
+                x: 0,
+                y: 6
+            )
     }
 }
 
-/// 可随意移动 UI 组件专用的原生圆矩形 Liquid Glass（`morphProgress == 1.0`）。
+/// 液态玻璃浮层（胶囊、词义弹窗、划词工具条统一使用高可读 `.adaptive` 原生圆矩形玻璃）。
 public struct LiquidPuddleSurface: View {
     public let cornerRadius: CGFloat
     public let shear: CGSize
@@ -408,11 +515,11 @@ public struct LiquidPuddleSurface: View {
     public init(
         cornerRadius: CGFloat = 16,
         shear: CGSize = .zero,
-        accentTint: Color = YuewenTheme.Colors.swissCobalt,
+        accentTint: Color = YuewenTheme.Colors.botanicalEmerald,
         seed: UInt64 = 0x243F_6A88_85A3_08D3,
         rippleDate: Date? = nil,
         rippleOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5),
-        clarity: GlassClarity = .clearWater
+        clarity: GlassClarity = .adaptive
     ) {
         self.cornerRadius = cornerRadius
         self.shear = shear
@@ -425,13 +532,14 @@ public struct LiquidPuddleSurface: View {
 
     public var body: some View {
         RigidToLiquidMorphSurface(
-            morphProgress: 1.0,
+            morphProgress: 0.95,
             cornerRadius: cornerRadius,
             shear: shear,
             accentTint: accentTint,
             rainSeed: seed,
             rippleDate: rippleDate,
             rippleOrigin: rippleOrigin,
+            rainIntensity: 0.72,
             clarity: clarity,
             isInteractive: true
         )

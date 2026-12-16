@@ -1,115 +1,147 @@
 import SwiftUI
 import UIKit
 
-/// 跃文 · 统一弹簧动效语义令牌（轻快点击、液态形变、浮窗落定、柔和归位）。
+/// 跃文 · 统一植物光影与书页物理动效语义令牌
 public enum YuewenMotion {
-    public static let snappyTap = Animation.spring(response: 0.24, dampingFraction: 0.82)
-    public static let fluidMorph = Animation.spring(response: 0.38, dampingFraction: 0.78)
-    public static let windowPresent = Animation.spring(response: 0.34, dampingFraction: 0.84)
-    public static let gentleSettle = Animation.spring(response: 0.46, dampingFraction: 0.86)
+    public static let snappyTap = Animation.spring(response: 0.22, dampingFraction: 0.80)
+    public static let fluidMorph = Animation.spring(response: 0.36, dampingFraction: 0.78)
+    public static let windowPresent = Animation.spring(response: 0.32, dampingFraction: 0.84)
+    public static let gentleSettle = Animation.spring(response: 0.48, dampingFraction: 0.86)
+    public static let sunflowerGlide = Animation.spring(response: 0.60, dampingFraction: 0.82)
+    public static let bookOpenCurve = Animation.timingCurve(0.20, 0.92, 0.30, 1.0, duration: 0.56)
 }
 
-/// 跃文 V6.0 · 澄纸墨韵（Calm Editorial Paper & Native iOS 26 Liquid Glass）：
-/// - 保留既有语义令牌名以便现有Sheet兼容；
-/// - 采用档案馆素宣温润中性色阶与高对比墨韵文字，浮动控件严格采用原生连续圆矩形 Liquid Glass。
+/// 跃文 V7.0 · 素瓷松烟 · 绿野金葵配色系统（Botanical Porcelain & Sunlit Emerald）：
+/// - 保留既有语义令牌名以兼容阅读引擎与浮层组件；
+/// - 整体统一为「素瓷白 × 松烟绿 × 淡金蕊」雅致配色，严格联动明暗色彩模式，确保任何底色下文字零低对比冲突。
 public enum YuewenTheme {
     public enum Colors {
-        public static let deskBackground = Color(UIColor { traits in
+        // MARK: - 植物绿白核心色调（直呼语义）
+
+        /// 主植物祖母绿（浅色深松翠 #1B5E42 / 深色明翡翠 #56C28F）
+        public static let botanicalEmerald = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.063, green: 0.078, blue: 0.102, alpha: 1.0)
-                : UIColor(red: 0.961, green: 0.953, blue: 0.933, alpha: 1.0)
+                ? UIColor(red: 0.337, green: 0.761, blue: 0.561, alpha: 1.0)
+                : UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 1.0)
         })
 
-        public static let paperSurface = Color(UIColor { traits in
+        /// 青瓷松雾绿（浅色 #2D7D5A / 深色 #72D4A4）
+        public static let celadonJade = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.098, green: 0.122, blue: 0.153, alpha: 0.90)
-                : UIColor(red: 0.988, green: 0.984, blue: 0.973, alpha: 0.92)
+                ? UIColor(red: 0.447, green: 0.831, blue: 0.643, alpha: 1.0)
+                : UIColor(red: 0.176, green: 0.490, blue: 0.353, alpha: 1.0)
         })
+
+        /// 葵蕊暖金（浅色 #C5922C / 深色 #E6B954）
+        public static let sunflowerGold = Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.902, green: 0.725, blue: 0.329, alpha: 1.0)
+                : UIColor(red: 0.773, green: 0.573, blue: 0.173, alpha: 1.0)
+        })
+
+        /// 素瓷白纸面基底（浅色 #FAFDF9 / 深色 #0F2319）
+        public static let porcelainSurface = Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.059, green: 0.137, blue: 0.098, alpha: 0.92)
+                : UIColor(red: 0.980, green: 0.992, blue: 0.976, alpha: 0.94)
+        })
+
+        /// 淡青纱罩底（用于分类栏与次级卡片层次）
+        public static let botanicalVeil = Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.086, green: 0.188, blue: 0.137, alpha: 0.84)
+                : UIColor(red: 0.925, green: 0.961, blue: 0.933, alpha: 0.86)
+        })
+
+        // MARK: - 兼容旧版调用的高质感语义映射
+
+        public static let deskBackground = Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.043, green: 0.098, blue: 0.071, alpha: 1.0)
+                : UIColor(red: 0.973, green: 0.988, blue: 0.973, alpha: 1.0)
+        })
+
+        public static let paperSurface = porcelainSurface
 
         public static let elevatedCard = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.114, green: 0.141, blue: 0.176, alpha: 0.88)
-                : UIColor(red: 0.992, green: 0.990, blue: 0.984, alpha: 0.90)
+                ? UIColor(red: 0.078, green: 0.169, blue: 0.125, alpha: 0.90)
+                : UIColor(red: 0.992, green: 0.996, blue: 0.990, alpha: 0.92)
         })
 
-        public static let railSurface = Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.137, green: 0.172, blue: 0.212, alpha: 0.85)
-                : UIColor(red: 0.933, green: 0.929, blue: 0.914, alpha: 0.86)
-        })
+        public static let railSurface = botanicalVeil
 
-        /// 焦灼珊瑚信号红：仅用于紧急/清空/破坏性动作与焦距标记
+        /// 警示朱砂莓红（仅用于破坏性动作或错误提示）
         public static let swissRed = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.980, green: 0.340, blue: 0.280, alpha: 1.0)
-                : UIColor(red: 0.851, green: 0.220, blue: 0.161, alpha: 1.0)
+                ? UIColor(red: 0.941, green: 0.447, blue: 0.396, alpha: 1.0)
+                : UIColor(red: 0.769, green: 0.278, blue: 0.227, alpha: 1.0)
         })
 
-        /// 液态冰钴蓝：主激活与折射焦点色
-        public static let swissCobalt = Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.360, green: 0.650, blue: 0.980, alpha: 1.0)
-                : UIColor(red: 0.098, green: 0.404, blue: 0.824, alpha: 1.0)
-        })
+        /// 主交互焦距色（植物祖母绿）
+        public static let swissCobalt = botanicalEmerald
 
-        /// 浅水青釉：用于语境释义卡与物理直尺折射边缘微色散
-        public static let aqueousCyan = Color(red: 0.13, green: 0.53, blue: 0.67)
+        /// 辅交互青釉色（语境卡 / 光学尺焦距）
+        public static let aqueousCyan = celadonJade
 
-        /// 暖珀强调：词典与提示角标
-        public static let swissOchre = Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.961, green: 0.718, blue: 0.200, alpha: 1.0)
-                : UIColor(red: 0.765, green: 0.514, blue: 0.043, alpha: 1.0)
-        })
+        /// 温暖金珀色（金葵缀金 / 词典标引）
+        public static let swissOchre = sunflowerGold
 
-        /// 深海墨slate（主正文及实心按钮色）
+        /// 深松墨韵（实体印章与高对比正文墨色）
         public static let inkJade = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.945, green: 0.962, blue: 0.980, alpha: 1.0)
-                : UIColor(red: 0.055, green: 0.094, blue: 0.141, alpha: 1.0)
+                ? UIColor(red: 0.929, green: 0.961, blue: 0.941, alpha: 1.0)
+                : UIColor(red: 0.063, green: 0.141, blue: 0.102, alpha: 1.0)
         })
 
-        public static let sumiInk = swissCobalt
+        public static let sumiInk = botanicalEmerald
         public static let vermilionSeal = swissRed
-        public static let scholarAmber = swissOchre
+        public static let scholarAmber = sunflowerGold
         public static let sageVerified = inkJade
-        public static let brassRule = inkJade
+        public static let brassRule = sunflowerGold
 
+        /// 主正文字色（浅色深松绿墨 / 深色月白青）
         public static let primaryText = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.950, green: 0.966, blue: 0.984, alpha: 1.0)
-                : UIColor(red: 0.055, green: 0.094, blue: 0.141, alpha: 1.0)
+                ? UIColor(red: 0.929, green: 0.961, blue: 0.941, alpha: 1.0)
+                : UIColor(red: 0.063, green: 0.141, blue: 0.102, alpha: 1.0)
         })
 
+        /// 次要文字色（浅色苔藓灰绿 / 深色浅艾青）
         public static let secondaryText = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.670, green: 0.735, blue: 0.800, alpha: 1.0)
-                : UIColor(red: 0.294, green: 0.365, blue: 0.443, alpha: 1.0)
+                ? UIColor(red: 0.604, green: 0.718, blue: 0.655, alpha: 1.0)
+                : UIColor(red: 0.298, green: 0.400, blue: 0.345, alpha: 1.0)
         })
 
+        /// 细丝框线色（浅色淡翠雾边 / 深色竹月细边）
         public static let hairlineBorder = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.350, green: 0.440, blue: 0.530, alpha: 0.42)
-                : UIColor(red: 0.620, green: 0.720, blue: 0.820, alpha: 0.45)
+                ? UIColor(red: 0.337, green: 0.600, blue: 0.471, alpha: 0.34)
+                : UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 0.16)
         })
 
-        public static let strongBorder = hairlineBorder
+        public static let strongBorder = Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.447, green: 0.780, blue: 0.600, alpha: 0.46)
+                : UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 0.28)
+        })
 
         public static let inkPalette: [(name: String, hex: String)] = [
-            ("深海墨", "#1B232E"),
-            ("琉璃蓝", "#1E5494"),
+            ("松墨绿", "#143022"),
+            ("翠竹青", "#1B5E42"),
+            ("靛蓝墨", "#1E5494"),
             ("朱砂红", "#B83C2F"),
-            ("松霜绿", "#1F513F"),
-            ("琥珀金", "#D99B16")
+            ("金葵琥珀", "#C5922C")
         ]
     }
 
-    public static func cardBackground(cornerRadius: CGFloat = 10) -> some View {
-        HardRainGlassSurface(cornerRadius: cornerRadius, accentTint: Colors.swissCobalt)
+    public static func cardBackground(cornerRadius: CGFloat = 14) -> some View {
+        HardRainGlassSurface(cornerRadius: cornerRadius, accentTint: Colors.botanicalEmerald)
     }
 
-    public static func frostedBarBackground(cornerRadius: CGFloat = 10) -> some View {
-        HardRainGlassSurface(cornerRadius: cornerRadius, accentTint: Colors.aqueousCyan)
+    public static func frostedBarBackground(cornerRadius: CGFloat = 14) -> some View {
+        HardRainGlassSurface(cornerRadius: cornerRadius, accentTint: Colors.celadonJade)
     }
 }
 
@@ -132,56 +164,55 @@ public struct SwissButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         let fg: Color = switch variant {
-        case .primary: Color.white
-        case .signal, .cobalt: .white
+        case .primary, .signal, .cobalt: .white
         case .outline, .ghost: YuewenTheme.Colors.primaryText
         }
 
         configuration.label
             .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
             .foregroundStyle(fg)
-            .padding(.horizontal, compact ? 11 : 15)
-            .padding(.vertical, compact ? 6 : 9)
+            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.vertical, compact ? 6.5 : 9.5)
             .background {
                 switch variant {
                 case .primary:
-                    RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color(red: 0.08, green: 0.14, blue: 0.22),
-                                    Color(red: 0.13, green: 0.21, blue: 0.31)
+                                    Color(red: 0.086, green: 0.298, blue: 0.208),
+                                    Color(red: 0.133, green: 0.412, blue: 0.290)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous)
                                 .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.9)
                         )
                 case .signal:
-                    RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous)
                         .fill(YuewenTheme.Colors.swissRed)
                         .overlay(
-                            RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous)
                                 .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.9)
                         )
                 case .cobalt:
-                    RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
-                        .fill(YuewenTheme.Colors.swissCobalt)
+                    RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous)
+                        .fill(YuewenTheme.Colors.botanicalEmerald)
                         .overlay(
-                            RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.9)
+                            RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.42), lineWidth: 0.9)
                         )
                 case .outline:
-                    HardRainGlassSurface(cornerRadius: compact ? 10 : 12)
+                    HardRainGlassSurface(cornerRadius: compact ? 11 : 14)
                 case .ghost:
                     Color.clear
                 }
             }
-            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
-            .opacity(configuration.isPressed ? 0.86 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
             .animation(YuewenMotion.snappyTap, value: configuration.isPressed)
     }
 }
@@ -222,8 +253,8 @@ public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
                         .padding(.horizontal, compact ? 8 : 12)
                         .background {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(YuewenTheme.Colors.swissCobalt)
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(YuewenTheme.Colors.botanicalEmerald)
                             } else {
                                 Color.clear
                             }
@@ -232,8 +263,8 @@ public struct SwissSegmentedBar<Option: Hashable & Identifiable>: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(3)
-        .background(HardRainGlassSurface(cornerRadius: 12))
+        .padding(3.5)
+        .background(HardRainGlassSurface(cornerRadius: 14))
     }
 }
 
@@ -285,8 +316,8 @@ public struct YuewenPaperCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     public init(
-        cornerRadius: CGFloat = 10,
-        padding: CGFloat = 14,
+        cornerRadius: CGFloat = 16,
+        padding: CGFloat = 16,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.cornerRadius = cornerRadius
@@ -308,7 +339,7 @@ public struct YuewenBadge: View {
 
     public init(
         _ text: String,
-        tint: Color = YuewenTheme.Colors.swissCobalt,
+        tint: Color = YuewenTheme.Colors.botanicalEmerald,
         filled: Bool = false
     ) {
         self.text = text
@@ -319,17 +350,17 @@ public struct YuewenBadge: View {
     public var body: some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
-            .tracking(0.3)
+            .tracking(0.35)
             .foregroundStyle(filled ? Color.white : tint)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 8.5)
             .padding(.vertical, 3.5)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(filled ? tint : tint.opacity(0.11))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(tint.opacity(filled ? 0.0 : 0.35), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(tint.opacity(filled ? 0.0 : 0.30), lineWidth: 0.8)
             )
     }
 }

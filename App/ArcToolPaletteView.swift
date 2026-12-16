@@ -172,10 +172,10 @@ public struct ArcToolPaletteOverlayView: View {
     let onSelectOuterSlot: @MainActor (ArcPaletteOuterSlotKind) -> Void
     let onDismiss: @MainActor () -> Void
 
-    private static let discFill = Color(red: 0.988, green: 0.984, blue: 0.973)
-    private static let discStroke = Color(red: 0.855, green: 0.840, blue: 0.808)
-    private static let hoverFill = Color(red: 0.890, green: 0.949, blue: 0.918)
-    private static let activeFill = Color(red: 0.122, green: 0.310, blue: 0.243) // #1F4F3E
+    private static var discFill: Color { YuewenTheme.Colors.elevatedCard }
+    private static var discStroke: Color { YuewenTheme.Colors.strongBorder }
+    private static var hoverFill: Color { YuewenTheme.Colors.botanicalVeil }
+    private static var activeFill: Color { YuewenTheme.Colors.botanicalEmerald }
 
     public init(
         controller: ArcPaletteController,
@@ -249,7 +249,7 @@ public struct ArcToolPaletteOverlayView: View {
                         } label: {
                             Color.black.opacity(0.001)
                                 .frame(width: 36, height: 36)
-                                .contentShape(Circle())
+                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("沿弧缘展开更多工具")
@@ -268,7 +268,7 @@ public struct ArcToolPaletteOverlayView: View {
                         } label: {
                             Color.black.opacity(0.001)
                                 .frame(width: 36, height: 36)
-                                .contentShape(Circle())
+                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("向下展开钢笔与画笔")
@@ -299,26 +299,27 @@ public struct ArcToolPaletteOverlayView: View {
         isSelected: Bool
     ) -> some View {
         let d = ArcPaletteStateMachine.discDiameter
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
         Button {
             guard revealed else { return }
             controller.triggerSelectionFeedback()
             onSelectSlot(slot.kind)
         } label: {
             ZStack {
-                Circle()
+                shape
                     .fill(isSelected ? Self.activeFill : (isHovered ? Self.hoverFill : Self.discFill))
                     .frame(width: d, height: d)
                     .overlay(
-                        Circle().strokeBorder(
+                        shape.strokeBorder(
                             isHovered || isSelected ? Self.activeFill : Self.discStroke,
-                            lineWidth: isHovered ? 1.6 : 0.85
+                            lineWidth: isHovered ? 1.6 : 0.9
                         )
                     )
 
                 innerGlyph(for: slot.kind, isSelected: isSelected)
             }
             .frame(width: d + 4, height: d + 4)
-            .contentShape(Circle())
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(slot.kind.title)
@@ -339,7 +340,7 @@ public struct ArcToolPaletteOverlayView: View {
         let d = ArcPaletteStateMachine.discDiameter
         let disabledAction = (slot.kind == .undo && !controller.canUndo) || (slot.kind == .redo && !controller.canRedo)
         let isOuterActive = (slot.kind == .rulerToggle && controller.rulerActive)
-            || (slot.kind == .readSelect && controller.selectedSlot == .inkColor ? false : false)
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
 
         Button {
             guard !disabledAction else { return }
@@ -347,7 +348,7 @@ public struct ArcToolPaletteOverlayView: View {
             onSelectOuterSlot(slot.kind)
         } label: {
             ZStack {
-                Circle()
+                shape
                     .fill(
                         isOuterActive
                             ? Self.activeFill
@@ -355,16 +356,16 @@ public struct ArcToolPaletteOverlayView: View {
                     )
                     .frame(width: d, height: d)
                     .overlay(
-                        Circle().strokeBorder(
+                        shape.strokeBorder(
                             (isOuterActive || (isHovered && !disabledAction)) ? Self.activeFill : Self.discStroke,
-                            lineWidth: (isHovered || isOuterActive) && !disabledAction ? 1.5 : 0.85
+                            lineWidth: (isHovered || isOuterActive) && !disabledAction ? 1.5 : 0.9
                         )
                     )
 
                 outerGlyph(for: slot.kind, disabled: disabledAction, active: isOuterActive)
             }
             .frame(width: d + 4, height: d + 4)
-            .contentShape(Circle())
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(slot.kind.title)
@@ -404,10 +405,10 @@ public struct ArcToolPaletteOverlayView: View {
                 Image(systemName: "scribble.variable")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(inkColor)
-                Circle()
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                     .fill(inkUIColor(hex: controller.currentInkHex))
-                    .frame(width: 7, height: 7)
-                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 1))
+                    .frame(width: 7.5, height: 7.5)
+                    .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(Color.white, lineWidth: 1))
                     .offset(x: 2, y: 2)
             }
         case .lasso:

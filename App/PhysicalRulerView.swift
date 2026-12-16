@@ -352,7 +352,7 @@ final class RulerInteractiveContainerView: UIView {
         let renderSize = bounds.size
         let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
         let snapshot = renderer.image { ctx in
-            UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 1.0).setFill()
+            UIColor(red: 0.96, green: 0.99, blue: 0.97, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: renderSize))
             let sourceRect = convert(bounds, to: sourceView)
             ctx.cgContext.translateBy(x: -sourceRect.origin.x, y: -sourceRect.origin.y)
@@ -460,13 +460,13 @@ private final class RulerEtchedTicksView: UIView {
             glassPath.addLine(to: bottomRail.start)
             glassPath.closeSubpath()
             ctx.addPath(glassPath)
-            ctx.setFillColor(UIColor(red: 0.90, green: 0.95, blue: 1.0, alpha: 0.56).cgColor)
+            ctx.setFillColor(UIColor(red: 0.90, green: 0.97, blue: 0.93, alpha: 0.56).cgColor)
             ctx.fillPath()
         }
 
-        // 双棱镜高亮边线
+        // 双棱镜高亮边线（植物翡翠折射边框）
         ctx.setLineWidth(1.25)
-        ctx.setStrokeColor(UIColor(red: 0.12, green: 0.36, blue: 0.68, alpha: 0.55).cgColor)
+        ctx.setStrokeColor(UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 0.58).cgColor)
         ctx.beginPath()
         ctx.move(to: topRail.start)
         ctx.addLine(to: topRail.end)
@@ -477,7 +477,7 @@ private final class RulerEtchedTicksView: UIView {
         // 中轴虚线准星
         ctx.setLineWidth(0.7)
         ctx.setLineDash(phase: 0, lengths: [6, 5])
-        ctx.setStrokeColor(UIColor(red: 0.14, green: 0.24, blue: 0.36, alpha: 0.26).cgColor)
+        ctx.setStrokeColor(UIColor(red: 0.14, green: 0.32, blue: 0.22, alpha: 0.26).cgColor)
         let t = rulerState.tangentVector
         let n = rulerState.normalVector
         let halfSpan = hypot(rect.width, rect.height) * 1.4 + 280
@@ -497,7 +497,7 @@ private final class RulerEtchedTicksView: UIView {
             let alpha: CGFloat = isMajor ? 0.58 : 0.28
             let lineW: CGFloat = isMajor ? 1.1 : 0.7
 
-            ctx.setStrokeColor(UIColor(red: 0.08, green: 0.18, blue: 0.30, alpha: alpha).cgColor)
+            ctx.setStrokeColor(UIColor(red: 0.08, green: 0.24, blue: 0.16, alpha: alpha).cgColor)
             ctx.setLineWidth(lineW)
 
             let edgeTop = CGPoint(

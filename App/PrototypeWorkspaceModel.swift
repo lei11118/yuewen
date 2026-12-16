@@ -361,15 +361,18 @@ public final class PrototypeWorkspaceModel {
 
     // MARK: - 资料库、导入（PDF/EPUB）、内置多页样章与阅读状态持久化
 
-    public func loadFixturePDF(named name: String, title: String) {
+    public func loadFixturePDF(named name: String, title: String, activateReader: Bool = true) {
         let url = Bundle.main.url(forResource: name, withExtension: "pdf", subdirectory: "Fixtures")
             ?? Bundle.main.url(forResource: name, withExtension: "pdf")
         guard let url else { return }
         openLocalPDF(at: url, title: title)
+        if activateReader {
+            isReaderActive = true
+        }
     }
 
     /// 现场合成 2 页学术样章 PDF（保证包含标准可选择英文段落与一词多义词组，方便测试跨页无压缩矢量标记与悬停释义）。
-    public func loadBuiltInMultiPageSamplePDF() {
+    public func loadBuiltInMultiPageSamplePDF(activateReader: Bool = true) {
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("YuewenMultiPageAcademicSample.pdf")
         let pageRect = CGRect(x: 0, y: 0, width: 612, height: 792)
         let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
@@ -413,10 +416,12 @@ public final class PrototypeWorkspaceModel {
         }
         try? data.write(to: outURL, options: .atomic)
         openLocalPDF(at: outURL, title: "学术样章：跨页多义词典")
-        isReaderActive = true
+        if activateReader {
+            isReaderActive = true
+        }
     }
 
-    public func loadBuiltInDemoEPUB() {
+    public func loadBuiltInDemoEPUB(activateReader: Bool = true) {
         let epubData = EPUBDocumentService.buildSampleEPUBData(
             title: "On Retrieval Practice & Spacing (Yuewen EPUB Sample)",
             author: "Yuewen Editorial Press",
@@ -439,7 +444,9 @@ public final class PrototypeWorkspaceModel {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("YuewenSampleBook.epub")
         try? epubData.write(to: url, options: .atomic)
         openLocalEPUB(at: url, title: "On Retrieval Practice (EPUB 示例)")
-        isReaderActive = true
+        if activateReader {
+            isReaderActive = true
+        }
     }
 
     public func importExternalPDF(from externalURL: URL, folderName: String = "默认资料夹") {
@@ -480,7 +487,7 @@ public final class PrototypeWorkspaceModel {
         }
     }
 
-    public func openLibraryAsset(_ asset: LibraryAssetRecord) {
+    public func openLibraryAsset(_ asset: LibraryAssetRecord, activateReader: Bool = true) {
         let fileURL = assetsDirectory.appendingPathComponent(asset.localFileName)
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             importErrorMessage = "沙盒文件「\(asset.displayName)」缺失，请尝试从备份恢复或重新导入。"
@@ -504,7 +511,9 @@ public final class PrototypeWorkspaceModel {
                 bookmarks: Set(asset.bookmarks)
             )
         }
-        isReaderActive = true
+        if activateReader {
+            isReaderActive = true
+        }
     }
 
     public func openLocalEPUB(

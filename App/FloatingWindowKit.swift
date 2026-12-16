@@ -74,7 +74,7 @@ public struct ResizableFloatingWindow<Content: View>: View {
 
             ZStack(alignment: .topLeading) {
                 if !allowsBackgroundInteraction {
-                    Color(red: 0.08, green: 0.14, blue: 0.22).opacity(0.16)
+                    Color(red: 0.035, green: 0.115, blue: 0.075).opacity(0.18)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {

@@ -281,12 +281,13 @@ public struct HoverTranslationPopupsView: View {
                     .font(.caption2.weight(.medium))
             }
             .foregroundStyle(isSpeakingSame ? Color.white : YuewenTheme.Colors.swissCobalt)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isSpeakingSame ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.swissCobalt.opacity(0.12))
             )
+            .frame(minHeight: 32)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

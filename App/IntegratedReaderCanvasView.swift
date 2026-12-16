@@ -125,8 +125,8 @@ final class TextHighlightLayerView: UIView {
             ctx.fillPath()
         }
 
-        let selectionColor = UIColor(red: 0.098, green: 0.404, blue: 0.824, alpha: 1.0)
-        ctx.setFillColor(selectionColor.withAlphaComponent(0.20).cgColor)
+        let selectionColor = UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 1.0)
+        ctx.setFillColor(selectionColor.withAlphaComponent(0.18).cgColor)
         var firstRect: CGRect?
         var lastRect: CGRect?
         for box in activeSelectionBounds {
@@ -151,7 +151,12 @@ final class TextHighlightLayerView: UIView {
             ctx.addLine(to: startPoleBot)
             ctx.strokePath()
             let startKnobCenter = CGPoint(x: firstRect.minX, y: firstRect.minY - handleRadius)
-            ctx.fillEllipse(in: CGRect(x: startKnobCenter.x - handleRadius, y: startKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2))
+            let startKnobPath = UIBezierPath(
+                roundedRect: CGRect(x: startKnobCenter.x - handleRadius, y: startKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2),
+                cornerRadius: 3.5
+            )
+            ctx.addPath(startKnobPath.cgPath)
+            ctx.fillPath()
             startHandlePoint = startKnobCenter
 
             let endPoleTop = CGPoint(x: lastRect.maxX, y: lastRect.minY)
@@ -161,7 +166,12 @@ final class TextHighlightLayerView: UIView {
             ctx.addLine(to: endPoleBot)
             ctx.strokePath()
             let endKnobCenter = CGPoint(x: lastRect.maxX, y: lastRect.maxY + handleRadius)
-            ctx.fillEllipse(in: CGRect(x: endKnobCenter.x - handleRadius, y: endKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2))
+            let endKnobPath = UIBezierPath(
+                roundedRect: CGRect(x: endKnobCenter.x - handleRadius, y: endKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2),
+                cornerRadius: 3.5
+            )
+            ctx.addPath(endKnobPath.cgPath)
+            ctx.fillPath()
             endHandlePoint = endKnobCenter
         }
     }

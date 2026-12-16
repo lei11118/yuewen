@@ -284,11 +284,13 @@ public struct FluidReaderStageView: View {
 
     @ViewBuilder
     private func movableCapsuleAndRadialPetals(in viewport: CGSize) -> some View {
-        let defaultPos = CGPoint(x: viewport.width - 178, y: viewport.height - 54)
+        let defaultPos = CGPoint(x: viewport.width - 42, y: viewport.height - 44)
         let saved = capsulePosition ?? defaultPos
+        let minEdgeX: CGFloat = model.isCapsuleExpanded ? 112 : 34
+        let minEdgeY: CGFloat = model.isCapsuleExpanded ? 46 : 36
         let livePos = CGPoint(
-            x: max(112, min(viewport.width - 112, saved.x + capsuleDragTranslation.width)),
-            y: max(46, min(viewport.height - 46, saved.y + capsuleDragTranslation.height))
+            x: max(minEdgeX, min(viewport.width - minEdgeX, saved.x + capsuleDragTranslation.width)),
+            y: max(minEdgeY, min(viewport.height - minEdgeY, saved.y + capsuleDragTranslation.height))
         )
 
         // 根据胶囊相对视口边缘的象限，自动决定工具花瓣向中心内侧扇形散发，绝不飞出屏幕边界
@@ -303,9 +305,9 @@ public struct FluidReaderStageView: View {
         }()
 
         let petalSpecs: [(id: String, title: String, icon: String, active: Bool, action: () -> Void)] = [
-            ("home", "首页/文件", "house", false, {
+            ("home", "返回书斋", "house", false, {
                 model.isCapsuleExpanded = false
-                withAnimation(YuewenMotion.fluidMorph) {
+                withAnimation(YuewenMotion.sunflowerGlide) {
                     model.returnHome()
                 }
             }),
@@ -365,21 +367,24 @@ public struct FluidReaderStageView: View {
                         .frame(width: viewport.width, height: viewport.height)
                         .allowsHitTesting(false)
 
-                    // 1. 唯一的常驻可移动圆矩形液态水滴主控（置于底层且保持紧凑命中热区，绝不遮挡花瓣点击）
+                    // 1. 超净阅读角落静音触发签（合起时仅呈现一枚淡雅半透翡翠圆角书签珠，展开后优雅呈现页码与工具花瓣）
                     capsulePillBody
                         .glassEffect(
-                            .regular.tint(YuewenTheme.Colors.swissCobalt.opacity(0.05)).interactive(),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .regular.tint(YuewenTheme.Colors.botanicalEmerald.opacity(model.isCapsuleExpanded ? 0.12 : 0.06)).interactive(),
+                            in: RoundedRectangle(cornerRadius: model.isCapsuleExpanded ? 16 : 14, style: .continuous)
                         )
                         .glassEffectID("reader.capsule", in: glassMorphNamespace)
+                        .opacity(model.isCapsuleExpanded || capsuleDragTranslation != .zero ? 1.0 : 0.56)
                         .gesture(
                             DragGesture(minimumDistance: 6)
                                 .updating($capsuleDragTranslation) { val, state, _ in
                                     state = val.translation
                                 }
                                 .onEnded { val in
-                                    let nx = max(112, min(viewport.width - 112, saved.x + val.translation.width))
-                                    let ny = max(46, min(viewport.height - 46, saved.y + val.translation.height))
+                                    let clampX: CGFloat = model.isCapsuleExpanded ? 112 : 34
+                                    let clampY: CGFloat = model.isCapsuleExpanded ? 46 : 36
+                                    let nx = max(clampX, min(viewport.width - clampX, saved.x + val.translation.width))
+                                    let ny = max(clampY, min(viewport.height - clampY, saved.y + val.translation.height))
                                     capsuleRippleDate = Date()
                                     withAnimation(YuewenMotion.gentleSettle) {
                                         capsulePosition = CGPoint(x: nx, y: ny)
@@ -444,35 +449,44 @@ public struct FluidReaderStageView: View {
                 model.isCapsuleExpanded.toggle()
             }
         } label: {
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                    .fill(inkSwiftColor(hex: model.brushHexColor))
-                    .frame(width: 11, height: 11)
-                    .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(Color.white, lineWidth: 1.4))
+            if model.isCapsuleExpanded {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(inkSwiftColor(hex: model.brushHexColor))
+                        .frame(width: 11, height: 11)
+                        .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(Color.white, lineWidth: 1.4))
 
-                Text(shortDocumentName)
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    .lineLimit(1)
+                    Text(shortDocumentName)
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .lineLimit(1)
 
-                Text("\(model.activePageIndex + 1)/\(max(1, model.currentDocumentPageCount))")
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                    Text("\(model.activePageIndex + 1)/\(max(1, model.currentDocumentPageCount))")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
 
-                Image(systemName: model.workspaceTool.iconName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    Image(systemName: model.workspaceTool.iconName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
-                Image(systemName: model.isCapsuleExpanded ? "xmark.circle.fill" : "ellipsis.circle")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                // 超净书页角标：无文字标题/页码遮挡，保持真书阅读纯粹感
+                Image(systemName: "leaf")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    .frame(width: 44, height: 44)
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("阅读胶囊工具控制")
+        .accessibilityLabel(model.isCapsuleExpanded ? "收起阅读工具" : "展开阅读工具")
     }
 
     private var shortDocumentName: String {
@@ -534,8 +548,8 @@ public struct FluidReaderStageView: View {
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5.5)
                             .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(selected ? YuewenTheme.Colors.swissCobalt : Color.white.opacity(0.55))
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(selected ? YuewenTheme.Colors.botanicalEmerald : YuewenTheme.Colors.porcelainSurface.opacity(0.75))
                             )
                         }
                         .buttonStyle(.plain)
@@ -578,8 +592,8 @@ public struct FluidReaderStageView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(active ? YuewenTheme.Colors.primaryText : Color.white.opacity(0.4))
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(active ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.porcelainSurface.opacity(0.68))
                         )
                         .buttonStyle(.plain)
                     }

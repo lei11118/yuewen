@@ -149,15 +149,15 @@ public struct BackdropSettingsView: View {
         let selected = model.backdropPreset == preset
         let swatchColors: [Color] = switch preset {
         case .pureFrostedWhite:
-            [Color(red: 0.94, green: 0.96, blue: 0.99), Color(red: 0.83, green: 0.89, blue: 0.96)]
+            [Color(red: 0.984, green: 0.996, blue: 0.984), Color(red: 0.875, green: 0.945, blue: 0.898)]
         case .rainMistSlate:
-            [Color(red: 0.56, green: 0.70, blue: 0.82), Color(red: 0.78, green: 0.86, blue: 0.93)]
+            [Color(red: 0.78, green: 0.89, blue: 0.82), Color(red: 0.91, green: 0.96, blue: 0.92)]
         case .warmParchmentFrost:
-            [Color(red: 0.92, green: 0.84, blue: 0.72), Color(red: 0.82, green: 0.74, blue: 0.62)]
+            [Color(red: 0.97, green: 0.97, blue: 0.92), Color(red: 0.90, green: 0.93, blue: 0.85)]
         case .deepNordicGlass:
-            [Color(red: 0.14, green: 0.22, blue: 0.32), Color(red: 0.28, green: 0.40, blue: 0.52)]
+            [Color(red: 0.055, green: 0.145, blue: 0.102), Color(red: 0.135, green: 0.310, blue: 0.220)]
         case .customPhoto:
-            [Color(red: 0.36, green: 0.62, blue: 0.82), Color(red: 0.76, green: 0.88, blue: 0.97)]
+            [Color(red: 0.22, green: 0.56, blue: 0.40), Color(red: 0.86, green: 0.94, blue: 0.89)]
         }
 
         return Button {
@@ -182,7 +182,7 @@ public struct BackdropSettingsView: View {
                                 lineWidth: selected ? 2.0 : 0.9
                             )
                     )
-                Text(preset.title)
+                Text(preset.botanicalTitle)
                     .font(.system(size: 11.5, weight: selected ? .bold : .medium))
                     .foregroundStyle(selected ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.primaryText)
             }

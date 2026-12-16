@@ -6,26 +6,23 @@ private struct WorkspaceShareItem: Identifiable {
     let items: [Any]
 }
 
-/// 跃文 V5.0 根入口视图：
-/// 白色磨砂纹理 + 自定义背景打底 -> 首页「打开资料」极简架 -> 超净阅读舞台（单液态胶囊）。
+/// 跃文 V7.0 根入口视图：
+/// 素瓷白绿植物光影底布 -> 左栏书籍分布 × 右画布 1/4 3D 金葵花与每日金句 -> 3D 翻开实体书 -> 超净纯阅读舞台。
 public struct PrototypeRootView: View {
     @State private var model: PrototypeWorkspaceModel
     @State private var showingImporter = false
     @State private var pendingShareItem: WorkspaceShareItem?
+    @State private var openingBookDescriptor: BookOpeningDescriptor?
+    @State private var isSunflowerGlidingAway = false
+    @State private var bookOpenPhase: CGFloat = 0.0
+    @State private var bookTransitionTask: Task<Void, Never>?
 
     public init(model: PrototypeWorkspaceModel? = nil) {
         _model = State(initialValue: model ?? PrototypeWorkspaceModel())
     }
 
     private var resolvedColorScheme: ColorScheme? {
-        switch model.backdropPreset {
-        case .deepNordicGlass:
-            return .dark
-        case .pureFrostedWhite, .rainMistSlate, .warmParchmentFrost:
-            return .light
-        case .customPhoto:
-            return nil
-        }
+        model.backdropPreset == .customPhoto ? nil : model.backdropPreset.preferredColorScheme
     }
 
     public var body: some View {
@@ -46,7 +43,12 @@ public struct PrototypeRootView: View {
                         onTapOpenDocuments: { showingImporter = true },
                         onOpenBackdropSettings: { model.isBackdropSettingsOpen = true },
                         onOpenDictionary: { model.isDictionarySheetOpen = true },
-                        onOpenBackupSettings: { model.isBackupSettingsOpen = true }
+                        onOpenBackupSettings: { model.isBackupSettingsOpen = true },
+                        onOpenSearch: { model.isSearchSheetOpen = true },
+                        onOpenBookWithTransition: { descriptor, loadAction in
+                            startBookOpeningChoreography(descriptor: descriptor, loadAction: loadAction)
+                        },
+                        isSunflowerGlidingAway: isSunflowerGlidingAway
                     )
 
                     if model.isBackdropSettingsOpen {
@@ -78,11 +80,28 @@ public struct PrototypeRootView: View {
                         .zIndex(32)
                     }
 
+                    if model.isSearchSheetOpen {
+                        ResizableFloatingWindow(
+                            windowID: "homeSearch",
+                            title: "全局检索",
+                            subtitle: "LIBRARY & GLOSSARY",
+                            minSize: CGSize(width: 340, height: 280),
+                            defaultSize: CGSize(width: 540, height: 440),
+                            initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
+                            allowsBackgroundInteraction: true,
+                            closeIdentifier: "globalSearch.closeBtn",
+                            onClose: { model.isSearchSheetOpen = false }
+                        ) {
+                            GlobalSearchSheet(model: model, onClose: { model.isSearchSheetOpen = false })
+                        }
+                        .zIndex(33)
+                    }
+
                     if model.isBackupSettingsOpen {
                         ResizableFloatingWindow(
                             windowID: "settings",
-                            title: "系统设置与安全备份",
-                            subtitle: "PENCIL & BACKUP",
+                            title: "账户与系统设置",
+                            subtitle: "ACCOUNT & BACKUP",
                             minSize: CGSize(width: 380, height: 340),
                             defaultSize: CGSize(width: 600, height: 540),
                             initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
@@ -108,9 +127,19 @@ public struct PrototypeRootView: View {
                     }
                 )
                 .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.99)),
+                    insertion: .opacity.combined(with: .scale(scale: 0.992)),
                     removal: .opacity
                 ))
+            }
+
+            if let openingBookDescriptor {
+                BookOpeningTransitionOverlay(
+                    descriptor: openingBookDescriptor,
+                    isDarkTheme: resolvedColorScheme == .dark,
+                    phase: bookOpenPhase
+                )
+                .zIndex(80)
+                .transition(.opacity)
             }
         }
         .preferredColorScheme(resolvedColorScheme)
@@ -160,6 +189,16 @@ public struct PrototypeRootView: View {
                 model.importExternalDocument(from: incomingURL)
             } else if ext == "zip" {
                 Task { await model.restoreFullBackup(from: incomingURL) }
+            }
+        }
+        .onChange(of: model.isReaderActive) { _, isActive in
+            if !isActive {
+                bookTransitionTask?.cancel()
+                openingBookDescriptor = nil
+                bookOpenPhase = 0.0
+                withAnimation(YuewenMotion.sunflowerGlide) {
+                    isSunflowerGlidingAway = false
+                }
             }
         }
         #if canImport(Translation)
@@ -242,6 +281,44 @@ public struct PrototypeRootView: View {
             model.arcController.open(at: CGPoint(x: b.midX + 60, y: b.midY + 40), within: b)
             model.arcController.toggleEdgeExpansion()
             model.arcController.expandCounterClockwiseWing()
+        }
+    }
+
+    /// 联动首页金葵花优雅让开、3D 实体精装书平顺展开、无缝溶入超净阅读纸面。
+    @MainActor
+    private func startBookOpeningChoreography(
+        descriptor: BookOpeningDescriptor,
+        loadAction: @escaping @MainActor () -> Void
+    ) {
+        bookTransitionTask?.cancel()
+        openingBookDescriptor = descriptor
+        bookOpenPhase = 0.0
+        withAnimation(YuewenMotion.sunflowerGlide) {
+            isSunflowerGlidingAway = true
+        }
+        withAnimation(YuewenMotion.bookOpenCurve) {
+            bookOpenPhase = 1.0
+        }
+
+        bookTransitionTask = Task { @MainActor in
+            // 1. 封面掀开中途后台装填文档（消除纯黑等待闪白）
+            try? await Task.sleep(nanoseconds: 130_000_000)
+            guard !Task.isCancelled else { return }
+            loadAction()
+
+            // 2. 内页铺展就绪后切入超净阅读视图
+            try? await Task.sleep(nanoseconds: 310_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(YuewenMotion.fluidMorph) {
+                model.isReaderActive = true
+            }
+
+            // 3. 轻柔淡出实体书封面叠加层，回归纯白无干扰书页
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            guard !Task.isCancelled else { return }
+            openingBookDescriptor = nil
+            bookOpenPhase = 0.0
+            isSunflowerGlidingAway = false
         }
     }
 }
