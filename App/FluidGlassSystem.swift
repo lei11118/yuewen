@@ -297,16 +297,6 @@ public struct RigidToLiquidMorphSurface: View {
             isDark ? 0.62 : 0.68
         }
 
-        let borderGradient = LinearGradient(
-            colors: [
-                Color.white.opacity(isDark ? 0.24 : 0.92),
-                accentTint.opacity(isDark ? 0.42 : 0.24),
-                YuewenTheme.Colors.sunflowerGold.opacity(isDark ? 0.20 : 0.12)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-
         shape
             .fill(.regularMaterial)
             .overlay(

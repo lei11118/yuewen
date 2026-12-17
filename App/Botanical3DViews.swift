@@ -357,120 +357,8 @@ public struct BookCover3DPreview: View {
         let cornerR: CGFloat = isMini ? 4 : 8
         let baseAngle = isMini ? -8.0 : (-15.0 + dragTiltDeg)
 
-        let objectBody: AnyView = switch kind {
-        case .sheafOfPages:
-            // PDF 图形化表达：一沓微错叠散页册子 + 顶部深翠装订角夹
-            AnyView(
-                ZStack(alignment: .topLeading) {
-                    // 底层偏转散页 2
-                    RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                        .fill(YuewenTheme.Colors.botanicalVeil)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                                .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.9)
-                        )
-                        .frame(width: width, height: height)
-                        .rotationEffect(.degrees(isMini ? 4.5 : 3.8), anchor: .bottomLeading)
-                        .offset(x: isMini ? 3.5 : 6.5, y: isMini ? 2.5 : 4.5)
-
-                    // 中层偏转散页 1
-                    RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                        .fill(Color(red: 0.976, green: 0.988, blue: 0.976))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                                .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
-                        )
-                        .frame(width: width, height: height)
-                        .rotationEffect(.degrees(isMini ? -3.0 : -2.4), anchor: .bottomTrailing)
-                        .offset(x: isMini ? 1.5 : 3.0, y: isMini ? 1.2 : 2.2)
-
-                    // 顶层真实首页 + 左上角植物翠绿角扣书签
-                    ZStack(alignment: .topLeading) {
-                        coverPageContent(width: width, height: height, cornerR: cornerR, isMini: isMini)
-
-                        // 左上金属翠绿装订夹（一眼识出这是一沓订在一起的资料册子）
-                        RoundedRectangle(cornerRadius: isMini ? 2 : 3.5, style: .continuous)
-                            .fill(accent)
-                            .frame(width: isMini ? 10 : 18, height: isMini ? 4 : 7)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: isMini ? 2 : 3.5, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.7)
-                            )
-                            .offset(x: isMini ? 5 : 10, y: isMini ? -1.5 : -2.5)
-                    }
-                    .rotation3DEffect(
-                        .degrees(baseAngle * 0.65),
-                        axis: (x: 0.05, y: 1, z: 0),
-                        anchor: .center,
-                        perspective: 0.55
-                    )
-                }
-                .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 7), alignment: .topLeading)
-            )
-
-        case .boundVolume:
-            // EPUB 图形化表达：立体精装图书（圆角硬壳书脊 + 清晰堆叠书口白纸厚度 + 真实封面）
-            let spineW: CGFloat = isMini ? 6.5 : 13
-            AnyView(
-                ZStack(alignment: .leading) {
-                    // 1. 封底厚硬板
-                    RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                        .fill(accent.opacity(0.32))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                                .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.95)
-                        )
-                        .frame(width: width, height: height)
-                        .offset(x: pageThickness, y: isMini ? 2.5 : 5.0)
-
-                    // 2. 书口千页厚白纸块
-                    RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                        .fill(Color(red: 0.960, green: 0.972, blue: 0.962))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                                .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.95)
-                        )
-                        .frame(width: width, height: height - 2)
-                        .offset(x: pageThickness * 0.55, y: isMini ? 1.2 : 2.5)
-
-                    // 3. 前封面 + 左侧精装布面书脊 + 金色腰线
-                    HStack(spacing: 0) {
-                        ZStack {
-                            accent
-                            VStack {
-                                Rectangle().fill(YuewenTheme.Colors.sunflowerGold.opacity(0.75)).frame(height: 1.5)
-                                Spacer()
-                                Rectangle().fill(YuewenTheme.Colors.sunflowerGold.opacity(0.75)).frame(height: 1.5)
-                            }
-                            .padding(.vertical, isMini ? 6 : 14)
-                        }
-                        .frame(width: spineW)
-                        .overlay(
-                            Rectangle().fill(Color.white.opacity(0.28)).frame(width: 1),
-                            alignment: .trailing
-                        )
-
-                        coverPageContent(width: max(12, width - spineW), height: height, cornerR: 0, isMini: isMini)
-                    }
-                    .frame(width: width, height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerR, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: isMini ? 0.9 : 1.15)
-                    )
-                    .rotation3DEffect(
-                        .degrees(baseAngle),
-                        axis: (x: 0.04, y: 1, z: 0),
-                        anchor: .leading,
-                        perspective: 0.50
-                    )
-                }
-                .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 7), alignment: .topLeading)
-            )
-        }
-
         if interactiveTilt {
-            objectBody
+            graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerR: cornerR, baseAngle: baseAngle)
                 .gesture(
                     DragGesture(minimumDistance: 2)
                         .onChanged { val in
@@ -483,7 +371,122 @@ public struct BookCover3DPreview: View {
                         }
                 )
         } else {
-            objectBody
+            graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerR: cornerR, baseAngle: baseAngle)
+        }
+    }
+
+    @ViewBuilder
+    private func graphicObjectBody(
+        isMini: Bool,
+        pageThickness: CGFloat,
+        cornerR: CGFloat,
+        baseAngle: Double
+    ) -> some View {
+        switch kind {
+        case .sheafOfPages:
+            // PDF 图形化表达：一沓微错叠散页册子 + 顶部深翠装订角夹
+            ZStack(alignment: .topLeading) {
+                // 底层偏转散页 2
+                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                    .fill(YuewenTheme.Colors.botanicalVeil)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.9)
+                    )
+                    .frame(width: width, height: height)
+                    .rotationEffect(.degrees(isMini ? 4.5 : 3.8), anchor: .bottomLeading)
+                    .offset(x: isMini ? 3.5 : 6.5, y: isMini ? 2.5 : 4.5)
+
+                // 中层偏转散页 1
+                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                    .fill(Color(red: 0.976, green: 0.988, blue: 0.976))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                    )
+                    .frame(width: width, height: height)
+                    .rotationEffect(.degrees(isMini ? -3.0 : -2.4), anchor: .bottomTrailing)
+                    .offset(x: isMini ? 1.5 : 3.0, y: isMini ? 1.2 : 2.2)
+
+                // 顶层真实首页 + 左上角植物翠绿角扣书签
+                ZStack(alignment: .topLeading) {
+                    coverPageContent(width: width, height: height, cornerR: cornerR, isMini: isMini)
+
+                    RoundedRectangle(cornerRadius: isMini ? 2 : 3.5, style: .continuous)
+                        .fill(accent)
+                        .frame(width: isMini ? 10 : 18, height: isMini ? 4 : 7)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: isMini ? 2 : 3.5, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.7)
+                        )
+                        .offset(x: isMini ? 5 : 10, y: isMini ? -1.5 : -2.5)
+                }
+                .rotation3DEffect(
+                    .degrees(baseAngle * 0.65),
+                    axis: (x: 0.05, y: 1, z: 0),
+                    anchor: .center,
+                    perspective: 0.55
+                )
+            }
+            .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 7), alignment: .topLeading)
+
+        case .boundVolume:
+            // EPUB 图形化表达：立体精装图书（圆角硬壳书脊 + 清晰堆叠书口白纸厚度 + 真实封面）
+            let spineW: CGFloat = isMini ? 6.5 : 13
+            ZStack(alignment: .leading) {
+                // 1. 封底厚硬板
+                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                    .fill(accent.opacity(0.32))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.95)
+                    )
+                    .frame(width: width, height: height)
+                    .offset(x: pageThickness, y: isMini ? 2.5 : 5.0)
+
+                // 2. 书口千页厚白纸块
+                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                    .fill(Color(red: 0.960, green: 0.972, blue: 0.962))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.95)
+                    )
+                    .frame(width: width, height: height - 2)
+                    .offset(x: pageThickness * 0.55, y: isMini ? 1.2 : 2.5)
+
+                // 3. 前封面 + 左侧精装布面书脊 + 金色腰线
+                HStack(spacing: 0) {
+                    ZStack {
+                        accent
+                        VStack {
+                            Rectangle().fill(YuewenTheme.Colors.sunflowerGold.opacity(0.75)).frame(height: 1.5)
+                            Spacer()
+                            Rectangle().fill(YuewenTheme.Colors.sunflowerGold.opacity(0.75)).frame(height: 1.5)
+                        }
+                        .padding(.vertical, isMini ? 6 : 14)
+                    }
+                    .frame(width: spineW)
+                    .overlay(
+                        Rectangle().fill(Color.white.opacity(0.28)).frame(width: 1),
+                        alignment: .trailing
+                    )
+
+                    coverPageContent(width: max(12, width - spineW), height: height, cornerR: 0, isMini: isMini)
+                }
+                .frame(width: width, height: height)
+                .clipShape(RoundedRectangle(cornerRadius: cornerR, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                        .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: isMini ? 0.9 : 1.15)
+                )
+                .rotation3DEffect(
+                    .degrees(baseAngle),
+                    axis: (x: 0.04, y: 1, z: 0),
+                    anchor: .leading,
+                    perspective: 0.50
+                )
+            }
+            .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 7), alignment: .topLeading)
         }
     }
 
