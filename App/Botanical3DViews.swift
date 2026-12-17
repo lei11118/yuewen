@@ -84,7 +84,7 @@ public struct GoldenSunflower3DView: View {
     }
 }
 
-private struct MinimalistSunflowerVectorCanvas: View, Animatable {
+private struct MinimalistSunflowerVectorCanvas: View, @MainActor Animatable {
     let isDarkTheme: Bool
     var lightPhase: Double
     var petalRotationDegrees: Double
