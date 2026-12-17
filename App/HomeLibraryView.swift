@@ -206,7 +206,7 @@ public struct HomeLibraryView: View {
                 .padding(YuewenMath.fib13)
             }
         } else {
-            HStack(alignment: .stretch, spacing: YuewenMath.fib21) {
+            HStack(alignment: .top, spacing: YuewenMath.fib21) {
                 leftSkeuomorphicPaperLedger(tokens: tokens)
                     .frame(width: leftLedgerWidth)
                     .frame(maxHeight: .infinity)
