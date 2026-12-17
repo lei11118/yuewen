@@ -292,7 +292,7 @@ public struct HomeLibraryView: View {
                 .accessibilityIdentifier("home.backdropBtn")
 
                 Button(action: onOpenDictionary) {
-                    Label("词典 \(model.dictionaryEntries.count)", systemImage: "character.book.closed")
+                    Label("词典 \(model.translationEngine.savedEntries.count)", systemImage: "character.book.closed")
                 }
                 .buttonStyle(SwissButtonStyle(.outline, compact: true))
                 .accessibilityIdentifier("home.dictionaryBtn")
