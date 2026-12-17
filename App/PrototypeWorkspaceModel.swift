@@ -361,7 +361,7 @@ public final class PrototypeWorkspaceModel {
 
     // MARK: - 资料库、导入（PDF/EPUB）、内置多页样章与阅读状态持久化
 
-    public func loadFixturePDF(named name: String, title: String, activateReader: Bool = true) {
+    public func loadFixturePDF(named name: String, title: String, activateReader: Bool = false) {
         let url = Bundle.main.url(forResource: name, withExtension: "pdf", subdirectory: "Fixtures")
             ?? Bundle.main.url(forResource: name, withExtension: "pdf")
         guard let url else { return }

@@ -374,66 +374,45 @@ public struct RigidToLiquidMorphSurface: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let isDark = (colorScheme == .dark)
 
-        let baseGlassTint: Color = switch clarity {
+        let surfaceFillOpacity: Double = switch clarity {
         case .adaptive:
-            isDark
-                ? Color(red: 0.075, green: 0.165, blue: 0.120).opacity(0.68)
-                : Color(red: 0.985, green: 0.996, blue: 0.985).opacity(0.64)
+            isDark ? (0.86 - Double(m) * 0.10) : (0.90 - Double(m) * 0.10)
         case .clearWater:
-            accentTint.opacity(isDark ? 0.18 : 0.08)
+            isDark ? 0.62 : 0.68
         }
 
-        let staticBaseOpacity = max(0.28, 1.0 - m * 0.72)
-        let glassOverlayOpacity = min(1.0, 0.35 + m * 0.65)
+        let borderGradient = LinearGradient(
+            colors: [
+                Color.white.opacity(isDark ? 0.24 : 0.92),
+                accentTint.opacity(isDark ? 0.42 : 0.24),
+                YuewenTheme.Colors.sunflowerGold.opacity(isDark ? 0.20 : 0.12)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
 
-        let basePorcelain = shape
-            .fill(YuewenTheme.Colors.paperSurface)
+        shape
+            .fill(.regularMaterial)
             .overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isDark ? 0.22 : 0.85),
-                            accentTint.opacity(isDark ? 0.34 : 0.22)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.95
+                shape.fill(
+                    (isDark
+                        ? Color(red: 0.067, green: 0.153, blue: 0.110)
+                        : Color(red: 0.980, green: 0.994, blue: 0.982))
+                    .opacity(surfaceFillOpacity)
                 )
             )
-
-        ZStack {
-            basePorcelain
-                .opacity(staticBaseOpacity)
-
-            Group {
-                switch clarity {
-                case .adaptive:
-                    if isInteractive {
-                        Color.clear
-                            .glassEffect(.regular.tint(baseGlassTint).interactive(), in: shape)
-                    } else {
-                        Color.clear
-                            .glassEffect(.regular.tint(baseGlassTint), in: shape)
-                    }
-                case .clearWater:
-                    if isInteractive {
-                        Color.clear
-                            .glassEffect(.clear.tint(baseGlassTint).interactive(), in: shape)
-                    } else {
-                        Color.clear
-                            .glassEffect(.clear.tint(baseGlassTint), in: shape)
-                    }
-                }
-            }
             .overlay(
-                shape.strokeBorder(
-                    accentTint.opacity(isDark ? 0.32 : 0.16),
-                    lineWidth: 0.8
-                )
+                shape.fill(accentTint.opacity(clarity == .clearWater ? 0.08 : 0.04))
             )
-            .opacity(glassOverlayOpacity)
-        }
+            .overlay(
+                shape.strokeBorder(borderGradient, lineWidth: 0.95)
+            )
+            .shadow(
+                color: accentTint.opacity(isDark ? 0.22 : (0.08 + Double(m) * 0.06)),
+                radius: 14 + m * 6,
+                x: 0,
+                y: 5 + m * 3
+            )
     }
 }
 

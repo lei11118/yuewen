@@ -55,18 +55,16 @@ public struct HoverTranslationPopupsView: View {
         let leftX = max(14, min(safeW - stackWidth - 14, rawAnchorX - stackWidth * 0.5))
         let canPlaceAbove = primaryScreenRect.minY > 142
 
-        GlassEffectContainer(spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                // 上方小窗：语境翻译
-                contextPopupCard(maxWidth: stackWidth)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("hover.contextPopup")
+        VStack(alignment: .leading, spacing: 6) {
+            // 上方小窗：语境翻译
+            contextPopupCard(maxWidth: stackWidth)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("hover.contextPopup")
 
-                // 下方小窗：词典翻译
-                dictionaryPopupCard(maxWidth: stackWidth)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("hover.dictionaryPopup")
-            }
+            // 下方小窗：词典翻译
+            dictionaryPopupCard(maxWidth: stackWidth)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("hover.dictionaryPopup")
         }
         .frame(width: stackWidth)
         .frame(
@@ -103,10 +101,9 @@ public struct HoverTranslationPopupsView: View {
 
         let resolvedMiniPopups = resolveHorizontalPositions(items: phraseScreenRects, safeW: safeW)
 
-        GlassEffectContainer(spacing: 16) {
-            ZStack(alignment: .topLeading) {
-                // 1. 每个组成词正上方的轻量独立小窗（2-Pass 水平防碰撞推开，绝不重叠）
-                ForEach(Array(resolvedMiniPopups.enumerated()), id: \.element.item.id) { idx, entry in
+        ZStack(alignment: .topLeading) {
+            // 1. 每个组成词正上方的轻量独立小窗（2-Pass 水平防碰撞推开，绝不重叠）
+            ForEach(Array(resolvedMiniPopups.enumerated()), id: \.element.item.id) { idx, entry in
                     VStack(spacing: 1.5) {
                         Text(entry.item.word)
                             .font(.caption2.weight(.bold))
@@ -191,7 +188,6 @@ public struct HoverTranslationPopupsView: View {
                     alignment: canPlaceAbove ? .bottom : .top
                 )
                 .offset(x: clampedLargeLeftX, y: canPlaceAbove ? 0 : miniRowY + 28)
-            }
         }
         .transition(.asymmetric(
             insertion: .opacity.combined(with: .scale(scale: 0.94)).combined(with: .offset(y: 6)),

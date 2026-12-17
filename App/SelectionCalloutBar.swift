@@ -50,9 +50,8 @@ public struct SelectionCalloutBar: View {
                 return min(geo.size.height - 86, selectionScreenRect.maxY + 34)
             }()
 
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 4) {
-                    calloutActionButton(title: "复制", icon: "doc.on.doc", id: "copy", action: onCopy)
+            HStack(spacing: 4) {
+                calloutActionButton(title: "复制", icon: "doc.on.doc", id: "copy", action: onCopy)
                     calloutDivider
                     calloutActionButton(title: "翻译", icon: "character.bubble", id: "translate", accent: true, action: onTranslate)
                     calloutDivider
@@ -96,7 +95,6 @@ public struct SelectionCalloutBar: View {
                         clarity: .adaptive
                     )
                 )
-            }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("selection.calloutBar")
             .transition(.asymmetric(
