@@ -4,7 +4,7 @@ import UIKit
 // MARK: - 锚点坐标追踪系统（区分不同按钮起源动效）
 
 public struct YuewenAnchorRectsKey: PreferenceKey {
-    public static var defaultValue: [String: CGRect] = [:]
+    public static let defaultValue: [String: CGRect] = [:]
     public static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
