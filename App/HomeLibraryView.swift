@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum LibraryCategoryFilter: Hashable, Identifiable {
     case all
@@ -34,13 +35,25 @@ private struct CuratedSampleBook: Identifiable {
     let format: DocumentMediaFormat
     let categoryLabel: String
     let accent: Color
+
+    var coverRequest: BookCoverRequest {
+        switch id {
+        case "multiPage":
+            return .builtInMultiPagePDF(title: title)
+        case "singleColumn":
+            return .bundledFixture(name: "clean_single_column", title: title)
+        case "twoColumn":
+            return .bundledFixture(name: "two_column_academic", title: title)
+        default:
+            return .builtInDemoEPUB(title: title, author: "Yuewen Editorial Press")
+        }
+    }
 }
 
-/// 跃文 V7.0 · 素瓷绿野首页：
-/// - 左上角：账户与设置核心入口及词典/主题光影快捷徽标（全部采用圆矩形）；
-/// - 左侧栏：各类书籍分布筛选栏、馆藏占比条、书籍列表与内置学术典范；
-/// - 右侧艺术留白画布：每日清晨刷新的双语文雅金句 + 右下角立体翡翠描边 1/4 金葵花 3D 模型；
-/// - 点开任何书籍，金葵花平滑退场，真书 3D 封面掀开并融为超净无干扰阅读舞台。
+/// 跃文 V7.1 · 植物建筑派首页（借鉴 Claude 官网式色阶堆叠与清晰 1pt 边界哲学）：
+/// - Layer 0 温润骨白底纸 (#F6F7F2) → Layer 1 松雾绿分布井 (#EAF1EC) → Layer 2 素瓷白书卡 (#FFFFFF) → 深林翠/琥珀金交互点缀；
+/// - 左侧各类书籍分布栏展示自动读取真实首页/封面的迷你 3D 立体书；
+/// - 右侧画布呈现每日刷新金句、交互式 3D 真实封面书本预览、与右下角带「移动光变色」效果的极简平面 1/4 金葵花。
 public struct HomeLibraryView: View {
     @Bindable public var model: PrototypeWorkspaceModel
     public let onTapOpenDocuments: () -> Void
@@ -54,7 +67,8 @@ public struct HomeLibraryView: View {
     @State private var selectedCategory: LibraryCategoryFilter = .all
     @State private var quoteManualStep: Int = 0
     @State private var sunflowerPulse: Int = 0
-    @State private var didAppear: Bool = false
+    @State private var loadedCovers: [String: UIImage] = [:]
+    @State private var hoveredBookKey: String?
     @Namespace private var categoryPillNamespace
     @Environment(\.colorScheme) private var colorScheme
 
@@ -176,35 +190,37 @@ public struct HomeLibraryView: View {
         }
     }
 
+    private var coverLoadTaskKey: String {
+        let assetKeys = model.libraryAssets.map(\.assetID).joined(separator: ",")
+        return "\(assetKeys)|samples:\(curatedSamples.count)"
+    }
+
     public var body: some View {
         GeometryReader { geo in
             let isCompactWidth = geo.size.width < 760
-            let leftRailWidth = min(max(345, geo.size.width * 0.39), 440)
+            let leftRailWidth = min(max(350, geo.size.width * 0.40), 445)
 
             VStack(alignment: .leading, spacing: 18) {
-                // 顶部左锚：账户设置入口 + 光影/词典/搜索辅助胶囊
                 topAccountAndUtilityBar
-                    .opacity(isSunflowerGlidingAway ? 0 : (didAppear ? 1 : 0))
-                    .offset(y: isSunflowerGlidingAway ? -16 : (didAppear ? 0 : -8))
+                    .opacity(isSunflowerGlidingAway ? 0 : 1)
+                    .offset(y: isSunflowerGlidingAway ? -14 : 0)
                     .animation(YuewenMotion.fluidMorph, value: isSunflowerGlidingAway)
-                    .animation(YuewenMotion.gentleSettle, value: didAppear)
 
                 if isCompactWidth {
                     ScrollView {
                         VStack(spacing: 18) {
                             leftDistributionColumn
-                            rightArtisticShowcase(height: 390)
+                            rightArtisticShowcase(height: 410)
                         }
                     }
                 } else {
-                    HStack(alignment: .top, spacing: 26) {
+                    HStack(alignment: .top, spacing: 22) {
                         leftDistributionColumn
                             .frame(width: leftRailWidth)
                             .frame(maxHeight: .infinity)
-                            .offset(x: isSunflowerGlidingAway ? -38 : (didAppear ? 0 : -14))
-                            .opacity(isSunflowerGlidingAway ? 0.0 : (didAppear ? 1.0 : 0.0))
+                            .offset(x: isSunflowerGlidingAway ? -32 : 0)
+                            .opacity(isSunflowerGlidingAway ? 0.0 : 1.0)
                             .animation(YuewenMotion.sunflowerGlide, value: isSunflowerGlidingAway)
-                            .animation(YuewenMotion.gentleSettle, value: didAppear)
 
                         rightArtisticShowcase(height: nil)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -215,17 +231,38 @@ public struct HomeLibraryView: View {
             .padding(.top, 16)
             .padding(.bottom, 22)
         }
-        .onAppear {
-            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-                didAppear = true
-            } else {
-                withAnimation(YuewenMotion.gentleSettle) {
-                    didAppear = true
-                }
-            }
+        .task(id: coverLoadTaskKey) {
+            await preloadVisibleBookCovers()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.stage")
+    }
+
+    // MARK: - 异步预取全部书籍真实首页/封面缩略图
+
+    @MainActor
+    private func preloadVisibleBookCovers() async {
+        var requests: [BookCoverRequest] = curatedSamples.map(\.coverRequest)
+        for asset in model.libraryAssets {
+            let fileURL = model.assetsDirectory.appendingPathComponent(asset.localFileName)
+            requests.append(
+                .importedAsset(
+                    assetID: asset.assetID,
+                    fileURL: fileURL,
+                    format: asset.mediaFormat,
+                    title: asset.displayName,
+                    subtitle: asset.folderName
+                )
+            )
+        }
+        for req in requests {
+            if loadedCovers[req.cacheKey] == nil {
+                let img = await BookCoverService.shared.loadCover(for: req)
+                if !Task.isCancelled {
+                    loadedCovers[req.cacheKey] = img
+                }
+            }
+        }
     }
 
     // MARK: - 左上角：账户与设置栏
@@ -237,17 +274,8 @@ public struct HomeLibraryView: View {
             } label: {
                 HStack(spacing: 11) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        YuewenTheme.Colors.botanicalEmerald,
-                                        YuewenTheme.Colors.celadonJade
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(YuewenTheme.Colors.botanicalEmerald)
                             .frame(width: 36, height: 36)
                         Image(systemName: "person.crop.circle")
                             .font(.system(size: 16, weight: .semibold))
@@ -271,12 +299,12 @@ public struct HomeLibraryView: View {
 
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.75))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
                         .padding(.leading, 4)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(HardRainGlassSurface(cornerRadius: 15, accentTint: YuewenTheme.Colors.botanicalEmerald))
+                .background(HardRainGlassSurface(cornerRadius: 14, accentTint: YuewenTheme.Colors.botanicalEmerald))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("账户与系统设置")
@@ -284,7 +312,7 @@ public struct HomeLibraryView: View {
 
             Spacer()
 
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 Button(action: onOpenBackdropSettings) {
                     Label("底色光影", systemImage: "leaf")
                 }
@@ -306,11 +334,10 @@ public struct HomeLibraryView: View {
         }
     }
 
-    // MARK: - 左侧栏：各类书籍分布栏
+    // MARK: - 左侧栏：Layer 1 松雾绿容器 × Layer 2 纯白真实封面书卡
 
     private var leftDistributionColumn: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // 刊头微标与导入新卷
+        VStack(alignment: .leading, spacing: 15) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
@@ -319,7 +346,7 @@ public struct HomeLibraryView: View {
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                         YuewenBadge("馆藏书卷", tint: YuewenTheme.Colors.botanicalEmerald, filled: false)
                     }
-                    Text("分类览目 · 轻点即展卷精读")
+                    Text("自动抓取真实封面 · 轻点即展卷精读")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 }
@@ -339,7 +366,7 @@ public struct HomeLibraryView: View {
                 .accessibilityIdentifier("home.openDocumentsBtn")
             }
 
-            // 类别筛选胶囊栏 + 馆藏占比分布条
+            // 类别分布筛选条 + 比例尺
             VStack(alignment: .leading, spacing: 9) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
@@ -349,7 +376,6 @@ public struct HomeLibraryView: View {
                             Button {
                                 withAnimation(YuewenMotion.fluidMorph) {
                                     selectedCategory = category
-                                    sunflowerPulse += 1
                                 }
                             } label: {
                                 HStack(spacing: 5) {
@@ -361,7 +387,7 @@ public struct HomeLibraryView: View {
                                         .padding(.vertical, 1.5)
                                         .background(
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(isSelected ? Color.white.opacity(0.24) : YuewenTheme.Colors.botanicalEmerald.opacity(0.11))
+                                                .fill(isSelected ? Color.white.opacity(0.24) : YuewenTheme.Colors.botanicalVeil)
                                         )
                                 }
                                 .foregroundStyle(isSelected ? Color.white : YuewenTheme.Colors.primaryText)
@@ -369,15 +395,15 @@ public struct HomeLibraryView: View {
                                 .padding(.vertical, 6.5)
                                 .background {
                                     if isSelected {
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
                                             .fill(YuewenTheme.Colors.botanicalEmerald)
                                             .matchedGeometryEffect(id: "activeCategoryPill", in: categoryPillNamespace)
                                     } else {
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.75))
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(YuewenTheme.Colors.porcelainSurface)
                                             .overlay(
-                                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.75)
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 1.0)
                                             )
                                     }
                                 }
@@ -388,13 +414,12 @@ public struct HomeLibraryView: View {
                     }
                 }
 
-                // 分类构成比例条（PDF / EPUB / 典范馆藏）
                 distributionProportionBar
             }
 
-            // 书籍分布滚动列表
+            // 书籍分布列表（带真实立体微缩封面）
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 11) {
                     if !filteredAssets.isEmpty {
                         sectionHeader(title: "我的书卷", count: filteredAssets.count)
                         ForEach(filteredAssets) { asset in
@@ -421,16 +446,28 @@ public struct HomeLibraryView: View {
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.6))
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(YuewenTheme.Colors.porcelainSurface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 1.0)
+                                )
                         )
                     }
                 }
                 .padding(.vertical, 2)
             }
         }
-        .padding(18)
-        .background(HardRainGlassSurface(cornerRadius: 22, accentTint: YuewenTheme.Colors.botanicalEmerald))
+        .padding(16)
+        .background(
+            // Claude 官网式层层堆叠底井：清晰 1pt 外边界 + 分明苔绿雾底色块
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(YuewenTheme.Colors.botanicalVeil)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 1.0)
+                )
+        )
     }
 
     private var distributionProportionBar: some View {
@@ -445,7 +482,7 @@ public struct HomeLibraryView: View {
                 HStack(spacing: 3) {
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(YuewenTheme.Colors.botanicalEmerald)
-                        .frame(width: max(10, (barGeo.size.width - 3) * pdfRatio))
+                        .frame(width: max(12, (barGeo.size.width - 3) * pdfRatio))
 
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(YuewenTheme.Colors.sunflowerGold)
@@ -483,7 +520,7 @@ public struct HomeLibraryView: View {
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
             Rectangle()
                 .fill(YuewenTheme.Colors.hairlineBorder)
-                .frame(height: 0.75)
+                .frame(height: 0.9)
             Text("\(count)")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
@@ -495,23 +532,38 @@ public struct HomeLibraryView: View {
         let isEPUB = (asset.mediaFormat == .epub)
         let accent = isEPUB ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalEmerald
         let progress = Double(asset.lastReadPage + 1) / Double(max(1, asset.pageCount))
+        let fileURL = model.assetsDirectory.appendingPathComponent(asset.localFileName)
+        let req = BookCoverRequest.importedAsset(
+            assetID: asset.assetID,
+            fileURL: fileURL,
+            format: asset.mediaFormat,
+            title: asset.displayName,
+            subtitle: asset.folderName
+        )
+        let cover = loadedCovers[req.cacheKey] ?? BookCoverService.shared.cachedCover(for: req)
+        let isHovered = (hoveredBookKey == req.cacheKey)
 
         return Button {
             launchBook(
                 descriptor: BookOpeningDescriptor(
                     title: asset.displayName,
                     category: asset.folderName,
-                    formatLabel: isEPUB ? "EPUB" : "PDF"
+                    formatLabel: isEPUB ? "EPUB" : "PDF",
+                    coverImage: cover
                 )
             ) {
                 model.openLibraryAsset(asset, activateReader: false)
             }
         } label: {
             HStack(spacing: 12) {
-                // 书脊色条
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(accent)
-                    .frame(width: 4.5, height: 42)
+                BookCover3DPreview(
+                    title: asset.displayName,
+                    formatLabel: isEPUB ? "EPUB" : "PDF",
+                    accent: accent,
+                    coverImage: cover,
+                    width: 40,
+                    height: 54
+                )
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -546,17 +598,26 @@ public struct HomeLibraryView: View {
                     .frame(height: 3)
                 }
             }
-            .padding(12)
+            .padding(10)
             .background(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(YuewenTheme.Colors.elevatedCard)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(YuewenTheme.Colors.porcelainSurface)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.85)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                isHovered ? accent : YuewenTheme.Colors.hairlineBorder,
+                                lineWidth: isHovered ? 1.4 : 1.0
+                            )
                     )
             )
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(YuewenMotion.snappyTap) {
+                hoveredBookKey = inside ? req.cacheKey : (hoveredBookKey == req.cacheKey ? nil : hoveredBookKey)
+                if inside { sunflowerPulse += 1 }
+            }
+        }
         .contextMenu {
             Button("移除书卷", role: .destructive) {
                 model.deleteLibraryAsset(asset)
@@ -565,12 +626,17 @@ public struct HomeLibraryView: View {
     }
 
     private func sampleBookRow(_ sample: CuratedSampleBook) -> some View {
-        Button {
+        let req = sample.coverRequest
+        let cover = loadedCovers[req.cacheKey] ?? BookCoverService.shared.cachedCover(for: req)
+        let isHovered = (hoveredBookKey == req.cacheKey)
+
+        return Button {
             launchBook(
                 descriptor: BookOpeningDescriptor(
                     title: sample.title,
                     category: sample.categoryLabel,
-                    formatLabel: sample.badge
+                    formatLabel: sample.badge,
+                    coverImage: cover
                 )
             ) {
                 switch sample.id {
@@ -586,15 +652,14 @@ public struct HomeLibraryView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [sample.accent, sample.accent.opacity(0.65)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 4.5, height: 42)
+                BookCover3DPreview(
+                    title: sample.title,
+                    formatLabel: sample.badge,
+                    accent: sample.accent,
+                    coverImage: cover,
+                    width: 40,
+                    height: 54
+                )
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -603,7 +668,7 @@ public struct HomeLibraryView: View {
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                             .lineLimit(1)
                         Spacer()
-                        YuewenBadge(sample.badge, tint: sample.accent, filled: true)
+                        YuewenBadge(sample.badge, tint: sample.accent, filled: false)
                     }
 
                     Text(sample.subtitle)
@@ -612,58 +677,129 @@ public struct HomeLibraryView: View {
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Image(systemName: "book.closed")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(sample.accent.opacity(0.85))
             }
-            .padding(12)
+            .padding(10)
             .background(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(YuewenTheme.Colors.elevatedCard)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(YuewenTheme.Colors.porcelainSurface)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(sample.accent.opacity(0.22), lineWidth: 0.9)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                isHovered ? sample.accent : YuewenTheme.Colors.hairlineBorder,
+                                lineWidth: isHovered ? 1.4 : 1.0
+                            )
                     )
             )
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(YuewenMotion.snappyTap) {
+                hoveredBookKey = inside ? req.cacheKey : (hoveredBookKey == req.cacheKey ? nil : hoveredBookKey)
+                if inside { sunflowerPulse += 1 }
+            }
+        }
         .accessibilityLabel(sample.title)
         .accessibilityIdentifier(sample.accessibilityID)
     }
 
-    // MARK: - 右侧艺术主画布：每日金句 + 四分之一 3D 绿意金葵花
+    // MARK: - 右侧艺术主画布：每日金句 + 真实封面 3D 预览 + 极简光变色 1/4 金葵花
+
+    private struct PreviewedBookPresentation {
+        let title: String
+        let subtitle: String
+        let formatLabel: String
+        let accent: Color
+        let coverImage: UIImage?
+        let openAction: @MainActor () -> Void
+    }
+
+    private func resolveFeaturedPreview() -> PreviewedBookPresentation {
+        if let hoveredKey = hoveredBookKey {
+            if let asset = model.libraryAssets.first(where: { "asset_\($0.assetID)" == hoveredKey }) {
+                let isEPUB = (asset.mediaFormat == .epub)
+                let req = BookCoverRequest.importedAsset(
+                    assetID: asset.assetID,
+                    fileURL: model.assetsDirectory.appendingPathComponent(asset.localFileName),
+                    format: asset.mediaFormat,
+                    title: asset.displayName,
+                    subtitle: asset.folderName
+                )
+                return PreviewedBookPresentation(
+                    title: asset.displayName,
+                    subtitle: "第 \(asset.lastReadPage + 1) / \(max(1, asset.pageCount)) \(isEPUB ? "章" : "页")",
+                    formatLabel: isEPUB ? "EPUB" : "PDF",
+                    accent: isEPUB ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalEmerald,
+                    coverImage: loadedCovers[req.cacheKey],
+                    openAction: { model.openLibraryAsset(asset, activateReader: false) }
+                )
+            }
+            if let sample = curatedSamples.first(where: { $0.coverRequest.cacheKey == hoveredKey }) {
+                return PreviewedBookPresentation(
+                    title: sample.title,
+                    subtitle: sample.categoryLabel,
+                    formatLabel: sample.badge,
+                    accent: sample.accent,
+                    coverImage: loadedCovers[sample.coverRequest.cacheKey],
+                    openAction: {
+                        switch sample.id {
+                        case "multiPage": model.loadBuiltInMultiPageSamplePDF(activateReader: false)
+                        case "singleColumn": model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文", activateReader: false)
+                        case "twoColumn": model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版", activateReader: false)
+                        default: model.loadBuiltInDemoEPUB(activateReader: false)
+                        }
+                    }
+                )
+            }
+        }
+
+        if let firstAsset = filteredAssets.first {
+            let isEPUB = (firstAsset.mediaFormat == .epub)
+            let key = "asset_\(firstAsset.assetID)"
+            return PreviewedBookPresentation(
+                title: firstAsset.displayName,
+                subtitle: "第 \(firstAsset.lastReadPage + 1) / \(max(1, firstAsset.pageCount)) \(isEPUB ? "章" : "页")",
+                formatLabel: isEPUB ? "EPUB" : "PDF",
+                accent: isEPUB ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalEmerald,
+                coverImage: loadedCovers[key],
+                openAction: { model.openLibraryAsset(firstAsset, activateReader: false) }
+            )
+        }
+
+        let fallback = filteredSamples.first ?? curatedSamples[0]
+        return PreviewedBookPresentation(
+            title: fallback.title,
+            subtitle: fallback.categoryLabel,
+            formatLabel: fallback.badge,
+            accent: fallback.accent,
+            coverImage: loadedCovers[fallback.coverRequest.cacheKey],
+            openAction: {
+                switch fallback.id {
+                case "multiPage": model.loadBuiltInMultiPageSamplePDF(activateReader: false)
+                case "singleColumn": model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文", activateReader: false)
+                case "twoColumn": model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版", activateReader: false)
+                default: model.loadBuiltInDemoEPUB(activateReader: false)
+                }
+            }
+        )
+    }
 
     @ViewBuilder
     private func rightArtisticShowcase(height: CGFloat?) -> some View {
         let quote = DailyQuoteProvider.quote(for: Date(), manualStep: quoteManualStep)
         let dateSeal = DailyQuoteProvider.formattedDateSeal(for: Date())
         let isDark = (colorScheme == .dark)
+        let featured = resolveFeaturedPreview()
 
         ZStack(alignment: .topLeading) {
-            // 极淡植物光影衬底框，无生硬线条，彻底突出白绿画卷质感
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: isDark
-                            ? [
-                                Color(red: 0.065, green: 0.145, blue: 0.105).opacity(0.65),
-                                Color(red: 0.045, green: 0.105, blue: 0.075).opacity(0.42)
-                            ]
-                            : [
-                                Color.white.opacity(0.62),
-                                Color(red: 0.922, green: 0.965, blue: 0.935).opacity(0.50)
-                            ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            // 清晰无糊边 Layer-2 素瓷平面画框（参考 Claude 边界分明、层次纯色对比风格）
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(YuewenTheme.Colors.porcelainSurface)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 1.0)
                 )
 
-            // 1) 右下角四分之一精细 3D 绿白描边金葵花雕塑
+            // 1) 右下角极简平面 1/4 金葵花（移动或点按触发光变色扫掠）
             VStack {
                 Spacer()
                 HStack {
@@ -678,13 +814,13 @@ public struct HomeLibraryView: View {
                             quoteManualStep += 1
                         }
                     }
-                    .frame(width: height != nil ? 330 : 460, height: height != nil ? 330 : 460)
+                    .frame(width: height != nil ? 310 : 440, height: height != nil ? 310 : 440)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-            // 2) 上方空旷留白处：每日金句艺术排版
-            VStack(alignment: .leading, spacing: 20) {
+            // 2) 上方空旷留白每日金句 + 左下真实封面 3D 预览座
+            VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .center, spacing: 10) {
                     HStack(spacing: 7) {
                         Text(dateSeal.dayNumber)
@@ -700,11 +836,11 @@ public struct HomeLibraryView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(YuewenTheme.Colors.porcelainSurface)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(YuewenTheme.Colors.botanicalVeil)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8)
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 1.0)
                             )
                     )
 
@@ -729,10 +865,10 @@ public struct HomeLibraryView: View {
                         .padding(.vertical, 5.5)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(YuewenTheme.Colors.porcelainSurface)
+                                .fill(YuewenTheme.Colors.botanicalVeil)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(YuewenTheme.Colors.botanicalEmerald.opacity(0.24), lineWidth: 0.8)
+                                        .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 1.0)
                                 )
                         )
                     }
@@ -740,25 +876,15 @@ public struct HomeLibraryView: View {
                     .accessibilityIdentifier("home.refreshQuoteBtn")
                 }
 
-                // 主体双语每日金句（平滑切换动效）
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 14) {
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        YuewenTheme.Colors.botanicalEmerald,
-                                        YuewenTheme.Colors.sunflowerGold
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: 3, height: 64)
+                            .fill(YuewenTheme.Colors.botanicalEmerald)
+                            .frame(width: 3, height: 60)
                             .padding(.top, 4)
 
                         Text("“\(quote.quoteCN)”")
-                            .font(.system(size: 24, weight: .semibold, design: .serif))
+                            .font(.system(size: 25, weight: .semibold, design: .serif))
                             .lineSpacing(8)
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
@@ -786,46 +912,103 @@ public struct HomeLibraryView: View {
                 }
                 .id(quote.id)
                 .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: 10)),
-                    removal: .opacity.combined(with: .offset(y: -8))
+                    insertion: .opacity.combined(with: .offset(y: 8)),
+                    removal: .opacity.combined(with: .offset(y: -6))
                 ))
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("home.dailyQuote")
 
-                Spacer()
+                Spacer(minLength: 10)
 
-                // 左下角低干扰「回到正在阅读文档」入口（仅在已有打开文档时呈现）
-                if model.currentPDFURL != nil {
-                    Button {
+                // 左下真实封面 3D 预览座（紧靠松雾底框，与右侧极简金葵花隔空呼应）
+                HStack(alignment: .bottom, spacing: 16) {
+                    BookCover3DPreview(
+                        title: featured.title,
+                        formatLabel: featured.formatLabel,
+                        accent: featured.accent,
+                        coverImage: featured.coverImage,
+                        width: 96,
+                        height: 132,
+                        interactiveTilt: true
+                    )
+                    .onTapGesture {
                         launchBook(
                             descriptor: BookOpeningDescriptor(
-                                title: model.currentDocumentTitle,
-                                category: model.currentMediaFormat == .epub ? "继续 EPUB" : "继续 PDF",
-                                formatLabel: model.currentMediaFormat == .epub ? "EPUB" : "PDF"
-                            )
-                        ) {
-                            // 保留当前已加载文档页码与笔迹直接延续进入
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "book.pages")
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Text("继续研读 · \(model.currentDocumentTitle)")
-                                .font(.system(size: 12, weight: .semibold))
-                                .lineLimit(1)
+                                title: featured.title,
+                                category: featured.subtitle,
+                                formatLabel: featured.formatLabel,
+                                coverImage: featured.coverImage
+                            ),
+                            loadBookData: featured.openAction
+                        )
+                    }
+                    .accessibilityIdentifier("home.featuredBook3D")
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        YuewenBadge("3D 真实封面预览", tint: featured.accent, filled: false)
+
+                        Text(featured.title)
+                            .font(.system(size: 14.5, weight: .bold, design: .serif))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .lineLimit(2)
+
+                        Text("\(featured.formatLabel) · \(featured.subtitle)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                        if model.currentPDFURL != nil {
+                            Button {
+                                launchBook(
+                                    descriptor: BookOpeningDescriptor(
+                                        title: model.currentDocumentTitle,
+                                        category: model.currentMediaFormat == .epub ? "继续 EPUB" : "继续 PDF",
+                                        formatLabel: model.currentMediaFormat == .epub ? "EPUB" : "PDF",
+                                        coverImage: featured.coverImage
+                                    )
+                                ) {}
+                            } label: {
+                                Label("继续研读", systemImage: "book.pages")
+                            }
+                            .buttonStyle(SwissButtonStyle(.primary, compact: true))
+                            .accessibilityIdentifier("home.resumeCurrentBtn")
+                        } else {
+                            Button {
+                                launchBook(
+                                    descriptor: BookOpeningDescriptor(
+                                        title: featured.title,
+                                        category: featured.subtitle,
+                                        formatLabel: featured.formatLabel,
+                                        coverImage: featured.coverImage
+                                    ),
+                                    loadBookData: featured.openAction
+                                )
+                            } label: {
+                                Label("展卷精读", systemImage: "arrow.up.right")
+                            }
+                            .buttonStyle(SwissButtonStyle(.primary, compact: true))
                         }
                     }
-                    .buttonStyle(SwissButtonStyle(.primary, compact: true))
-                    .accessibilityIdentifier("home.resumeCurrentBtn")
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(YuewenTheme.Colors.botanicalVeil)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 1.0)
+                            )
+                    )
+                    .frame(maxWidth: 230, alignment: .leading)
+
+                    Spacer()
                 }
             }
-            .padding(28)
+            .padding(26)
             .opacity(isSunflowerGlidingAway ? 0 : 1)
             .offset(y: isSunflowerGlidingAway ? -14 : 0)
             .animation(YuewenMotion.sunflowerGlide, value: isSunflowerGlidingAway)
         }
         .frame(height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     // MARK: - 统一书卷打开动画协调

@@ -168,111 +168,27 @@ public struct FrostedBackdropCanvas: View {
     private var ambientBaseGradient: some View {
         switch preset {
         case .pureFrostedWhite:
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.984, green: 0.994, blue: 0.984),
-                        Color(red: 0.949, green: 0.976, blue: 0.955),
-                        Color(red: 0.973, green: 0.988, blue: 0.974)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.855, green: 0.937, blue: 0.882).opacity(0.42),
-                        Color.clear
-                    ],
-                    center: .bottomTrailing,
-                    startRadius: 40,
-                    endRadius: 640
-                )
-                RadialGradient(
-                    colors: [
-                        Color.white.opacity(0.75),
-                        Color.clear
-                    ],
-                    center: .topLeading,
-                    startRadius: 20,
-                    endRadius: 520
-                )
-            }
+            // 纯净边界分明的多层温润骨白基底（无光边雾感）
+            Color(red: 0.965, green: 0.969, blue: 0.949)
 
         case .rainMistSlate:
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.914, green: 0.953, blue: 0.925),
-                        Color(red: 0.855, green: 0.918, blue: 0.875),
-                        Color(red: 0.941, green: 0.969, blue: 0.945)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.24, green: 0.56, blue: 0.40).opacity(0.14),
-                        Color.clear
-                    ],
-                    center: .bottomTrailing,
-                    startRadius: 50,
-                    endRadius: 580
-                )
-            }
-
-        case .warmParchmentFrost:
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.976, green: 0.976, blue: 0.941),
-                        Color(red: 0.937, green: 0.957, blue: 0.910),
-                        Color(red: 0.969, green: 0.973, blue: 0.933)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.82, green: 0.72, blue: 0.42).opacity(0.12),
-                        Color.clear
-                    ],
-                    center: .bottomTrailing,
-                    startRadius: 30,
-                    endRadius: 540
-                )
-            }
-
-        case .deepNordicGlass:
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.039, green: 0.094, blue: 0.067),
-                        Color(red: 0.059, green: 0.145, blue: 0.102),
-                        Color(red: 0.031, green: 0.078, blue: 0.055)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.18, green: 0.48, blue: 0.34).opacity(0.24),
-                        Color.clear
-                    ],
-                    center: .bottomTrailing,
-                    startRadius: 40,
-                    endRadius: 620
-                )
-            }
-
-        case .customPhoto:
             LinearGradient(
                 colors: [
-                    Color(red: 0.969, green: 0.984, blue: 0.969),
-                    Color(red: 0.922, green: 0.957, blue: 0.933)
+                    Color(red: 0.914, green: 0.945, blue: 0.922),
+                    Color(red: 0.878, green: 0.922, blue: 0.890)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
+
+        case .warmParchmentFrost:
+            Color(red: 0.965, green: 0.957, blue: 0.922)
+
+        case .deepNordicGlass:
+            Color(red: 0.043, green: 0.090, blue: 0.067)
+
+        case .customPhoto:
+            Color(red: 0.965, green: 0.969, blue: 0.949)
         }
     }
 }
@@ -396,27 +312,27 @@ public struct RigidToLiquidMorphSurface: View {
             .overlay(
                 shape.fill(
                     (isDark
-                        ? Color(red: 0.067, green: 0.153, blue: 0.110)
-                        : Color(red: 0.980, green: 0.994, blue: 0.982))
+                        ? Color(red: 0.078, green: 0.157, blue: 0.118)
+                        : Color(red: 0.996, green: 0.998, blue: 0.992))
                     .opacity(surfaceFillOpacity)
                 )
             )
             .overlay(
-                shape.fill(accentTint.opacity(clarity == .clearWater ? 0.08 : 0.04))
-            )
-            .overlay(
-                shape.strokeBorder(borderGradient, lineWidth: 0.95)
+                shape.strokeBorder(
+                    isDark ? Color(red: 0.22, green: 0.40, blue: 0.30) : accentTint.opacity(0.28),
+                    lineWidth: 1.0
+                )
             )
             .shadow(
-                color: accentTint.opacity(isDark ? 0.22 : (0.08 + Double(m) * 0.06)),
-                radius: 14 + m * 6,
+                color: Color.black.opacity(isDark ? 0.24 : 0.06),
+                radius: 4,
                 x: 0,
-                y: 5 + m * 3
+                y: 2
             )
     }
 }
 
-/// 静态素瓷清玻璃容器（首页卡片、分类栏、设置段选、提示徽标统一载体）。
+/// 静态结构化色块容器（边界分明 1pt 边线 + 实体色阶堆叠，彻底去除模糊光晕）。
 public struct HardRainGlassSurface: View {
     public let cornerRadius: CGFloat
     public let accentTint: Color
@@ -442,41 +358,19 @@ public struct HardRainGlassSurface: View {
         let isDark = (colorScheme == .dark)
 
         shape
-            .fill(
-                LinearGradient(
-                    colors: isDark
-                        ? [
-                            Color(red: 0.082, green: 0.176, blue: 0.129).opacity(0.92),
-                            Color(red: 0.059, green: 0.137, blue: 0.098).opacity(0.88)
-                        ]
-                        : [
-                            Color.white.opacity(0.92),
-                            Color(red: 0.945, green: 0.976, blue: 0.953).opacity(0.88)
-                        ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            )
+            .fill(YuewenTheme.Colors.porcelainSurface)
             .overlay(
                 shape
                     .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? 0.20 : 0.95),
-                                accentTint.opacity(isDark ? 0.36 : 0.20),
-                                YuewenTheme.Colors.sunflowerGold.opacity(isDark ? 0.22 : 0.12)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
+                        isDark ? YuewenTheme.Colors.strongBorder : YuewenTheme.Colors.hairlineBorder,
                         lineWidth: 1.0
                     )
             )
             .shadow(
-                color: accentTint.opacity(isDark ? 0.18 : 0.07),
-                radius: 14,
+                color: Color.black.opacity(isDark ? 0.18 : 0.035),
+                radius: 3,
                 x: 0,
-                y: 6
+                y: 1.5
             )
     }
 }

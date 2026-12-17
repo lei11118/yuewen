@@ -15,6 +15,14 @@ public struct EPUBBookContent: Hashable, Sendable {
     public let title: String
     public let author: String
     public let chapters: [EPUBChapter]
+    public let coverImageData: Data?
+
+    public init(title: String, author: String, chapters: [EPUBChapter], coverImageData: Data? = nil) {
+        self.title = title
+        self.author = author
+        self.chapters = chapters
+        self.coverImageData = coverImageData
+    }
 }
 
 public enum EPUBParseError: LocalizedError, Sendable {
@@ -78,6 +86,7 @@ public enum EPUBDocumentService {
             ? (opfParsed.title ?? fallbackTitle)
             : fallbackTitle
         let author = opfParsed.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "未知作者"
+        let coverData = resolveCoverImageData(in: entries, opfParsed: opfParsed, opfDirectory: opfDirectory)
 
         var chapters: [EPUBChapter] = []
         for (idx, idref) in opfParsed.spineItemIDs.enumerated() {
@@ -106,7 +115,67 @@ public enum EPUBDocumentService {
         guard !chapters.isEmpty else {
             throw EPUBParseError.emptySpine
         }
-        return EPUBBookContent(title: title, author: author, chapters: chapters)
+        return EPUBBookContent(title: title, author: author, chapters: chapters, coverImageData: coverData)
+    }
+
+    /// 轻量提取 EPUB 内嵌封面（优先 EPUB 3 cover-image 属性，其次 EPUB 2 meta cover 与图片文件名兜底）。
+    public static func extractCoverMetadata(at fileURL: URL) -> (title: String?, author: String?, coverImageData: Data?) {
+        guard let data = try? Data(contentsOf: fileURL),
+              let entries = try? PureZIPArchive.decode(data) else {
+            return (nil, nil, nil)
+        }
+        let opfPath: String? = {
+            if let containerData = lookupEntry(in: entries, named: "META-INF/container.xml"),
+               let resolved = ContainerXMLDelegate.parseRootfilePath(data: containerData),
+               !resolved.isEmpty {
+                return resolved
+            }
+            return entries.keys.first(where: { $0.lowercased().hasSuffix(".opf") })
+        }()
+        guard let opfPath, let opfData = lookupEntry(in: entries, named: opfPath) else {
+            return (nil, nil, nil)
+        }
+        let opfParsed = OPFPackageDelegate.parse(data: opfData)
+        let opfDirectory = (opfPath as NSString).deletingLastPathComponent
+        let cover = resolveCoverImageData(in: entries, opfParsed: opfParsed, opfDirectory: opfDirectory)
+        return (opfParsed.title, opfParsed.author, cover)
+    }
+
+    private static func resolveCoverImageData(
+        in entries: [String: Data],
+        opfParsed: OPFPackageDelegate.Output,
+        opfDirectory: String
+    ) -> Data? {
+        var candidateHrefs: [String] = []
+        if let propID = opfParsed.coverPropertyID, let href = opfParsed.manifestHrefs[propID] {
+            candidateHrefs.append(href)
+        }
+        if let metaID = opfParsed.coverMetaID, let href = opfParsed.manifestHrefs[metaID] {
+            candidateHrefs.append(href)
+        }
+        for (id, href) in opfParsed.manifestHrefs {
+            let lowerID = id.lowercased()
+            let lowerHref = href.lowercased()
+            let isImage = lowerHref.hasSuffix(".png") || lowerHref.hasSuffix(".jpg")
+                || lowerHref.hasSuffix(".jpeg") || lowerHref.hasSuffix(".webp")
+            if isImage && (lowerID.contains("cover") || lowerHref.contains("cover")) {
+                candidateHrefs.append(href)
+            }
+        }
+        for rawHref in candidateHrefs {
+            let clean = rawHref.components(separatedBy: "#").first ?? rawHref
+            let fullPath = opfDirectory.isEmpty ? clean : "\(opfDirectory)/\(clean)"
+            if let data = lookupEntry(in: entries, named: fullPath) ?? lookupEntry(in: entries, named: clean) {
+                return data
+            }
+        }
+        for (key, data) in entries {
+            let lower = key.lowercased()
+            if lower.contains("cover") && (lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")) {
+                return data
+            }
+        }
+        return nil
     }
 
     public static func makePageTextLayer(
@@ -309,6 +378,8 @@ private final class OPFPackageDelegate: NSObject, XMLParserDelegate {
         var title: String?
         var author: String?
         var manifestHrefs: [String: String] = [:]
+        var coverMetaID: String?
+        var coverPropertyID: String?
         var spineItemIDs: [String] = []
     }
 
@@ -338,6 +409,14 @@ private final class OPFPackageDelegate: NSObject, XMLParserDelegate {
         if lower == "item" || lower.hasSuffix(":item") {
             if let id = attributeDict["id"], let href = attributeDict["href"] {
                 output.manifestHrefs[id] = href
+                if let props = attributeDict["properties"]?.lowercased(), props.contains("cover-image") {
+                    output.coverPropertyID = id
+                }
+            }
+        } else if lower == "meta" || lower.hasSuffix(":meta") {
+            if attributeDict["name"]?.lowercased() == "cover",
+               let content = attributeDict["content"] {
+                output.coverMetaID = content
             }
         } else if lower == "itemref" || lower.hasSuffix(":itemref") {
             if let idref = attributeDict["idref"] {

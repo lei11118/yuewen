@@ -18,56 +18,53 @@ public enum YuewenTheme {
     public enum Colors {
         // MARK: - 植物绿白核心色调（直呼语义）
 
-        /// 主植物祖母绿（浅色深松翠 #1B5E42 / 深色明翡翠 #56C28F）
+        /// 主植物祖母绿（浅色深林翠 #19543B / 深色明翡翠 #56C28F）
         public static let botanicalEmerald = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: 0.337, green: 0.761, blue: 0.561, alpha: 1.0)
-                : UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 1.0)
+                : UIColor(red: 0.098, green: 0.329, blue: 0.231, alpha: 1.0)
         })
 
-        /// 青瓷松雾绿（浅色 #2D7D5A / 深色 #72D4A4）
+        /// 青瓷松雾绿（浅色 #2A6E50 / 深色 #72D4A4）
         public static let celadonJade = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: 0.447, green: 0.831, blue: 0.643, alpha: 1.0)
-                : UIColor(red: 0.176, green: 0.490, blue: 0.353, alpha: 1.0)
+                : UIColor(red: 0.165, green: 0.431, blue: 0.314, alpha: 1.0)
         })
 
-        /// 葵蕊暖金（浅色 #C5922C / 深色 #E6B954）
+        /// 暖珀琥珀金（浅色 #C87E2A 呼应人文编辑暖感 / 深色 #E6B954）
         public static let sunflowerGold = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: 0.902, green: 0.725, blue: 0.329, alpha: 1.0)
-                : UIColor(red: 0.773, green: 0.573, blue: 0.173, alpha: 1.0)
+                : UIColor(red: 0.784, green: 0.494, blue: 0.165, alpha: 1.0)
         })
 
-        /// 素瓷白纸面基底（浅色 #FAFDF9 / 深色 #0F2319）
+        /// Layer 2 素瓷白纸面卡片（浅色纯净象牙白 #FFFFFF / 深色 #192F23）
         public static let porcelainSurface = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.059, green: 0.137, blue: 0.098, alpha: 0.92)
-                : UIColor(red: 0.980, green: 0.992, blue: 0.976, alpha: 0.94)
+                ? UIColor(red: 0.098, green: 0.184, blue: 0.137, alpha: 1.0)
+                : UIColor(red: 1.000, green: 1.000, blue: 0.996, alpha: 1.0)
         })
 
-        /// 淡青纱罩底（用于分类栏与次级卡片层次）
+        /// Layer 1 淡青松雾托底区（边界分明的内容井底色：浅色 #EAF1EC / 深色 #12231A）
         public static let botanicalVeil = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.086, green: 0.188, blue: 0.137, alpha: 0.84)
-                : UIColor(red: 0.925, green: 0.961, blue: 0.933, alpha: 0.86)
+                ? UIColor(red: 0.071, green: 0.137, blue: 0.102, alpha: 1.0)
+                : UIColor(red: 0.918, green: 0.945, blue: 0.925, alpha: 1.0)
         })
 
-        // MARK: - 兼容旧版调用的高质感语义映射
+        // MARK: - 兼容旧版调用的清晰层级色阶
 
+        /// Layer 0 最底层画布背景（浅色温润骨白 #F6F7F2 / 深色松烟墨底 #0B1711）
         public static let deskBackground = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.043, green: 0.098, blue: 0.071, alpha: 1.0)
-                : UIColor(red: 0.973, green: 0.988, blue: 0.973, alpha: 1.0)
+                ? UIColor(red: 0.043, green: 0.090, blue: 0.067, alpha: 1.0)
+                : UIColor(red: 0.965, green: 0.969, blue: 0.949, alpha: 1.0)
         })
 
         public static let paperSurface = porcelainSurface
 
-        public static let elevatedCard = Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.078, green: 0.169, blue: 0.125, alpha: 0.90)
-                : UIColor(red: 0.992, green: 0.996, blue: 0.990, alpha: 0.92)
-        })
+        public static let elevatedCard = porcelainSurface
 
         public static let railSurface = botanicalVeil
 
@@ -104,27 +101,27 @@ public enum YuewenTheme {
         public static let primaryText = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: 0.929, green: 0.961, blue: 0.941, alpha: 1.0)
-                : UIColor(red: 0.063, green: 0.141, blue: 0.102, alpha: 1.0)
+                : UIColor(red: 0.067, green: 0.145, blue: 0.106, alpha: 1.0)
         })
 
         /// 次要文字色（浅色苔藓灰绿 / 深色浅艾青）
         public static let secondaryText = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: 0.604, green: 0.718, blue: 0.655, alpha: 1.0)
-                : UIColor(red: 0.298, green: 0.400, blue: 0.345, alpha: 1.0)
+                : UIColor(red: 0.306, green: 0.404, blue: 0.353, alpha: 1.0)
         })
 
-        /// 细丝框线色（浅色淡翠雾边 / 深色竹月细边）
+        /// 边界分明的结构细框线（参考 Claude 式利落边框：浅色 #C5D7CA / 深色 #294A38）
         public static let hairlineBorder = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.337, green: 0.600, blue: 0.471, alpha: 0.34)
-                : UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 0.16)
+                ? UIColor(red: 0.161, green: 0.290, blue: 0.220, alpha: 1.0)
+                : UIColor(red: 0.773, green: 0.843, blue: 0.792, alpha: 1.0)
         })
 
         public static let strongBorder = Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.447, green: 0.780, blue: 0.600, alpha: 0.46)
-                : UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 0.28)
+                ? UIColor(red: 0.231, green: 0.404, blue: 0.310, alpha: 1.0)
+                : UIColor(red: 0.608, green: 0.729, blue: 0.647, alpha: 1.0)
         })
 
         public static let inkPalette: [(name: String, hex: String)] = [

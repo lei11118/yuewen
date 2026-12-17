@@ -48,10 +48,13 @@ final class YuewenUITests: XCTestCase {
         closeBackdrop.tap()
         Thread.sleep(forTimeInterval: 0.3)
 
-        // 3. 点击书籍 -> 金葵花平滑让位 + 3D 实体封面打开 -> 进入超净无多余信息纯阅读舞台
+        // 3. 点击书籍 -> 金葵花平滑让位变色 + 3D 真实封面掀开 -> 进入超净无多余信息纯阅读舞台
+        XCTAssertTrue(app.descendants(matching: .any)["home.featuredBook3D"].firstMatch.exists, "3D real-cover book preview should render")
         let sampleBtn = app.buttons["home.sample.multiPage"]
         XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
         sampleBtn.tap()
+        Thread.sleep(forTimeInterval: 0.22)
+        attachScreenshot(named: "02b_book_opening_3d")
 
         let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch
         XCTAssertTrue(capsule.waitForExistence(timeout: 7.0), "Pure reader must settle after 3D book-opening transition")

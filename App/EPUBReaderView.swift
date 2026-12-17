@@ -184,13 +184,13 @@ public struct EPUBReaderView: View {
                                     .fill(YuewenTheme.Colors.porcelainSurface)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 1.0)
                                     )
                                     .shadow(
-                                        color: YuewenTheme.Colors.botanicalEmerald.opacity(0.08),
-                                        radius: 24,
+                                        color: Color.black.opacity(0.04),
+                                        radius: 3,
                                         x: 0,
-                                        y: 10
+                                        y: 1.5
                                     )
                             )
                             .padding(.horizontal, isWide ? 36 : 14)
