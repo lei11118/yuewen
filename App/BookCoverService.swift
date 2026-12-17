@@ -170,23 +170,25 @@ public final class BookCoverService {
             borderPath.lineWidth = 1.2
             borderPath.stroke()
 
-            // 暖琥珀色刊标点缀
-            let badgeRect = CGRect(x: 48, y: 56, width: 64, height: 24)
+            // 极简植物几何徽印，不标注生硬格式文字
+            let emblemRect = CGRect(x: 48, y: 54, width: 28, height: 28)
             UIColor(red: 0.784, green: 0.494, blue: 0.165, alpha: 1.0).setFill()
-            UIBezierPath(roundedRect: badgeRect, cornerRadius: 6).fill()
+            UIBezierPath(roundedRect: emblemRect, cornerRadius: 8).fill()
 
-            let badgeAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedSystemFont(ofSize: 11, weight: .bold),
+            let emblemAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont(name: "IowanOldStyle-Bold", size: 15) ?? UIFont.systemFont(ofSize: 15, weight: .bold),
                 .foregroundColor: UIColor.white
             ]
-            badge.draw(in: CGRect(x: 58, y: 61, width: 50, height: 18), withAttributes: badgeAttrs)
+            "文".draw(in: CGRect(x: 54.5, y: 58, width: 20, height: 22), withAttributes: emblemAttrs)
 
-            let titleFont = UIFont(name: "Georgia-Bold", size: 28) ?? UIFont.systemFont(ofSize: 28, weight: .bold)
+            let titleFont = UIFont(name: "IowanOldStyle-Bold", size: 28)
+                ?? UIFont(name: "Georgia-Bold", size: 28)
+                ?? UIFont.systemFont(ofSize: 28, weight: .bold)
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: titleFont,
                 .foregroundColor: UIColor(red: 0.075, green: 0.165, blue: 0.122, alpha: 1.0)
             ]
-            title.draw(in: CGRect(x: 48, y: 112, width: size.width - 96, height: 230), withAttributes: titleAttrs)
+            title.draw(in: CGRect(x: 48, y: 108, width: size.width - 96, height: 230), withAttributes: titleAttrs)
 
             // 极简四分之一金葵装饰线条
             UIColor(red: 0.102, green: 0.329, blue: 0.231, alpha: 0.35).setStroke()
@@ -200,7 +202,7 @@ public final class BookCoverService {
             cg.strokePath()
 
             let authorAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 14, weight: .semibold),
+                .font: UIFont(name: "Baskerville-Italic", size: 15) ?? UIFont.systemFont(ofSize: 14, weight: .medium),
                 .foregroundColor: UIColor(red: 0.28, green: 0.42, blue: 0.34, alpha: 1.0)
             ]
             author.draw(in: CGRect(x: 48, y: size.height - 96, width: size.width - 140, height: 32), withAttributes: authorAttrs)

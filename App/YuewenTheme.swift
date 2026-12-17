@@ -11,6 +11,61 @@ public enum YuewenMotion {
     public static let bookOpenCurve = Animation.timingCurve(0.20, 0.92, 0.30, 1.0, duration: 0.56)
 }
 
+/// 跃文 · 艺术典藏字体排印阶梯（兼顾中英文辨识度与书籍艺术格调）：
+/// - 优先选用 iPadOS 原生精良书籍字体（华文宋体 STSongti-SC、华文楷体 STKaiti-SC、Iowan Old Style、Baskerville、Avenir Next）；
+/// - 保留自动回退链条，确保任何语言系统下清晰锐利、毫无模糊与缺字。
+public enum YuewenFonts {
+    public static func displaySerif(size: CGFloat, bold: Bool = true) -> Font {
+        let candidates = bold
+            ? ["STSongti-SC-Bold", "Songti SC Bold", "HiraMinProN-W6", "IowanOldStyle-Bold", "Georgia-Bold"]
+            : ["STSongti-SC-Regular", "Songti SC Regular", "HiraMinProN-W3", "IowanOldStyle-Roman", "Georgia"]
+        if let resolved = firstInstalledFont(candidates: candidates, size: size) {
+            return Font(resolved)
+        }
+        return .system(size: size, weight: bold ? .bold : .medium, design: .serif)
+    }
+
+    public static func poeticItalic(size: CGFloat) -> Font {
+        let candidates = ["Baskerville-Italic", "IowanOldStyle-Italic", "Palatino-Italic", "Georgia-Italic"]
+        if let resolved = firstInstalledFont(candidates: candidates, size: size) {
+            return Font(resolved)
+        }
+        return .system(size: size, weight: .regular, design: .serif).italic()
+    }
+
+    public static func calligraphySignature(size: CGFloat) -> Font {
+        let candidates = ["STKaiti-SC-Bold", "Kaiti SC", "STSongti-SC-Bold", "IowanOldStyle-Bold"]
+        if let resolved = firstInstalledFont(candidates: candidates, size: size) {
+            return Font(resolved)
+        }
+        return .system(size: size, weight: .semibold, design: .serif)
+    }
+
+    public static func humanistUI(size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        let name: String = switch weight {
+        case .bold, .heavy, .black, .semibold:
+            "AvenirNext-DemiBold"
+        case .regular, .light, .thin, .ultraLight:
+            "AvenirNext-Regular"
+        default:
+            "AvenirNext-Medium"
+        }
+        if let ui = UIFont(name: name, size: size) {
+            return Font(ui)
+        }
+        return .system(size: size, weight: weight, design: .rounded)
+    }
+
+    private static func firstInstalledFont(candidates: [String], size: CGFloat) -> UIFont? {
+        for name in candidates {
+            if let f = UIFont(name: name, size: size) {
+                return f
+            }
+        }
+        return nil
+    }
+}
+
 /// 跃文 V7.0 · 素瓷松烟 · 绿野金葵配色系统（Botanical Porcelain & Sunlit Emerald）：
 /// - 保留既有语义令牌名以兼容阅读引擎与浮层组件；
 /// - 整体统一为「素瓷白 × 松烟绿 × 淡金蕊」雅致配色，严格联动明暗色彩模式，确保任何底色下文字零低对比冲突。
