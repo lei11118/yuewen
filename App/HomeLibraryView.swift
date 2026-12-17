@@ -31,7 +31,7 @@ private struct CuratedSampleBook: Identifiable {
     let title: String
     let subtitle: String
     let badge: String
-    let format: LibraryMediaFormat
+    let format: DocumentMediaFormat
     let categoryLabel: String
     let accent: Color
 }
