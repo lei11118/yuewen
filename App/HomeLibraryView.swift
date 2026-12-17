@@ -178,37 +178,7 @@ public struct HomeLibraryView: View {
         let tokens = YuewenPaletteTokens.resolve(model.palettePreset)
 
         GeometryReader { geo in
-            let isCompactWidth = geo.size.width < 780
-            // 黄金切分：左拟物账本纸页占 1/φ² ≈ 38.2%（宽屏稳锁 340...460pt 之间）
-            let rawLeftW = (geo.size.width - YuewenMath.fib55) * YuewenMath.invPhi2
-            let leftLedgerWidth = min(max(340, rawLeftW), 455)
-
-            Group {
-                if isCompactWidth {
-                    ScrollView {
-                        VStack(spacing: YuewenMath.fib21) {
-                            leftSkeuomorphicPaperLedger(tokens: tokens)
-                            rightDarkCarvedMonolith(height: 500, tokens: tokens)
-                        }
-                        .padding(YuewenMath.fib13)
-                    }
-                } else {
-                    HStack(alignment: .stretch, spacing: YuewenMath.fib21) {
-                        leftSkeuomorphicPaperLedger(tokens: tokens)
-                            .frame(width: leftLedgerWidth)
-                            .frame(maxHeight: .infinity)
-                            .offset(x: isSunflowerGlidingAway ? -34 : 0)
-                            .opacity(isSunflowerGlidingAway ? 0.0 : 1.0)
-                            .animation(YuewenMotion.sunflowerGlide, value: isSunflowerGlidingAway)
-
-                        rightDarkCarvedMonolith(height: nil, tokens: tokens)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .padding(.horizontal, YuewenMath.fib21)
-                    .padding(.top, YuewenMath.fib13)
-                    .padding(.bottom, YuewenMath.fib21)
-                }
-            }
+            responsiveColumns(in: geo, tokens: tokens)
         }
         .onPreferenceChange(YuewenAnchorRectsKey.self) { next in
             anchorFrames.merge(next, uniquingKeysWith: { _, latest in latest })
@@ -218,6 +188,39 @@ public struct HomeLibraryView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.stage")
+    }
+
+    @ViewBuilder
+    private func responsiveColumns(in geo: GeometryProxy, tokens: YuewenPaletteTokens) -> some View {
+        let isCompactWidth = geo.size.width < 780
+        // 黄金切分：左拟物账本纸页占 1/φ² ≈ 38.2%（宽屏稳锁 340...455pt 之间）
+        let rawLeftW = (geo.size.width - YuewenMath.fib55) * YuewenMath.invPhi2
+        let leftLedgerWidth = min(max(340, rawLeftW), 455)
+
+        if isCompactWidth {
+            ScrollView {
+                VStack(spacing: YuewenMath.fib21) {
+                    leftSkeuomorphicPaperLedger(tokens: tokens)
+                    rightDarkCarvedMonolith(height: 500, tokens: tokens)
+                }
+                .padding(YuewenMath.fib13)
+            }
+        } else {
+            HStack(alignment: .stretch, spacing: YuewenMath.fib21) {
+                leftSkeuomorphicPaperLedger(tokens: tokens)
+                    .frame(width: leftLedgerWidth)
+                    .frame(maxHeight: .infinity)
+                    .offset(x: isSunflowerGlidingAway ? -34 : 0)
+                    .opacity(isSunflowerGlidingAway ? 0.0 : 1.0)
+                    .animation(YuewenMotion.sunflowerGlide, value: isSunflowerGlidingAway)
+
+                rightDarkCarvedMonolith(height: nil, tokens: tokens)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .padding(.horizontal, YuewenMath.fib21)
+            .padding(.top, YuewenMath.fib13)
+            .padding(.bottom, YuewenMath.fib21)
+        }
     }
 
     @MainActor
