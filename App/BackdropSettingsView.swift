@@ -1,9 +1,10 @@
 import PhotosUI
 import SwiftUI
 
-/// 用户可自定义磨砂底图、硬质玻璃透光与偏好快捷面板（悬浮可移动可缩放液态窗）。
+/// 用户双色配色系统、阴刻雕版意象与光影纸感定制浮窗（遵循 DIN √2 窗口长宽比 & 斐波那契棱角）
 public struct BackdropSettingsView: View {
     @Bindable public var model: PrototypeWorkspaceModel
+    public let spawnAnchorRect: CGRect?
     public let onOpenBackupSettings: () -> Void
     public let onClose: () -> Void
 
@@ -11,32 +12,74 @@ public struct BackdropSettingsView: View {
 
     public init(
         model: PrototypeWorkspaceModel,
+        spawnAnchorRect: CGRect? = nil,
         onOpenBackupSettings: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
         self.model = model
+        self.spawnAnchorRect = spawnAnchorRect
         self.onOpenBackupSettings = onOpenBackupSettings
         self.onClose = onClose
     }
 
     public var body: some View {
+        let winSize = YuewenMath.dinPageSize(width: 448)
         ResizableFloatingWindow(
             windowID: "backdropSettings",
-            title: "阅读纸感与氛围定制",
-            subtitle: "PAPER & LIQUID GLASS",
-            minSize: CGSize(width: 340, height: 320),
-            defaultSize: CGSize(width: 460, height: 480),
-            initialNormalizedOrigin: CGPoint(x: 0.72, y: 0.50),
+            title: "双色主题 · 雕版与纸感定制",
+            subtitle: "PALETTE & CUTOUT",
+            minSize: CGSize(width: 340, height: 380),
+            defaultSize: winSize,
+            initialNormalizedOrigin: CGPoint(x: 0.68, y: 0.50),
+            spawnAnchorRect: spawnAnchorRect,
+            entranceStyle: .reticleZoom,
             allowsBackgroundInteraction: true,
             closeIdentifier: "backdrop.closeBtn",
             onClose: onClose
         ) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: YuewenMath.fib13) {
+                    // 1. 严选双色视觉配色方案（深色优先：默认 墨绿 · 暖杏白）
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("预置底色与自选照片")
-                                .font(.system(size: 13.5, weight: .bold))
+                            Text("严选双色配色（深色优先）")
+                                .font(YuewenFonts.displaySerif(size: 14, bold: true))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            Spacer()
+                            Text("DUOTONE")
+                                .font(YuewenFonts.humanistUI(size: 10, weight: .bold))
+                                .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
+                        }
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 8)], spacing: 8) {
+                            ForEach(YuewenPalettePreset.allCases) { palette in
+                                paletteTile(palette)
+                            }
+                        }
+                    }
+
+                    SwissRule()
+
+                    // 2. 右下角阴刻雕版意象选印
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("深色板阴刻镂空意象")
+                            .font(YuewenFonts.displaySerif(size: 14, bold: true))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 8)], spacing: 8) {
+                            ForEach(CarvedMotifKind.allCases) { motif in
+                                motifTile(motif)
+                            }
+                        }
+                    }
+
+                    SwissRule()
+
+                    // 3. 底布材质与自选照片
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("桌板底布与自选映衬")
+                                .font(YuewenFonts.displaySerif(size: 14, bold: true))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                             Spacer()
                             PhotosPicker(
@@ -45,13 +88,13 @@ public struct BackdropSettingsView: View {
                                 photoLibrary: .shared()
                             ) {
                                 Label("相册选图", systemImage: "photo.on.rectangle.angled")
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
                             }
                             .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
                             .accessibilityIdentifier("backdrop.pickPhotoBtn")
                         }
 
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 10)], spacing: 10) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
                             ForEach(BackdropPreset.allCases) { preset in
                                 presetTile(preset)
                             }
@@ -73,47 +116,21 @@ public struct BackdropSettingsView: View {
 
                     SwissRule()
 
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("白色磨砂纹理浓度")
-                                .font(.system(size: 13, weight: .semibold))
+                            Text("纸张纤纹浓度")
+                                .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                             Spacer()
                             Text("\(Int(model.backdropFrostDensity * 100))%")
                                 .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                                .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
                         }
                         Slider(value: $model.backdropFrostDensity, in: 0.25...1.0)
-                            .tint(YuewenTheme.Colors.swissCobalt)
+                            .tint(YuewenTheme.Colors.botanicalEmerald)
                             .onChange(of: model.backdropFrostDensity) { _, _ in
                                 model.persistPreferences()
                             }
-                        Text("细腻纸张微纹理会柔和底图色彩，确保各类文献正文与液态玻璃控件清晰舒适。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                    }
-
-                    SwissRule()
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("玻璃光泽与天光通透度")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            Spacer()
-                            Text("\(Int(model.rainIntensity * 100))%")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                        }
-                        Slider(value: $model.rainIntensity, in: 0.0...1.0)
-                            .tint(YuewenTheme.Colors.swissCobalt)
-                            .accessibilityIdentifier("backdrop.rainIntensitySlider")
-                            .onChange(of: model.rainIntensity) { _, _ in
-                                model.persistPreferences()
-                            }
-                        Text("调节书斋顶部漫射天光与圆矩形液态玻璃边缘的高光通透感。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
                     }
 
                     SwissRule()
@@ -122,7 +139,7 @@ public struct BackdropSettingsView: View {
                         Button {
                             onOpenBackupSettings()
                         } label: {
-                            Label("系统设置 / Pencil / 备份", systemImage: "slider.horizontal.3")
+                            Label("账户 · Pencil 手势 · 备份", systemImage: "slider.horizontal.3")
                         }
                         .buttonStyle(SwissButtonStyle(.outline, compact: true))
                         .accessibilityIdentifier("backdrop.openSystemSettingsBtn")
@@ -130,7 +147,7 @@ public struct BackdropSettingsView: View {
                         Spacer()
                     }
                 }
-                .padding(16)
+                .padding(YuewenMath.fib13)
             }
             .onChange(of: selectedPhotoItem) { _, newItem in
                 guard let newItem else { return }
@@ -145,19 +162,86 @@ public struct BackdropSettingsView: View {
         }
     }
 
+    private func paletteTile(_ palette: YuewenPalettePreset) -> some View {
+        let selected = model.palettePreset == palette
+        let tokens = YuewenPaletteTokens.resolve(palette)
+        let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+
+        return Button {
+            withAnimation(YuewenMotion.fluidMorph) {
+                model.setPalettePreset(palette)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 0) {
+                    tokens.groundColor
+                    tokens.primaryColor
+                        .frame(width: 26)
+                    tokens.sparkColor
+                        .frame(width: 8)
+                }
+                .frame(height: 26)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(selected ? YuewenTheme.Colors.sunflowerGold : tokens.strongBorderColor, lineWidth: selected ? 1.6 : 0.9))
+
+                Text(palette.title)
+                    .font(YuewenFonts.displaySerif(size: 11.5, bold: selected))
+                    .foregroundStyle(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.primaryText)
+                    .lineLimit(1)
+            }
+            .padding(6)
+            .background(
+                shape.fill(YuewenTheme.Colors.botanicalVeil)
+                    .overlay(shape.strokeBorder(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder, lineWidth: selected ? 1.5 : 0.9))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("backdrop.palette.\(palette.rawValue)")
+    }
+
+    private func motifTile(_ motif: CarvedMotifKind) -> some View {
+        let selected = model.carvedMotif == motif
+        let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+
+        return Button {
+            withAnimation(YuewenMotion.fluidMorph) {
+                model.setCarvedMotif(motif)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(motif.title)
+                    .font(YuewenFonts.displaySerif(size: 12.5, bold: true))
+                    .foregroundStyle(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.primaryText)
+                Text(motif.subtitle)
+                    .font(YuewenFonts.humanistUI(size: 9.5, weight: .regular))
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .background(
+                shape.fill(YuewenTheme.Colors.botanicalVeil)
+                    .overlay(shape.strokeBorder(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder, lineWidth: selected ? 1.5 : 0.9))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("backdrop.motif.\(motif.rawValue)")
+    }
+
     private func presetTile(_ preset: BackdropPreset) -> some View {
         let selected = model.backdropPreset == preset
+        let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
         let swatchColors: [Color] = switch preset {
-        case .pureFrostedWhite:
-            [Color(red: 0.984, green: 0.996, blue: 0.984), Color(red: 0.875, green: 0.945, blue: 0.898)]
-        case .rainMistSlate:
-            [Color(red: 0.78, green: 0.89, blue: 0.82), Color(red: 0.91, green: 0.96, blue: 0.92)]
-        case .warmParchmentFrost:
-            [Color(red: 0.97, green: 0.97, blue: 0.92), Color(red: 0.90, green: 0.93, blue: 0.85)]
         case .deepNordicGlass:
-            [Color(red: 0.055, green: 0.145, blue: 0.102), Color(red: 0.135, green: 0.310, blue: 0.220)]
+            [Color(red: 0.027, green: 0.086, blue: 0.063), Color(red: 0.200, green: 0.635, blue: 0.443)]
+        case .pureFrostedWhite:
+            [Color(red: 0.969, green: 0.953, blue: 0.914), Color(red: 0.875, green: 0.910, blue: 0.860)]
+        case .rainMistSlate:
+            [Color(red: 0.78, green: 0.89, blue: 0.82), Color(red: 0.90, green: 0.94, blue: 0.91)]
+        case .warmParchmentFrost:
+            [Color(red: 0.973, green: 0.937, blue: 0.882), Color(red: 0.902, green: 0.494, blue: 0.216)]
         case .customPhoto:
-            [Color(red: 0.22, green: 0.56, blue: 0.40), Color(red: 0.86, green: 0.94, blue: 0.89)]
+            [Color(red: 0.14, green: 0.34, blue: 0.26), Color(red: 0.86, green: 0.74, blue: 0.56)]
         }
 
         return Button {
@@ -165,33 +249,24 @@ public struct BackdropSettingsView: View {
                 model.setBackdropPreset(preset)
             }
         } label: {
-            VStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+            VStack(spacing: 5) {
+                shape
                     .fill(LinearGradient(colors: swatchColors, startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(height: 44)
+                    .frame(height: 30)
                     .overlay(
-                        Image(uiImage: FrostedGrainTextureProvider.tileImage)
-                            .resizable(resizingMode: .tile)
-                            .opacity(0.6)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(
-                                selected ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.hairlineBorder,
-                                lineWidth: selected ? 2.0 : 0.9
-                            )
+                        shape.strokeBorder(
+                            selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder,
+                            lineWidth: selected ? 1.8 : 0.9
+                        )
                     )
                 Text(preset.botanicalTitle)
-                    .font(.system(size: 11.5, weight: selected ? .bold : .medium))
-                    .foregroundStyle(selected ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.primaryText)
+                    .font(YuewenFonts.humanistUI(size: 11, weight: selected ? .bold : .medium))
+                    .foregroundStyle(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.primaryText)
             }
             .padding(6)
             .background(
-                HardRainGlassSurface(
-                    cornerRadius: 10,
-                    accentTint: selected ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.secondaryText
-                )
+                shape.fill(YuewenTheme.Colors.botanicalVeil)
+                    .overlay(shape.strokeBorder(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder, lineWidth: selected ? 1.4 : 0.9))
             )
         }
         .buttonStyle(.plain)

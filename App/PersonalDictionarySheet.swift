@@ -156,8 +156,9 @@ struct PersonalDictionarySheet: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
-        .background(YuewenTheme.Colors.elevatedCard)
+        .background(Color.clear)
     }
 }

@@ -23,7 +23,6 @@ public struct FluidReaderStageView: View {
     @State private var inkDrawerMorphProgress: CGFloat = 0.0
     @State private var capsuleRippleDate: Date?
     @State private var inkDrawerRippleDate: Date?
-    @Namespace private var glassMorphNamespace
 
     public init(
         model: PrototypeWorkspaceModel,
@@ -117,8 +116,9 @@ public struct FluidReaderStageView: View {
                         title: "检索",
                         subtitle: "DOCUMENTS & DICT",
                         minSize: CGSize(width: 340, height: 280),
-                        defaultSize: CGSize(width: 560, height: 460),
+                        defaultSize: YuewenMath.goldenWindowSize(width: 580),
                         initialNormalizedOrigin: CGPoint(x: 0.34, y: 0.45),
+                        entranceStyle: .reticleZoom,
                         allowsBackgroundInteraction: true,
                         closeIdentifier: "search.closeBtn",
                         onClose: { model.isSearchSheetOpen = false }
@@ -132,10 +132,11 @@ public struct FluidReaderStageView: View {
                     ResizableFloatingWindow(
                         windowID: "dictionary",
                         title: "个人词典",
-                        subtitle: "GLOSSARY",
+                        subtitle: "GLOSSARY · φ",
                         minSize: CGSize(width: 340, height: 280),
-                        defaultSize: CGSize(width: 540, height: 460),
+                        defaultSize: YuewenMath.goldenWindowSize(width: 580),
                         initialNormalizedOrigin: CGPoint(x: 0.65, y: 0.48),
+                        entranceStyle: .bookUnfold,
                         allowsBackgroundInteraction: true,
                         closeIdentifier: "dictionary.closeBtn",
                         onClose: { model.isDictionarySheetOpen = false }
@@ -161,10 +162,11 @@ public struct FluidReaderStageView: View {
                     ResizableFloatingWindow(
                         windowID: "settings",
                         title: "系统设置与安全备份",
-                        subtitle: "PENCIL & BACKUP",
+                        subtitle: "EX LIBRIS · BACKUP",
                         minSize: CGSize(width: 380, height: 340),
-                        defaultSize: CGSize(width: 600, height: 540),
+                        defaultSize: YuewenMath.dinPageSize(width: 448),
                         initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.50),
+                        entranceStyle: .scaleFromAnchor,
                         allowsBackgroundInteraction: true,
                         closeIdentifier: "settings.closeBtn",
                         onClose: { model.isBackupSettingsOpen = false }
@@ -360,85 +362,106 @@ public struct FluidReaderStageView: View {
                     .accessibilityIdentifier("capsule.dismissBackdrop")
             }
 
-            // 向外散发弹出的液态工具瓣与核心水滴胶囊置于同一 GlassEffectContainer，支持真实液态融合形变
-            GlassEffectContainer(spacing: 28) {
-                ZStack(alignment: .topLeading) {
-                    Color.clear
-                        .frame(width: viewport.width, height: viewport.height)
-                        .allowsHitTesting(false)
+            // 斐波那契辐射棱角工具切片（随核心书签角标方向向内优雅绽开，摒弃果冻大圆角）
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .frame(width: viewport.width, height: viewport.height)
+                    .allowsHitTesting(false)
 
-                    // 1. 超净阅读角落静音触发签（合起时仅呈现一枚淡雅半透翡翠圆角书签珠，展开后优雅呈现页码与工具花瓣）
-                    capsulePillBody
-                        .glassEffect(
-                            .regular.tint(YuewenTheme.Colors.botanicalEmerald.opacity(model.isCapsuleExpanded ? 0.12 : 0.06)).interactive(),
-                            in: RoundedRectangle(cornerRadius: model.isCapsuleExpanded ? 16 : 14, style: .continuous)
-                        )
-                        .glassEffectID("reader.capsule", in: glassMorphNamespace)
-                        .opacity(model.isCapsuleExpanded || capsuleDragTranslation != .zero ? 1.0 : 0.56)
-                        .gesture(
-                            DragGesture(minimumDistance: 6)
-                                .updating($capsuleDragTranslation) { val, state, _ in
-                                    state = val.translation
-                                }
-                                .onEnded { val in
-                                    let clampX: CGFloat = model.isCapsuleExpanded ? 112 : 34
-                                    let clampY: CGFloat = model.isCapsuleExpanded ? 46 : 36
-                                    let nx = max(clampX, min(viewport.width - clampX, saved.x + val.translation.width))
-                                    let ny = max(clampY, min(viewport.height - clampY, saved.y + val.translation.height))
-                                    capsuleRippleDate = Date()
-                                    withAnimation(YuewenMotion.gentleSettle) {
-                                        capsulePosition = CGPoint(x: nx, y: ny)
-                                    }
-                                }
-                        )
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("reader.capsule")
-                        .alignmentGuide(.leading) { d in -(livePos.x - d.width * 0.5) }
-                        .alignmentGuide(.top) { d in -(livePos.y - d.height * 0.5) }
+                let waferShape = ArchitecturalChamferShape(
+                    topLeading: 1,
+                    topTrailing: model.isCapsuleExpanded ? YuewenMath.fib13 : YuewenMath.fib8,
+                    bottomTrailing: 1,
+                    bottomLeading: model.isCapsuleExpanded ? YuewenMath.fib8 : YuewenMath.fib5
+                )
 
-                    // 2. 向外散发弹出的液态工具瓣（置于顶层且使用紧凑 offset，确保点击事件精确命中对应按钮）
-                    if model.isCapsuleExpanded {
-                        ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
-                            let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5 // -0.5 ... +0.5
-                            let offsetAngleDeg = centerDeg + t * 142.0
-                            let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
-                            let rx = ringBase * 1.44
-                            let ry = ringBase * 0.96
-                            let rad = offsetAngleDeg * .pi / 180.0
-                            let rawX = livePos.x + cos(rad) * rx
-                            let rawY = livePos.y + sin(rad) * ry
-                            let px = max(46, min(viewport.width - 46, rawX))
-                            let py = max(42, min(viewport.height - 42, rawY))
-
-                            Button(action: spec.action) {
-                                VStack(spacing: 3) {
-                                    Image(systemName: spec.icon)
-                                        .font(.system(size: 14, weight: .semibold))
-                                    Text(spec.title)
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(spec.active ? Color.white : YuewenTheme.Colors.primaryText)
-                                .frame(width: 60, height: 50)
-                                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .glassEffect(
-                                spec.active
-                                    ? .regular.tint(YuewenTheme.Colors.swissCobalt).interactive()
-                                    : .regular.tint(YuewenTheme.Colors.aqueousCyan.opacity(0.08)).interactive(),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                capsulePillBody
+                    .background(
+                        waferShape
+                            .fill(YuewenTheme.Colors.porcelainSurface.opacity(model.isCapsuleExpanded ? 0.96 : 0.90))
+                            .overlay(
+                                waferShape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.68), lineWidth: 1.05)
                             )
-                            .glassEffectID("petal.\(spec.id)", in: glassMorphNamespace)
-                            .transition(.scale(scale: 0.25).combined(with: .opacity))
-                            .accessibilityLabel(spec.title)
-                            .accessibilityIdentifier("capsule.petal.\(spec.id)")
-                            .offset(x: px - 30, y: py - 25)
+                            .shadow(color: Color.black.opacity(0.28), radius: 2, x: 1, y: 2)
+                    )
+                    .opacity(model.isCapsuleExpanded || capsuleDragTranslation != .zero ? 1.0 : 0.85)
+                    .gesture(
+                        DragGesture(minimumDistance: 6)
+                            .updating($capsuleDragTranslation) { val, state, _ in
+                                state = val.translation
+                            }
+                            .onEnded { val in
+                                let clampX: CGFloat = model.isCapsuleExpanded ? 112 : 34
+                                let clampY: CGFloat = model.isCapsuleExpanded ? 46 : 36
+                                let nx = max(clampX, min(viewport.width - clampX, saved.x + val.translation.width))
+                                let ny = max(clampY, min(viewport.height - clampY, saved.y + val.translation.height))
+                                capsuleRippleDate = Date()
+                                withAnimation(YuewenMotion.gentleSettle) {
+                                    capsulePosition = CGPoint(x: nx, y: ny)
+                                }
+                            }
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("reader.capsule")
+                    .alignmentGuide(.leading) { d in -(livePos.x - d.width * 0.5) }
+                    .alignmentGuide(.top) { d in -(livePos.y - d.height * 0.5) }
+
+                if model.isCapsuleExpanded {
+                    let tileShape = ArchitecturalChamferShape(
+                        topLeading: 0,
+                        topTrailing: YuewenMath.fib8,
+                        bottomTrailing: 0,
+                        bottomLeading: YuewenMath.fib5
+                    )
+                    ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
+                        let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5
+                        let offsetAngleDeg = centerDeg + t * 140.0
+                        let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
+                        let rx = ringBase * 1.44
+                        let ry = ringBase * 0.96
+                        let rad = offsetAngleDeg * .pi / 180.0
+                        let rawX = livePos.x + cos(rad) * rx
+                        let rawY = livePos.y + sin(rad) * ry
+                        let px = max(46, min(viewport.width - 46, rawX))
+                        let py = max(42, min(viewport.height - 42, rawY))
+
+                        Button(action: spec.action) {
+                            VStack(spacing: 3) {
+                                Image(systemName: spec.icon)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(spec.active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold)
+                                Text(spec.title)
+                                    .font(YuewenFonts.humanistUI(size: 9.5, weight: .bold))
+                                    .foregroundStyle(spec.active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 62, height: 48)
+                            .background(
+                                tileShape
+                                    .fill(spec.active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.porcelainSurface)
+                                    .overlay(
+                                        tileShape.strokeBorder(
+                                            spec.active ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.strongBorder,
+                                            lineWidth: 1.05
+                                        )
+                                    )
+                                    .shadow(color: Color.black.opacity(0.24), radius: 2, x: 1, y: 1.5)
+                            )
+                            .contentShape(tileShape)
                         }
+                        .buttonStyle(.plain)
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.4).combined(with: .opacity),
+                            removal: .opacity
+                        ))
+                        .animation(YuewenMotion.fluidMorph.delay(Double(idx) * 0.018), value: model.isCapsuleExpanded)
+                        .accessibilityLabel(spec.title)
+                        .accessibilityIdentifier("capsule.petal.\(spec.id)")
+                        .offset(x: px - 31, y: py - 24)
                     }
                 }
-                .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
             }
+            .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
         }
     }
 
@@ -480,9 +503,9 @@ public struct FluidReaderStageView: View {
                 // 超净书页角标：无文字标题/页码遮挡，保持真书阅读纯粹感
                 Image(systemName: "leaf")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
                     .frame(width: 44, height: 44)
-                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
@@ -506,11 +529,11 @@ public struct FluidReaderStageView: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(YuewenTheme.Colors.swissCobalt)
-                    .frame(width: 20, height: 4)
+                Rectangle()
+                    .fill(YuewenTheme.Colors.sunflowerGold)
+                    .frame(width: 18, height: 3)
                 Text("书写笔型与导出")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(YuewenFonts.displaySerif(size: 13, bold: true))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
                 Spacer()
                 Button {
@@ -520,17 +543,18 @@ public struct FluidReaderStageView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        .frame(width: 24, height: 24)
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭笔盒")
                 .accessibilityIdentifier("ink.closeBtn")
             }
 
-            // 全套多笔型选择栏
+            // 全套多笔型选择栏（锋利切角槽）
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    let chipShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
                     ForEach(brushes) { tool in
                         let selected = (model.workspaceTool == tool)
                         Button {
@@ -540,16 +564,22 @@ public struct FluidReaderStageView: View {
                                 Image(systemName: tool.iconName)
                                     .font(.system(size: 11.5, weight: .semibold))
                                 Text(tool.title)
-                                    .font(.system(size: 11.5, weight: selected ? .bold : .medium))
+                                    .font(YuewenFonts.humanistUI(size: 11.5, weight: selected ? .bold : .medium))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
-                            .foregroundStyle(selected ? Color.white : YuewenTheme.Colors.primaryText)
+                            .foregroundStyle(selected ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5.5)
                             .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(selected ? YuewenTheme.Colors.botanicalEmerald : YuewenTheme.Colors.porcelainSurface.opacity(0.75))
+                                chipShape
+                                    .fill(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil)
+                                    .overlay(
+                                        chipShape.strokeBorder(
+                                            selected ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.hairlineBorder,
+                                            lineWidth: 0.9
+                                        )
+                                    )
                             )
                         }
                         .buttonStyle(.plain)
@@ -559,18 +589,18 @@ public struct FluidReaderStageView: View {
             }
 
             HStack(spacing: 12) {
-                // 墨色圆滴
+                // 墨色方块签
                 HStack(spacing: 6) {
                     ForEach(PrototypeWorkspaceModel.availableInkColors, id: \.hex) { item in
                         let active = model.brushHexColor.caseInsensitiveCompare(item.hex) == .orderedSame
                         Button {
                             model.brushHexColor = item.hex
                         } label: {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            Rectangle()
                                 .fill(inkSwiftColor(hex: item.hex))
                                 .frame(width: active ? 22 : 18, height: active ? 22 : 18)
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.white, lineWidth: active ? 2.2 : 1.0)
+                                    Rectangle().strokeBorder(active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.strongBorder, lineWidth: active ? 2.0 : 1.0)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -582,18 +612,20 @@ public struct FluidReaderStageView: View {
 
                 // 线宽三挡
                 HStack(spacing: 4) {
+                    let wShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 4, bottomTrailing: 0, bottomLeading: 2)
                     ForEach(PrototypeWorkspaceModel.availableStrokeWeights, id: \.name) { w in
                         let active = abs(model.baseStrokeWidth - w.width) < 0.2
                         Button(w.name) {
                             model.baseStrokeWidth = w.width
                         }
-                        .font(.system(size: 11, weight: active ? .bold : .medium))
-                        .foregroundStyle(active ? Color.white : YuewenTheme.Colors.primaryText)
+                        .font(YuewenFonts.humanistUI(size: 11, weight: active ? .bold : .medium))
+                        .foregroundStyle(active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(active ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.porcelainSurface.opacity(0.68))
+                            wShape
+                                .fill(active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil)
+                                .overlay(wShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
                         )
                         .buttonStyle(.plain)
                     }
@@ -663,11 +695,17 @@ public struct FluidReaderStageView: View {
                     inkDrawerRippleDate = Date()
                 }
         )
+        .rotation3DEffect(
+            .degrees(inkDrawerMorphProgress > 0.1 ? 0 : -18),
+            axis: (x: 1, y: 0, z: 0),
+            anchor: .top,
+            perspective: 0.45
+        )
         .onAppear {
             inkDrawerMorphProgress = 0.0
             inkDrawerRippleDate = Date()
             withAnimation(YuewenMotion.windowPresent) {
-                inkDrawerMorphProgress = 0.90
+                inkDrawerMorphProgress = 0.96
             }
         }
         .accessibilityElement(children: .contain)
@@ -687,8 +725,9 @@ public struct FluidReaderStageView: View {
             title: "语境与词典详释",
             subtitle: selection.selectedNormalizedText,
             minSize: CGSize(width: 310, height: 240),
-            defaultSize: CGSize(width: 440, height: 340),
+            defaultSize: YuewenMath.goldenWindowSize(width: 520),
             initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.54),
+            entranceStyle: .bookUnfold,
             allowsBackgroundInteraction: true,
             closeIdentifier: "detailTranslation.closeBtn",
             onClose: { model.isDetailTranslationWindowOpen = false }
@@ -811,10 +850,14 @@ public struct FluidReaderStageView: View {
 
                 TextEditor(text: $model.selectionEditNoteDraft)
                     .font(.system(size: 13.5))
+                    .scrollContentBackground(.hidden)
                     .padding(6)
-                    .background(Color.white.opacity(0.65))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                    .background(YuewenTheme.Colors.botanicalVeil)
+                    .clipShape(ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4))
+                    .overlay(
+                        ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.9)
+                    )
 
                 HStack {
                     Spacer()

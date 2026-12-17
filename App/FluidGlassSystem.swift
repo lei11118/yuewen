@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 植物宣纸微观纤维底纹生成器（预乘 Alpha 严格对齐，深浅绿调底布均无灰白噪点）。
+/// 植物宣纸微观纤维底纹生成器（预乘 Alpha 严格对齐，深浅底布均无噪点）。
 public enum FrostedGrainTextureProvider {
     public static let tileImage: UIImage = {
         let size = 96
@@ -11,12 +11,11 @@ public enum FrostedGrainTextureProvider {
         for i in 0..<(size * size) {
             state = state &* 6364136223846793005 &+ 1442695040888963407
             let hi = Int((state >> 48) & 0xFF)
-            let isBrightFiber = hi > 165
-            let alpha: UInt8 = UInt8(((state >> 24) & 0x09) + 3) // 3...12 柔和透明度
-            // 浅绿灰纤维预乘色值：严格满足 RGB <= A
+            let isBrightFiber = hi > 168
+            let alpha: UInt8 = UInt8(((state >> 24) & 0x07) + 2) // 2...9 细腻微纤维
             let rVal: UInt8 = isBrightFiber ? alpha : 0
-            let gVal: UInt8 = isBrightFiber ? alpha : UInt8(Int(alpha) / 2)
-            let bVal: UInt8 = isBrightFiber ? UInt8((Int(alpha) * 235) / 255) : UInt8(Int(alpha) / 3)
+            let gVal: UInt8 = isBrightFiber ? UInt8((Int(alpha) * 240) / 255) : UInt8(Int(alpha) / 2)
+            let bVal: UInt8 = isBrightFiber ? UInt8((Int(alpha) * 215) / 255) : UInt8(Int(alpha) / 3)
             let off = i * 4
             pixels[off + 0] = rVal
             pixels[off + 1] = gVal
@@ -45,7 +44,6 @@ public enum FrostedGrainTextureProvider {
 }
 
 public extension BackdropPreset {
-    /// 与预设氛围严格联动的系统明暗色彩倾向，避免浅字配浅底或深字配深底。
     var preferredColorScheme: ColorScheme {
         switch self {
         case .deepNordicGlass:
@@ -58,13 +56,13 @@ public extension BackdropPreset {
     var botanicalTitle: String {
         switch self {
         case .pureFrostedWhite:
-            return "素瓷晨露"
+            return "素白纸感"
         case .rainMistSlate:
-            return "烟雨竹雾"
+            return "竹雾石青"
         case .warmParchmentFrost:
-            return "宣纸日光"
+            return "杏宣日光"
         case .deepNordicGlass:
-            return "松烟夜读"
+            return "深林松墨"
         case .customPhoto:
             return "自选映衬"
         }
@@ -73,22 +71,23 @@ public extension BackdropPreset {
     var botanicalSubtitle: String {
         switch self {
         case .pureFrostedWhite:
-            return "白瓷清透 · 浅翠边缘微晕"
+            return "清晰锐利 · 日间明纸衬底"
         case .rainMistSlate:
-            return "雾色青竹 · 护眼柔和绿韵"
+            return "雾色石青 · 柔和护目衬底"
         case .warmParchmentFrost:
-            return "温润米白 · 日光植物宣纸"
+            return "微橙暖杏 · 日光阅读宣纸"
         case .deepNordicGlass:
-            return "深林松烟 · 暗夜翡翠护目"
+            return "暗调墨绿 · 深色典藏主桌板"
         case .customPhoto:
-            return "自选画作 · 柔化玻璃衬底"
+            return "自选画作 · 锐边暗格衬底"
         }
     }
 }
 
-/// 跃文 · 植物白绿静谧光影衬底（支持异步解码自选底图、零闲置重绘耗能）。
+/// 跃文 V8.0 · 严选双色建筑板岩/宣纸底布画布
 public struct FrostedBackdropCanvas: View {
     public let preset: BackdropPreset
+    public let palettePreset: YuewenPalettePreset
     public let customImageURL: URL?
     public let customImageToken: Int
     public let frostDensity: Double
@@ -100,6 +99,7 @@ public struct FrostedBackdropCanvas: View {
 
     public init(
         preset: BackdropPreset,
+        palettePreset: YuewenPalettePreset = .emeraldApricot,
         customImageURL: URL? = nil,
         customImageToken: Int = 0,
         frostDensity: Double = 0.72,
@@ -107,6 +107,7 @@ public struct FrostedBackdropCanvas: View {
         isPaused: Bool = false
     ) {
         self.preset = preset
+        self.palettePreset = palettePreset
         self.customImageURL = customImageURL
         self.customImageToken = customImageToken
         self.frostDensity = frostDensity
@@ -120,8 +121,9 @@ public struct FrostedBackdropCanvas: View {
     }
 
     public var body: some View {
+        let tokens = YuewenPaletteTokens.resolve(palettePreset)
         ZStack {
-            ambientBaseGradient
+            ambientBaseGradient(tokens: tokens)
 
             if preset == .customPhoto, let uiImage = cachedCustomImage {
                 GeometryReader { proxy in
@@ -130,19 +132,17 @@ public struct FrostedBackdropCanvas: View {
                         .scaledToFill()
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
-                        .blur(radius: CGFloat(max(8.0, frostDensity * 34.0)))
+                        .blur(radius: CGFloat(max(8.0, frostDensity * 30.0)))
                         .overlay(
-                            Color(red: 0.96, green: 0.99, blue: 0.96)
-                                .opacity(min(0.84, 0.36 + frostDensity * 0.44))
+                            tokens.groundColor.opacity(min(0.86, 0.36 + frostDensity * 0.44))
                         )
                 }
                 .transition(.opacity)
             }
 
-            // 极轻微纸张纤维感，不与文字和 3D 植物花瓣抢视觉焦点
             Image(uiImage: FrostedGrainTextureProvider.tileImage)
                 .resizable(resizingMode: .tile)
-                .opacity(colorScheme == .dark ? 0.10 : 0.22)
+                .opacity(colorScheme == .dark ? 0.14 : 0.24)
                 .allowsHitTesting(false)
         }
         .ignoresSafeArea()
@@ -165,35 +165,36 @@ public struct FrostedBackdropCanvas: View {
     }
 
     @ViewBuilder
-    private var ambientBaseGradient: some View {
+    private func ambientBaseGradient(tokens: YuewenPaletteTokens) -> some View {
         switch preset {
-        case .pureFrostedWhite:
-            // 纯净边界分明的多层温润骨白基底（无光边雾感）
-            Color(red: 0.965, green: 0.969, blue: 0.949)
-
-        case .rainMistSlate:
+        case .deepNordicGlass:
             LinearGradient(
                 colors: [
-                    Color(red: 0.914, green: 0.945, blue: 0.922),
-                    Color(red: 0.878, green: 0.922, blue: 0.890)
+                    tokens.groundColor,
+                    tokens.surfaceColor.opacity(0.65),
+                    tokens.groundColor
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-
+        case .rainMistSlate:
+            LinearGradient(
+                colors: [
+                    Color(red: 0.902, green: 0.933, blue: 0.910),
+                    Color(red: 0.859, green: 0.906, blue: 0.875)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         case .warmParchmentFrost:
-            Color(red: 0.965, green: 0.957, blue: 0.922)
-
-        case .deepNordicGlass:
-            Color(red: 0.043, green: 0.090, blue: 0.067)
-
-        case .customPhoto:
-            Color(red: 0.965, green: 0.969, blue: 0.949)
+            Color(red: 0.973, green: 0.937, blue: 0.882)
+        case .pureFrostedWhite, .customPhoto:
+            Color(red: 0.969, green: 0.953, blue: 0.914)
         }
     }
 }
 
-/// 连续平滑圆矩形轮廓（严格遵循“所有 UI 采用圆矩形”准则，兼容形变剪裁接口）。
+/// 棱角建筑形变轮廓（以精准斜切与非对称黄金比替代软胶囊）
 public struct LiquidPuddleShape: InsettableShape {
     public var morphProgress: CGFloat
     public var cornerRadius: CGFloat
@@ -204,7 +205,7 @@ public struct LiquidPuddleShape: InsettableShape {
 
     public init(
         morphProgress: CGFloat = 1.0,
-        cornerRadius: CGFloat = 16,
+        cornerRadius: CGFloat = YuewenMath.fib8,
         shear: CGSize = .zero,
         seed: Double = 1.7,
         phase: Double = 0.0
@@ -231,22 +232,24 @@ public struct LiquidPuddleShape: InsettableShape {
     }
 
     public func path(in rect: CGRect) -> Path {
-        let insetRect = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        guard insetRect.width > 1, insetRect.height > 1 else { return Path() }
-        let clampedR = min(min(insetRect.width, insetRect.height) * 0.48, max(6, cornerRadius))
-        return RoundedRectangle(cornerRadius: clampedR, style: .continuous).path(in: insetRect)
+        let chamfer = max(YuewenMath.fib3, min(YuewenMath.fib13, cornerRadius * 0.65))
+        return ArchitecturalChamferShape(
+            topLeading: 1,
+            topTrailing: chamfer,
+            bottomTrailing: 1,
+            bottomLeading: max(2, chamfer * YuewenMath.invPhi)
+        )
+        .inset(by: insetAmount)
+        .path(in: rect)
     }
 }
 
-/// 液态玻璃通透度语义层：默认采用高可读 `.adaptive`，避免正文上方的浮层透出乱字花屏。
 public enum GlassClarity: Sendable {
     case adaptive
     case clearWater
 }
 
-/// 跃文 V7.0 · 植物翡翠素瓷与原生 iOS 26 Liquid Glass 无缝渐变表面：
-/// - 消除了旧版 `< 0.05` 条件分支硬切造成的开窗首帧跳闪；
-/// - 统一圆矩形几何 + 精细植物翡翠高光描边，可交互态启用原生 `.glassEffect`。
+/// 跃文 V8.0 · 锋锐建筑棱角磨砂浮层（1pt 锐利边界 + 内嵌双色微线 + 零糊感）
 public struct RigidToLiquidMorphSurface: View {
     public let morphProgress: CGFloat
     public let cornerRadius: CGFloat
@@ -263,7 +266,7 @@ public struct RigidToLiquidMorphSurface: View {
 
     public init(
         morphProgress: CGFloat,
-        cornerRadius: CGFloat = 16,
+        cornerRadius: CGFloat = YuewenMath.fib13,
         shear: CGSize = .zero,
         accentTint: Color = YuewenTheme.Colors.botanicalEmerald,
         rainSeed: UInt64 = 0x517C_C1B7_2722_0A95,
@@ -287,42 +290,48 @@ public struct RigidToLiquidMorphSurface: View {
 
     public var body: some View {
         let m = max(0, min(1, morphProgress))
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let bevel = max(YuewenMath.fib5, min(YuewenMath.fib13, cornerRadius * 0.72))
+        let shape = ArchitecturalChamferShape(
+            topLeading: 1.5,
+            topTrailing: bevel,
+            bottomTrailing: 1.5,
+            bottomLeading: max(YuewenMath.fib3, (bevel * YuewenMath.invPhi).rounded())
+        )
         let isDark = (colorScheme == .dark)
-
         let surfaceFillOpacity: Double = switch clarity {
         case .adaptive:
-            isDark ? (0.86 - Double(m) * 0.10) : (0.90 - Double(m) * 0.10)
+            isDark ? (0.94 - Double(m) * 0.06) : (0.95 - Double(m) * 0.05)
         case .clearWater:
-            isDark ? 0.62 : 0.68
+            isDark ? 0.74 : 0.78
         }
 
         shape
             .fill(.regularMaterial)
             .overlay(
-                shape.fill(
-                    (isDark
-                        ? Color(red: 0.078, green: 0.157, blue: 0.118)
-                        : Color(red: 0.996, green: 0.998, blue: 0.992))
-                    .opacity(surfaceFillOpacity)
-                )
+                shape.fill(YuewenTheme.Colors.porcelainSurface.opacity(surfaceFillOpacity))
             )
             .overlay(
                 shape.strokeBorder(
-                    isDark ? Color(red: 0.22, green: 0.40, blue: 0.30) : accentTint.opacity(0.28),
-                    lineWidth: 1.0
+                    isDark ? YuewenTheme.Colors.strongBorder : YuewenTheme.Colors.strongBorder.opacity(0.65),
+                    lineWidth: 1.05
+                )
+            )
+            .overlay(
+                shape.inset(by: 2.5).strokeBorder(
+                    accentTint.opacity(isDark ? 0.24 : 0.14),
+                    lineWidth: 0.6
                 )
             )
             .shadow(
-                color: Color.black.opacity(isDark ? 0.24 : 0.06),
-                radius: 4,
-                x: 0,
-                y: 2
+                color: Color.black.opacity(isDark ? 0.34 : 0.10),
+                radius: 2.5,
+                x: 1.5,
+                y: 2.0
             )
     }
 }
 
-/// 静态结构化色块容器（边界分明 1pt 边线 + 实体色阶堆叠，彻底去除模糊光晕）。
+/// 静态结构化锐角卡片容器（1pt 硬朗分界线 + 双色阶叠底）
 public struct HardRainGlassSurface: View {
     public let cornerRadius: CGFloat
     public let accentTint: Color
@@ -332,7 +341,7 @@ public struct HardRainGlassSurface: View {
     @Environment(\.colorScheme) private var colorScheme
 
     public init(
-        cornerRadius: CGFloat = 14,
+        cornerRadius: CGFloat = YuewenMath.fib8,
         accentTint: Color = YuewenTheme.Colors.botanicalEmerald,
         rainSeed: UInt64 = 0x517C_C1B7_2722_0A95,
         rainIntensity: Double = 0.78
@@ -344,28 +353,33 @@ public struct HardRainGlassSurface: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let bevel = max(YuewenMath.fib5, min(YuewenMath.fib13, cornerRadius))
+        let shape = ArchitecturalChamferShape(
+            topLeading: 1,
+            topTrailing: bevel,
+            bottomTrailing: 1,
+            bottomLeading: max(YuewenMath.fib3, (bevel * YuewenMath.invPhi).rounded())
+        )
         let isDark = (colorScheme == .dark)
 
         shape
             .fill(YuewenTheme.Colors.porcelainSurface)
             .overlay(
-                shape
-                    .strokeBorder(
-                        isDark ? YuewenTheme.Colors.strongBorder : YuewenTheme.Colors.hairlineBorder,
-                        lineWidth: 1.0
-                    )
+                shape.strokeBorder(
+                    isDark ? YuewenTheme.Colors.strongBorder : YuewenTheme.Colors.hairlineBorder,
+                    lineWidth: 1.0
+                )
             )
             .shadow(
-                color: Color.black.opacity(isDark ? 0.18 : 0.035),
-                radius: 3,
-                x: 0,
+                color: Color.black.opacity(isDark ? 0.24 : 0.05),
+                radius: 1.5,
+                x: 1.0,
                 y: 1.5
             )
     }
 }
 
-/// 液态玻璃浮层（胶囊、词义弹窗、划词工具条统一使用高可读 `.adaptive` 原生圆矩形玻璃）。
+/// 浮动弹窗专用锐角容器
 public struct LiquidPuddleSurface: View {
     public let cornerRadius: CGFloat
     public let shear: CGSize
@@ -376,7 +390,7 @@ public struct LiquidPuddleSurface: View {
     public let clarity: GlassClarity
 
     public init(
-        cornerRadius: CGFloat = 16,
+        cornerRadius: CGFloat = YuewenMath.fib8,
         shear: CGSize = .zero,
         accentTint: Color = YuewenTheme.Colors.botanicalEmerald,
         seed: UInt64 = 0x243F_6A88_85A3_08D3,
@@ -395,7 +409,7 @@ public struct LiquidPuddleSurface: View {
 
     public var body: some View {
         RigidToLiquidMorphSurface(
-            morphProgress: 0.95,
+            morphProgress: 0.96,
             cornerRadius: cornerRadius,
             shear: shear,
             accentTint: accentTint,

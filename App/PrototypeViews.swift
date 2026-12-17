@@ -16,19 +16,24 @@ public struct PrototypeRootView: View {
     @State private var isSunflowerGlidingAway = false
     @State private var bookOpenPhase: CGFloat = 0.0
     @State private var bookTransitionTask: Task<Void, Never>?
+    @State private var modalAnchorRect: CGRect?
 
     public init(model: PrototypeWorkspaceModel? = nil) {
         _model = State(initialValue: model ?? PrototypeWorkspaceModel())
     }
 
     private var resolvedColorScheme: ColorScheme? {
-        model.backdropPreset == .customPhoto ? nil : model.backdropPreset.preferredColorScheme
+        if model.backdropPreset == .customPhoto {
+            return model.palettePreset.isDarkFirst ? .dark : .light
+        }
+        return model.backdropPreset.preferredColorScheme
     }
 
     public var body: some View {
         ZStack {
             FrostedBackdropCanvas(
                 preset: model.backdropPreset,
+                palettePreset: model.palettePreset,
                 customImageURL: model.customBackdropImageURL,
                 customImageToken: model.customBackdropVersionToken,
                 frostDensity: model.backdropFrostDensity,
@@ -41,10 +46,22 @@ public struct PrototypeRootView: View {
                     HomeLibraryView(
                         model: model,
                         onTapOpenDocuments: { showingImporter = true },
-                        onOpenBackdropSettings: { model.isBackdropSettingsOpen = true },
-                        onOpenDictionary: { model.isDictionarySheetOpen = true },
-                        onOpenBackupSettings: { model.isBackupSettingsOpen = true },
-                        onOpenSearch: { model.isSearchSheetOpen = true },
+                        onOpenBackdropSettings: { anchor in
+                            modalAnchorRect = anchor
+                            model.isBackdropSettingsOpen = true
+                        },
+                        onOpenDictionary: { anchor in
+                            modalAnchorRect = anchor
+                            model.isDictionarySheetOpen = true
+                        },
+                        onOpenBackupSettings: { anchor in
+                            modalAnchorRect = anchor
+                            model.isBackupSettingsOpen = true
+                        },
+                        onOpenSearch: { anchor in
+                            modalAnchorRect = anchor
+                            model.isSearchSheetOpen = true
+                        },
                         onOpenBookWithTransition: { descriptor, loadAction in
                             startBookOpeningChoreography(descriptor: descriptor, loadAction: loadAction)
                         },
@@ -54,6 +71,7 @@ public struct PrototypeRootView: View {
                     if model.isBackdropSettingsOpen {
                         BackdropSettingsView(
                             model: model,
+                            spawnAnchorRect: modalAnchorRect,
                             onOpenBackupSettings: {
                                 model.isBackdropSettingsOpen = false
                                 model.isBackupSettingsOpen = true
@@ -67,10 +85,12 @@ public struct PrototypeRootView: View {
                         ResizableFloatingWindow(
                             windowID: "dictionary",
                             title: "个人词典",
-                            subtitle: "GLOSSARY",
+                            subtitle: "GLOSSARY · φ",
                             minSize: CGSize(width: 340, height: 280),
-                            defaultSize: CGSize(width: 540, height: 460),
+                            defaultSize: YuewenMath.goldenWindowSize(width: 580),
                             initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
+                            spawnAnchorRect: modalAnchorRect,
+                            entranceStyle: .bookUnfold,
                             allowsBackgroundInteraction: true,
                             closeIdentifier: "dictionary.closeBtn",
                             onClose: { model.isDictionarySheetOpen = false }
@@ -86,8 +106,10 @@ public struct PrototypeRootView: View {
                             title: "全局检索",
                             subtitle: "LIBRARY & GLOSSARY",
                             minSize: CGSize(width: 340, height: 280),
-                            defaultSize: CGSize(width: 540, height: 440),
+                            defaultSize: YuewenMath.goldenWindowSize(width: 580),
                             initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
+                            spawnAnchorRect: modalAnchorRect,
+                            entranceStyle: .reticleZoom,
                             allowsBackgroundInteraction: true,
                             closeIdentifier: "globalSearch.closeBtn",
                             onClose: { model.isSearchSheetOpen = false }
@@ -101,10 +123,12 @@ public struct PrototypeRootView: View {
                         ResizableFloatingWindow(
                             windowID: "settings",
                             title: "账户与系统设置",
-                            subtitle: "ACCOUNT & BACKUP",
+                            subtitle: "EX LIBRIS · BACKUP",
                             minSize: CGSize(width: 380, height: 340),
-                            defaultSize: CGSize(width: 600, height: 540),
-                            initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
+                            defaultSize: YuewenMath.dinPageSize(width: 448),
+                            initialNormalizedOrigin: CGPoint(x: 0.44, y: 0.5),
+                            spawnAnchorRect: modalAnchorRect,
+                            entranceStyle: .scaleFromAnchor,
                             allowsBackgroundInteraction: true,
                             closeIdentifier: "settings.closeBtn",
                             onClose: { model.isBackupSettingsOpen = false }
@@ -135,6 +159,7 @@ public struct PrototypeRootView: View {
             if let openingBookDescriptor {
                 BookOpeningTransitionOverlay(
                     descriptor: openingBookDescriptor,
+                    palettePreset: model.palettePreset,
                     isDarkTheme: resolvedColorScheme == .dark,
                     phase: bookOpenPhase
                 )
@@ -213,9 +238,9 @@ public struct PrototypeRootView: View {
     private func applyLaunchVerificationSceneIfNeeded() async {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-YUEWEN_SCENE_DARK_FROST") {
-            model.backdropPreset = .deepNordicGlass
+            model.setPalettePreset(.emeraldApricot)
         } else if args.contains("-YUEWEN_SCENE_MIST_FROST") {
-            model.backdropPreset = .rainMistSlate
+            model.setBackdropPreset(.rainMistSlate)
         }
 
         if args.contains("-YUEWEN_SCENE_OPEN_MULTIPAGE") || args.contains("-YUEWEN_SCENE_SINGLE_HOVER") || args.contains("-YUEWEN_SCENE_PHRASE_HOVER") || args.contains("-YUEWEN_SCENE_RULER_CROSSPAGE") || args.contains("-YUEWEN_SCENE_ARC_EXTENDED") {
@@ -301,13 +326,13 @@ public struct PrototypeRootView: View {
         }
 
         bookTransitionTask = Task { @MainActor in
-            // 1. 封面掀开中途后台装填文档（消除纯黑等待闪白）
-            try? await Task.sleep(nanoseconds: 130_000_000)
+            // 1. 封面/散页拔起至中央时后台装填文档（确保中段 3D 转场清晰可感）
+            try? await Task.sleep(nanoseconds: 170_000_000)
             guard !Task.isCancelled else { return }
             loadAction()
 
-            // 2. 内页铺展就绪后切入超净阅读视图
-            try? await Task.sleep(nanoseconds: 310_000_000)
+            // 2. 内页铺展就绪后切入超净精装阅读视图
+            try? await Task.sleep(nanoseconds: 340_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(YuewenMotion.fluidMorph) {
                 model.isReaderActive = true

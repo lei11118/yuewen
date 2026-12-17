@@ -125,21 +125,21 @@ final class TextHighlightLayerView: UIView {
             ctx.fillPath()
         }
 
-        let selectionColor = UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 1.0)
-        ctx.setFillColor(selectionColor.withAlphaComponent(0.18).cgColor)
+        let selectionColor = UIColor(red: 0.898, green: 0.494, blue: 0.216, alpha: 1.0)
+        ctx.setFillColor(selectionColor.withAlphaComponent(0.20).cgColor)
         var firstRect: CGRect?
         var lastRect: CGRect?
         for box in activeSelectionBounds {
             let viewRect = transform.toOverlayRect(box)
             if firstRect == nil { firstRect = viewRect }
             lastRect = viewRect
-            let path = UIBezierPath(roundedRect: viewRect, cornerRadius: 2.5)
+            let path = UIBezierPath(rect: viewRect)
             ctx.addPath(path.cgPath)
             ctx.fillPath()
         }
 
         if showsSelectionHandles, let firstRect, let lastRect {
-            let handleRadius: CGFloat = 6.0
+            let handleRadius: CGFloat = 5.5
             ctx.setStrokeColor(selectionColor.cgColor)
             ctx.setFillColor(selectionColor.cgColor)
             ctx.setLineWidth(1.9)
@@ -152,8 +152,7 @@ final class TextHighlightLayerView: UIView {
             ctx.strokePath()
             let startKnobCenter = CGPoint(x: firstRect.minX, y: firstRect.minY - handleRadius)
             let startKnobPath = UIBezierPath(
-                roundedRect: CGRect(x: startKnobCenter.x - handleRadius, y: startKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2),
-                cornerRadius: 3.5
+                rect: CGRect(x: startKnobCenter.x - handleRadius, y: startKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
             )
             ctx.addPath(startKnobPath.cgPath)
             ctx.fillPath()
@@ -167,8 +166,7 @@ final class TextHighlightLayerView: UIView {
             ctx.strokePath()
             let endKnobCenter = CGPoint(x: lastRect.maxX, y: lastRect.maxY + handleRadius)
             let endKnobPath = UIBezierPath(
-                roundedRect: CGRect(x: endKnobCenter.x - handleRadius, y: endKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2),
-                cornerRadius: 3.5
+                rect: CGRect(x: endKnobCenter.x - handleRadius, y: endKnobCenter.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
             )
             ctx.addPath(endKnobPath.cgPath)
             ctx.fillPath()

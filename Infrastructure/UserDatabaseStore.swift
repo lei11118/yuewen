@@ -29,11 +29,14 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
     public var customBackdropFileName: String?
     public var backdropFrostDensity: Double
     public var rainIntensity: Double
+    public var palettePresetRaw: String
+    public var carvedMotifRaw: String
 
     enum CodingKeys: String, CodingKey {
         case engineKindRaw, openAIConfig, targetLanguage, sourceLanguageOverride
         case ocrLanguages, gesturePreferences
         case backdropPresetRaw, customBackdropFileName, backdropFrostDensity, rainIntensity
+        case palettePresetRaw, carvedMotifRaw
     }
 
     public init(
@@ -43,10 +46,12 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         sourceLanguageOverride: String = "auto",
         ocrLanguages: [String] = ["en-US", "zh-Hans"],
         gesturePreferences: PencilGesturePreferences = PencilGesturePreferences(),
-        backdropPresetRaw: String = BackdropPreset.pureFrostedWhite.rawValue,
+        backdropPresetRaw: String = BackdropPreset.deepNordicGlass.rawValue,
         customBackdropFileName: String? = nil,
         backdropFrostDensity: Double = 0.72,
-        rainIntensity: Double = 0.78
+        rainIntensity: Double = 0.78,
+        palettePresetRaw: String = YuewenPalettePreset.emeraldApricot.rawValue,
+        carvedMotifRaw: String = CarvedMotifKind.sunflower.rawValue
     ) {
         self.engineKindRaw = engineKindRaw
         self.openAIConfig = openAIConfig
@@ -58,6 +63,8 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         self.customBackdropFileName = customBackdropFileName
         self.backdropFrostDensity = backdropFrostDensity
         self.rainIntensity = rainIntensity
+        self.palettePresetRaw = palettePresetRaw
+        self.carvedMotifRaw = carvedMotifRaw
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,10 +79,14 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         gesturePreferences = try c.decodeIfPresent(PencilGesturePreferences.self, forKey: .gesturePreferences)
             ?? PencilGesturePreferences()
         backdropPresetRaw = try c.decodeIfPresent(String.self, forKey: .backdropPresetRaw)
-            ?? BackdropPreset.pureFrostedWhite.rawValue
+            ?? BackdropPreset.deepNordicGlass.rawValue
         customBackdropFileName = try c.decodeIfPresent(String.self, forKey: .customBackdropFileName)
         backdropFrostDensity = try c.decodeIfPresent(Double.self, forKey: .backdropFrostDensity) ?? 0.72
         rainIntensity = try c.decodeIfPresent(Double.self, forKey: .rainIntensity) ?? 0.78
+        palettePresetRaw = try c.decodeIfPresent(String.self, forKey: .palettePresetRaw)
+            ?? YuewenPalettePreset.emeraldApricot.rawValue
+        carvedMotifRaw = try c.decodeIfPresent(String.self, forKey: .carvedMotifRaw)
+            ?? CarvedMotifKind.sunflower.rawValue
     }
 }
 

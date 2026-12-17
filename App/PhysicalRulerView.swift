@@ -48,7 +48,7 @@ public struct PhysicalRulerOverlay: View {
                     HStack(spacing: 6) {
                         Image(systemName: "angle")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                            .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
                         Text(rulerState.formattedAngleText)
                             .font(.system(size: 13.5, weight: .bold, design: .monospaced))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
@@ -57,7 +57,8 @@ public struct PhysicalRulerOverlay: View {
                     .padding(.vertical, 6)
                     .background(
                         LiquidPuddleSurface(
-                            accentTint: YuewenTheme.Colors.swissCobalt,
+                            cornerRadius: YuewenMath.fib8,
+                            accentTint: YuewenTheme.Colors.sunflowerGold,
                             seed: 0x5255_4C45_5201
                         )
                     )
@@ -65,9 +66,16 @@ public struct PhysicalRulerOverlay: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("直尺角度 \(rulerState.formattedAngleText)")
                     .accessibilityIdentifier("ruler.angleBadge")
-                    .transition(.scale(scale: 0.78).combined(with: .opacity))
+                    .transition(.asymmetric(
+                        insertion: .offset(x: 68, y: -24).combined(with: .opacity),
+                        removal: .opacity
+                    ))
                     .position(clampedBadgePos)
                 }
+                .transition(.asymmetric(
+                    insertion: .offset(x: 96, y: -32).combined(with: .opacity),
+                    removal: .opacity
+                ))
                 .onAppear {
                     if rulerState.center == CGPoint(x: 520, y: 420) || !CGRect(origin: .zero, size: geo.size).contains(rulerState.center) {
                         rulerState.center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.52)

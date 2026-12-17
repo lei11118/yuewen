@@ -119,8 +119,8 @@ public struct HoverTranslationPopupsView: View {
                     .frame(minWidth: entry.width)
                     .background(
                         LiquidPuddleSurface(
-                            cornerRadius: 12,
-                            accentTint: YuewenTheme.Colors.aqueousCyan,
+                            cornerRadius: YuewenMath.fib8,
+                            accentTint: YuewenTheme.Colors.sunflowerGold,
                             seed: UInt64(9001 + idx),
                             clarity: .adaptive
                         )
@@ -269,6 +269,7 @@ public struct HoverTranslationPopupsView: View {
 
     private var speakButtonPill: some View {
         let isSpeakingSame = (lastSpokenText == lookup.spokenText)
+        let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
         return Button(action: onTapSpeak) {
             HStack(spacing: 3) {
                 Image(systemName: isSpeakingSame ? "speaker.wave.3.fill" : "speaker.wave.2")
@@ -276,12 +277,13 @@ public struct HoverTranslationPopupsView: View {
                 Text("轻捏朗读")
                     .font(.caption2.weight(.medium))
             }
-            .foregroundStyle(isSpeakingSame ? Color.white : YuewenTheme.Colors.swissCobalt)
+            .foregroundStyle(isSpeakingSame ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSpeakingSame ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.swissCobalt.opacity(0.12))
+                shape
+                    .fill(isSpeakingSame ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.sunflowerGold.opacity(0.14))
+                    .overlay(shape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.45), lineWidth: 0.8))
             )
             .frame(minHeight: 32)
             .contentShape(Rectangle())

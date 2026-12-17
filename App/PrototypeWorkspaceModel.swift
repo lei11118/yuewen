@@ -103,8 +103,10 @@ public final class PrototypeWorkspaceModel {
     public var openTabs: [OpenDocumentTab] = []
     public var activeTabID: String?
 
-    // 白色磨砂纹理 + 用户可自定义底图配置
-    public var backdropPreset: BackdropPreset = .pureFrostedWhite
+    // 深色优先双色主题、阴刻雕版植物选择与底图配置
+    public var backdropPreset: BackdropPreset = .deepNordicGlass
+    public var palettePreset: YuewenPalettePreset = .emeraldApricot
+    public var carvedMotif: CarvedMotifKind = .sunflower
     public var customBackdropFileName: String?
     public var backdropFrostDensity: Double = 0.72
     public var rainIntensity: Double = 0.78
@@ -282,12 +284,15 @@ public final class PrototypeWorkspaceModel {
             self.sourceLanguageOverride = storedPrefs.sourceLanguageOverride
             self.ocrLanguages = storedPrefs.ocrLanguages
             self.gesturePreferences = storedPrefs.gesturePreferences
-            self.backdropPreset = BackdropPreset(rawValue: storedPrefs.backdropPresetRaw) ?? .pureFrostedWhite
+            self.backdropPreset = BackdropPreset(rawValue: storedPrefs.backdropPresetRaw) ?? .deepNordicGlass
+            self.palettePreset = YuewenPalettePreset(rawValue: storedPrefs.palettePresetRaw) ?? .emeraldApricot
+            self.carvedMotif = CarvedMotifKind(rawValue: storedPrefs.carvedMotifRaw) ?? .sunflower
             self.customBackdropFileName = storedPrefs.customBackdropFileName
             self.backdropFrostDensity = storedPrefs.backdropFrostDensity
             self.rainIntensity = storedPrefs.rainIntensity
             self.defaultExportFolderName = AppPreferencesStore.defaultExportFolderDisplayName()
         }
+        YuewenTheme.activePalettePreset = self.palettePreset
 
         arcController.currentInkHex = brushHexColor
         loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
@@ -328,6 +333,34 @@ public final class PrototypeWorkspaceModel {
 
     public func setBackdropPreset(_ preset: BackdropPreset) {
         backdropPreset = preset
+        if preset == .deepNordicGlass {
+            if !palettePreset.isDarkFirst {
+                palettePreset = .emeraldApricot
+            }
+        } else if preset != .customPhoto {
+            if palettePreset.isDarkFirst {
+                palettePreset = .daylightEmerald
+            }
+        }
+        YuewenTheme.activePalettePreset = palettePreset
+        persistPreferences()
+    }
+
+    public func setPalettePreset(_ preset: YuewenPalettePreset) {
+        palettePreset = preset
+        YuewenTheme.activePalettePreset = preset
+        if preset.isDarkFirst {
+            if backdropPreset != .customPhoto {
+                backdropPreset = .deepNordicGlass
+            }
+        } else if backdropPreset == .deepNordicGlass {
+            backdropPreset = .warmParchmentFrost
+        }
+        persistPreferences()
+    }
+
+    public func setCarvedMotif(_ motif: CarvedMotifKind) {
+        carvedMotif = motif
         persistPreferences()
     }
 
@@ -353,7 +386,7 @@ public final class PrototypeWorkspaceModel {
         }
         customBackdropFileName = nil
         if backdropPreset == .customPhoto {
-            backdropPreset = .pureFrostedWhite
+            backdropPreset = palettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
         }
         customBackdropVersionToken += 1
         persistPreferences()
@@ -1540,7 +1573,9 @@ public final class PrototypeWorkspaceModel {
             backdropPresetRaw: backdropPreset.rawValue,
             customBackdropFileName: customBackdropFileName,
             backdropFrostDensity: backdropFrostDensity,
-            rainIntensity: rainIntensity
+            rainIntensity: rainIntensity,
+            palettePresetRaw: palettePreset.rawValue,
+            carvedMotifRaw: carvedMotif.rawValue
         )
     }
 
@@ -1551,7 +1586,10 @@ public final class PrototypeWorkspaceModel {
         sourceLanguageOverride = prefs.sourceLanguageOverride
         ocrLanguages = prefs.ocrLanguages
         gesturePreferences = prefs.gesturePreferences
-        backdropPreset = BackdropPreset(rawValue: prefs.backdropPresetRaw) ?? .pureFrostedWhite
+        backdropPreset = BackdropPreset(rawValue: prefs.backdropPresetRaw) ?? .deepNordicGlass
+        palettePreset = YuewenPalettePreset(rawValue: prefs.palettePresetRaw) ?? .emeraldApricot
+        carvedMotif = CarvedMotifKind(rawValue: prefs.carvedMotifRaw) ?? .sunflower
+        YuewenTheme.activePalettePreset = palettePreset
         customBackdropFileName = prefs.customBackdropFileName
         backdropFrostDensity = prefs.backdropFrostDensity
         rainIntensity = prefs.rainIntensity

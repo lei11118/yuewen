@@ -273,7 +273,7 @@ final class WorkspaceResponsivenessTests: XCTestCase {
         XCTAssertEqual(idleFramesAfter, idleFramesBefore, "阅读与胶囊界面空闲期绝不能触发 draw(in:) -> @Observable 无限刷新循环")
 
         let panels: [(String, AnyView)] = [
-            ("Home", AnyView(HomeLibraryView(model: model, onTapOpenDocuments: {}, onOpenBackdropSettings: {}, onOpenDictionary: {}, onOpenBackupSettings: {}))),
+            ("Home", AnyView(HomeLibraryView(model: model, onTapOpenDocuments: {}, onOpenBackdropSettings: { _ in }, onOpenDictionary: { _ in }, onOpenBackupSettings: { _ in }))),
             ("Reader", AnyView(FluidReaderStageView(model: model, onTapOpenDocumentPicker: {}, onExportPDFURL: { _ in }))),
             ("Backdrop", AnyView(BackdropSettingsView(model: model, onOpenBackupSettings: {}, onClose: {}))),
             ("Dictionary", AnyView(PersonalDictionarySheet(model: model))),

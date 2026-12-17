@@ -426,4 +426,37 @@ final class CommercialPlatformTests: XCTestCase {
         append32(cdSize); append32(cdOffset); append16(0)
         return archive
     }
+
+    @MainActor
+    func testDuotonePalettesMathProportionsAndCarvedMotifsRoundTrip() throws {
+        // 1. 黄金比例与纸张 √2 比例验证
+        let golden = YuewenMath.goldenWindowSize(width: 580)
+        XCTAssertEqual(golden.width / max(1, golden.height), YuewenMath.phi, accuracy: 0.02)
+        let din = YuewenMath.dinPageSize(width: 448)
+        XCTAssertEqual(din.height / max(1, din.width), YuewenMath.paperRatio, accuracy: 0.02)
+
+        // 2. 五大双色配色默认深色优先与完整分辨率验证
+        XCTAssertTrue(YuewenPalettePreset.emeraldApricot.isDarkFirst)
+        XCTAssertFalse(YuewenPalettePreset.daylightEmerald.isDarkFirst)
+        XCTAssertEqual(YuewenPalettePreset.allCases.count, 5)
+        XCTAssertEqual(CarvedMotifKind.allCases.count, 6)
+
+        // 3. 偏好兼容迁移解码（旧版 JSON 不含 palettePresetRaw / carvedMotifRaw 时自动回落默认值）
+        let legacyJSON = """
+        {
+          "engineKindRaw": "systemAppleTranslation",
+          "openAIConfig": { "baseURLString": "https://api.openai.com/v1", "model": "gpt-4o-mini" },
+          "targetLanguage": "zh-Hans",
+          "sourceLanguageOverride": "auto",
+          "ocrLanguages": ["en-US", "zh-Hans"],
+          "gesturePreferences": { "squeezeActionRaw": "arcPalette", "doubleTapActionRaw": "toggleEraser", "enableHoverNibPreview": true, "enableTwoFingerUndoThreeFingerRedo": true },
+          "backdropPresetRaw": "deepNordicGlass",
+          "backdropFrostDensity": 0.72,
+          "rainIntensity": 0.78
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(StoredBackupPreferences.self, from: legacyJSON)
+        XCTAssertEqual(decoded.palettePresetRaw, YuewenPalettePreset.emeraldApricot.rawValue)
+        XCTAssertEqual(decoded.carvedMotifRaw, CarvedMotifKind.sunflower.rawValue)
+    }
 }

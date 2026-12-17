@@ -175,7 +175,7 @@ public struct ArcToolPaletteOverlayView: View {
     private static var discFill: Color { YuewenTheme.Colors.elevatedCard }
     private static var discStroke: Color { YuewenTheme.Colors.strongBorder }
     private static var hoverFill: Color { YuewenTheme.Colors.botanicalVeil }
-    private static var activeFill: Color { YuewenTheme.Colors.botanicalEmerald }
+    private static var activeFill: Color { Color(red: 0.067, green: 0.278, blue: 0.192) }
 
     public init(
         controller: ArcPaletteController,
@@ -299,7 +299,12 @@ public struct ArcToolPaletteOverlayView: View {
         isSelected: Bool
     ) -> some View {
         let d = ArcPaletteStateMachine.discDiameter
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let shape = ArchitecturalChamferShape(
+            topLeading: 1,
+            topTrailing: YuewenMath.fib8,
+            bottomTrailing: 1,
+            bottomLeading: YuewenMath.fib5
+        )
         Button {
             guard revealed else { return }
             controller.triggerSelectionFeedback()
@@ -311,8 +316,8 @@ public struct ArcToolPaletteOverlayView: View {
                     .frame(width: d, height: d)
                     .overlay(
                         shape.strokeBorder(
-                            isHovered || isSelected ? Self.activeFill : Self.discStroke,
-                            lineWidth: isHovered ? 1.6 : 0.9
+                            isHovered || isSelected ? YuewenTheme.Colors.sunflowerGold : Self.discStroke,
+                            lineWidth: isHovered || isSelected ? 1.5 : 1.0
                         )
                     )
 
@@ -327,7 +332,7 @@ public struct ArcToolPaletteOverlayView: View {
         .disabled(!revealed)
         .scaleEffect(revealed ? (isHovered ? 1.12 : 1.0) : 0.35)
         .opacity(revealed ? 1.0 : 0.0)
-        .animation(.spring(response: 0.20, dampingFraction: 0.74), value: revealed)
+        .animation(.spring(response: 0.20, dampingFraction: 0.74).delay(Double(slot.index) * 0.015), value: revealed)
         .animation(.easeOut(duration: 0.10), value: isHovered)
         .animation(.easeOut(duration: 0.12), value: isSelected)
     }
@@ -340,7 +345,12 @@ public struct ArcToolPaletteOverlayView: View {
         let d = ArcPaletteStateMachine.discDiameter
         let disabledAction = (slot.kind == .undo && !controller.canUndo) || (slot.kind == .redo && !controller.canRedo)
         let isOuterActive = (slot.kind == .rulerToggle && controller.rulerActive)
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let shape = ArchitecturalChamferShape(
+            topLeading: 1,
+            topTrailing: YuewenMath.fib8,
+            bottomTrailing: 1,
+            bottomLeading: YuewenMath.fib5
+        )
 
         Button {
             guard !disabledAction else { return }
@@ -357,8 +367,8 @@ public struct ArcToolPaletteOverlayView: View {
                     .frame(width: d, height: d)
                     .overlay(
                         shape.strokeBorder(
-                            (isOuterActive || (isHovered && !disabledAction)) ? Self.activeFill : Self.discStroke,
-                            lineWidth: (isHovered || isOuterActive) && !disabledAction ? 1.5 : 0.9
+                            (isOuterActive || (isHovered && !disabledAction)) ? YuewenTheme.Colors.sunflowerGold : Self.discStroke,
+                            lineWidth: (isHovered || isOuterActive) && !disabledAction ? 1.5 : 1.0
                         )
                     )
 
@@ -379,7 +389,7 @@ public struct ArcToolPaletteOverlayView: View {
 
     @ViewBuilder
     private func innerGlyph(for kind: ArcPaletteSlotKind, isSelected: Bool) -> some View {
-        let inkColor = isSelected ? Color.white : YuewenTheme.Colors.primaryText
+        let inkColor = isSelected ? Color(red: 0.984, green: 0.941, blue: 0.882) : YuewenTheme.Colors.primaryText
         switch kind {
         case .fountainPen:
             // 视频经典双叉钢笔尖 ∧
@@ -422,10 +432,10 @@ public struct ArcToolPaletteOverlayView: View {
                     .stroke(inkColor, lineWidth: 1.4)
                     .frame(width: 9.5, height: 9.5)
                     .offset(x: -3, y: -2.5)
-                RoundedRectangle(cornerRadius: 2)
+                Rectangle()
                     .fill(isSelected ? Self.activeFill : Self.discFill)
                     .frame(width: 10, height: 10)
-                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(inkColor, lineWidth: 1.4))
+                    .overlay(Rectangle().stroke(inkColor, lineWidth: 1.4))
                     .offset(x: 2.5, y: 2.5)
             }
             .frame(width: 17, height: 17)
@@ -442,7 +452,7 @@ public struct ArcToolPaletteOverlayView: View {
 
     @ViewBuilder
     private func outerGlyph(for kind: ArcPaletteOuterSlotKind, disabled: Bool, active: Bool) -> some View {
-        let fg = active ? Color.white : YuewenTheme.Colors.primaryText.opacity(disabled ? 0.28 : 0.92)
+        let fg = active ? Color(red: 0.984, green: 0.941, blue: 0.882) : YuewenTheme.Colors.primaryText.opacity(disabled ? 0.28 : 0.92)
         switch kind {
         case .undo:
             Image(systemName: "arrow.uturn.backward")

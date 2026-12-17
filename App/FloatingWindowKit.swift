@@ -1,9 +1,15 @@
 import SwiftUI
 import UIKit
 
-/// V5.0 液态可移动/可缩放浮窗容器：
-/// - 静止时呈现克制的半液化玻璃，拖拽移动或缩放时 `RigidToLiquidMorphSurface` 动画进入完整摊平液态水滴形变状态（带拖尾粘性剪切 `shear`）；
-/// - 全局所有浮窗（翻译详情、自由编辑、全文检索、个人词典、设置与背景定制度）皆可自由拖动位置并从右下角调整尺寸。
+public enum WindowEntranceStyle: Sendable {
+    case scaleFromAnchor
+    case bookUnfold
+    case reticleZoom
+}
+
+/// V8.0 黄金比例尖角可移动/可缩放浮窗容器：
+/// - 严格使用非对称斐波那契斜切棱角（`ArchitecturalChamferShape`）与 1pt 双层结构边线；
+/// - 支持从被点击按钮锚点坐标处差异化飞入展开（翻开展开 / 准星缩放 / 锚点弹入）。
 public struct ResizableFloatingWindow<Content: View>: View {
     public let windowID: String
     public let title: String
@@ -11,6 +17,8 @@ public struct ResizableFloatingWindow<Content: View>: View {
     public let minSize: CGSize
     public let defaultSize: CGSize
     public let initialNormalizedOrigin: CGPoint?
+    public let spawnAnchorRect: CGRect?
+    public let entranceStyle: WindowEntranceStyle
     public let allowsBackgroundInteraction: Bool
     public let closeIdentifier: String?
     public let onClose: () -> Void
@@ -31,8 +39,10 @@ public struct ResizableFloatingWindow<Content: View>: View {
         title: String,
         subtitle: String? = nil,
         minSize: CGSize = CGSize(width: 300, height: 220),
-        defaultSize: CGSize = CGSize(width: 540, height: 420),
+        defaultSize: CGSize = CGSize(width: 560, height: 346),
         initialNormalizedOrigin: CGPoint? = nil,
+        spawnAnchorRect: CGRect? = nil,
+        entranceStyle: WindowEntranceStyle = .scaleFromAnchor,
         allowsBackgroundInteraction: Bool = true,
         closeIdentifier: String? = nil,
         onClose: @escaping () -> Void,
@@ -44,6 +54,8 @@ public struct ResizableFloatingWindow<Content: View>: View {
         self.minSize = minSize
         self.defaultSize = defaultSize
         self.initialNormalizedOrigin = initialNormalizedOrigin
+        self.spawnAnchorRect = spawnAnchorRect
+        self.entranceStyle = entranceStyle
         self.allowsBackgroundInteraction = allowsBackgroundInteraction
         self.closeIdentifier = closeIdentifier
         self.onClose = onClose
@@ -87,18 +99,18 @@ public struct ResizableFloatingWindow<Content: View>: View {
                     // 顶部液态抓握标题栏（将拖拽热区与右侧关闭键严格拆分，防止遮挡/吞并关闭点击事件）
                     HStack(spacing: 8) {
                         HStack(spacing: 10) {
-                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                .fill(YuewenTheme.Colors.swissCobalt)
-                                .frame(width: 24, height: 4)
+                            Rectangle()
+                                .fill(YuewenTheme.Colors.sunflowerGold)
+                                .frame(width: 18, height: 3)
 
                             Text(title)
-                                .font(.system(size: 13.5, weight: .bold))
+                                .font(YuewenFonts.displaySerif(size: 14, bold: true))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 .lineLimit(1)
 
                             if let subtitle, !subtitle.isEmpty {
                                 Text("· \(subtitle)")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(YuewenFonts.humanistUI(size: 10.5, weight: .semibold))
                                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                     .lineLimit(1)
                             }
@@ -140,16 +152,17 @@ public struct ResizableFloatingWindow<Content: View>: View {
                         )
 
                         Button(action: onClose) {
+                            let closeShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: YuewenMath.fib5, bottomTrailing: 0, bottomLeading: 3)
                             Image(systemName: "xmark")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 .frame(width: 28, height: 28)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .fill(Color.primary.opacity(0.08))
+                                    closeShape
+                                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.9))
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .strokeBorder(YuewenTheme.Colors.hairlineBorder.opacity(0.55), lineWidth: 0.6)
+                                            closeShape
+                                                .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.9)
                                         )
                                 )
                                 .frame(width: 40, height: 40)
@@ -162,7 +175,7 @@ public struct ResizableFloatingWindow<Content: View>: View {
                     .padding(.leading, 16)
                     .padding(.trailing, 8)
                     .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.08))
+                    .background(YuewenTheme.Colors.botanicalVeil.opacity(0.45))
 
                     SwissRule(weight: 0.8)
 
@@ -175,7 +188,7 @@ public struct ResizableFloatingWindow<Content: View>: View {
                 .background(
                     RigidToLiquidMorphSurface(
                         morphProgress: activeMorph,
-                        cornerRadius: 20,
+                        cornerRadius: YuewenMath.fib13,
                         shear: isActivelyMoving ? liveDragDelta : smoothedShear,
                         accentTint: YuewenTheme.Colors.swissCobalt,
                         rainSeed: UInt64(abs(windowID.hashValue)),
@@ -207,9 +220,22 @@ public struct ResizableFloatingWindow<Content: View>: View {
                                 }
                         )
                 }
-                .scaleEffect(hasAppeared ? 1.0 : 0.96)
+                .scaleEffect(hasAppeared ? 1.0 : (entranceStyle == .reticleZoom ? 0.56 : 0.72))
+                .rotation3DEffect(
+                    .degrees(hasAppeared ? 0 : (entranceStyle == .bookUnfold ? -28 : 0)),
+                    axis: (x: 0, y: 1, z: 0),
+                    anchor: .leading,
+                    perspective: 0.55
+                )
                 .opacity(hasAppeared ? 1.0 : 0.0)
-                .offset(x: effectiveX, y: effectiveY)
+                .offset(
+                    x: hasAppeared
+                        ? effectiveX
+                        : (spawnAnchorRect.map { $0.midX - geo.frame(in: .global).minX - clampedWidth * 0.5 } ?? effectiveX),
+                    y: hasAppeared
+                        ? effectiveY
+                        : (spawnAnchorRect.map { $0.midY - geo.frame(in: .global).minY - clampedHeight * 0.25 } ?? (effectiveY - 22))
+                )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("window.\(windowID)")
             }

@@ -180,7 +180,7 @@ public struct BackupRestoreReport: Hashable, Sendable {
     }
 }
 
-/// V5.0 白色磨砂纹理下的用户可自定义底图预设（硬质玻璃与液态水滴组件的光学底层画布）。
+/// 白色磨砂纹理下的底层画布预设（兼容持久化的底图配置）。
 public enum BackdropPreset: String, CaseIterable, Codable, Identifiable, Sendable {
     case pureFrostedWhite = "pureFrostedWhite"
     case rainMistSlate = "rainMistSlate"
@@ -192,11 +192,80 @@ public enum BackdropPreset: String, CaseIterable, Codable, Identifiable, Sendabl
 
     public var title: String {
         switch self {
-        case .pureFrostedWhite: return "素白磨砂"
-        case .rainMistSlate: return "雨雾青灰"
-        case .warmParchmentFrost: return "晨雾宣纸"
-        case .deepNordicGlass: return "深海冷玻"
-        case .customPhoto: return "自定义底图"
+        case .pureFrostedWhite: return "素白纸感"
+        case .rainMistSlate: return "竹雾石青"
+        case .warmParchmentFrost: return "杏宣微光"
+        case .deepNordicGlass: return "深林松墨"
+        case .customPhoto: return "自选映衬"
+        }
+    }
+}
+
+/// 跃文 V8.0 · 严选双色建筑级配色预设（深色优先，墨绿配微橙杏白为默认惊艳双色）。
+public enum YuewenPalettePreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case emeraldApricot = "emeraldApricot"
+    case obsidianVermilion = "obsidianVermilion"
+    case espressoAmber = "espressoAmber"
+    case indigoCeladon = "indigoCeladon"
+    case daylightEmerald = "daylightEmerald"
+
+    public var id: String { rawValue }
+
+    public var isDarkFirst: Bool {
+        self != .daylightEmerald
+    }
+
+    public var title: String {
+        switch self {
+        case .emeraldApricot: return "墨绿 · 暖杏白"
+        case .obsidianVermilion: return "玄青 · 银朱宣"
+        case .espressoAmber: return "沉香 · 蜜蜡白"
+        case .indigoCeladon: return "深靛 · 月见白"
+        case .daylightEmerald: return "晴杏 · 松青墨"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .emeraldApricot: return "深林松墨绿 × 微橙象牙白 · 默认双色典藏"
+        case .obsidianVermilion: return "极夜玄青黑 × 温润朱宣白 · 锋锐金石气"
+        case .espressoAmber: return "旧木胡桃褐 × 暖蜜蜡纸白 · 古籍藏书感"
+        case .indigoCeladon: return "石青深矿靛 × 月光青白釉 · 冷峻书卷气"
+        case .daylightEmerald: return "暖杏日光白 × 深翠松烟墨 · 明室对读"
+        }
+    }
+}
+
+/// 跃文 V8.0 · 深色雕版阴刻镂空植物/数理意象（统一镂空透光语言）。
+public enum CarvedMotifKind: String, CaseIterable, Codable, Identifiable, Sendable {
+    case sunflower = "sunflower"
+    case lily = "lily"
+    case plumBlossom = "plumBlossom"
+    case camellia = "camellia"
+    case pineNeedles = "pineNeedles"
+    case astrolabe = "astrolabe"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .sunflower: return "金葵"
+        case .lily: return "山百合"
+        case .plumBlossom: return "疏寒梅"
+        case .camellia: return "折山茶"
+        case .pineNeedles: return "岁寒松"
+        case .astrolabe: return "黄道仪"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .sunflower: return "斐波那契 137.5° 葵瓣镂空"
+        case .lily: return "幽谷折棱百合 · 剑叶流光"
+        case .plumBlossom: return "宋漆冷梅疏枝 · 棱角剪刻"
+        case .camellia: return "建筑叠阶山茶 · 重冠几何"
+        case .pineNeedles: return "劲直松针簇影 · 松鳞矩阵"
+        case .astrolabe: return "黄道星盘刻环 · 黄金分度"
         }
     }
 }

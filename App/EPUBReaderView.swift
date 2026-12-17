@@ -1,10 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// 跃文 V7.0 · 超净 EPUB 原生书卷阅读器：
-/// - 仿真实打开书本的素瓷白绿版心（大圆矩形纸页 + 典雅衬线排印），默认零冗余顶栏、零侧栏遮挡；
-/// - 轻触页脚章回微标可随需唤出轻量浮动目录与字号排版窗；
-/// - 手指长按或拖选任意英文/中文段落即时唤出绿意毛玻璃词句译注动作条。
+/// 跃文 V8.0 · 精装实书翻阅感 EPUB 原生书卷阅读器：
+/// - 置身深墨绿桌面之上，外露深林织布硬壳外封边（5pt）、朱橙线脊装订暗纹、微错书口切页厚度与微橙暖杏书页纸面；
+/// - 内页版心恪守零多余控件的“翻开精装本的干净”，正文采用深松墨绿印刷字墨与衬线优雅行距。
 public struct EPUBReaderView: View {
     @Bindable var model: PrototypeWorkspaceModel
     @State private var showTOCFloatingWindow: Bool = false
@@ -28,39 +27,39 @@ public struct EPUBReaderView: View {
                     ScrollView {
                         if let ch = currentChapter {
                             VStack(alignment: .leading, spacing: 20) {
-                                // 极简书页顶部留白引标（非工具栏，如同实体印刷书版眉）
+                                // 极简书页顶部留白引标（如同实体印刷精装书版眉）
                                 HStack(spacing: 8) {
                                     Text(book.title)
-                                        .font(.system(size: 11.5, weight: .semibold, design: .serif))
-                                        .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.85))
+                                        .font(YuewenFonts.displaySerif(size: 11.5, bold: true))
+                                        .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
                                         .lineLimit(1)
                                     Spacer()
                                     if !book.author.isEmpty {
                                         Text(book.author)
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.75))
+                                            .font(YuewenFonts.manuscriptHand(size: 11, italic: true))
+                                            .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
                                     }
                                 }
 
-                                // 章节题头（素雅植物金线点缀）
+                                // 章节题头（微橙装订饰线点缀）
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(String(format: "CHAPTER %02d", safeIdx + 1))
-                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                        .tracking(1.1)
-                                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                                        .font(YuewenFonts.humanistUI(size: 10.5, weight: .bold))
+                                        .tracking(1.4)
+                                        .foregroundStyle(YuewenTheme.PaperLedger.marginOrangeRule)
 
                                     Text(ch.title)
                                         .font(.system(size: 26, weight: .bold, design: model.epubUseSerifFont ? .serif : .default))
-                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                        .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
                                         .fixedSize(horizontal: false, vertical: true)
 
-                                    HStack(spacing: 6) {
-                                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                            .fill(YuewenTheme.Colors.botanicalEmerald)
-                                            .frame(width: 28, height: 2.5)
-                                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                            .fill(YuewenTheme.Colors.sunflowerGold.opacity(0.8))
-                                            .frame(width: 8, height: 2.5)
+                                    HStack(spacing: 4) {
+                                        Rectangle()
+                                            .fill(YuewenTheme.PaperLedger.spineLeather)
+                                            .frame(width: 34, height: 2.5)
+                                        Rectangle()
+                                            .fill(YuewenTheme.PaperLedger.marginOrangeRule)
+                                            .frame(width: 10, height: 2.5)
                                     }
                                     .padding(.top, 2)
                                 }
@@ -77,7 +76,7 @@ public struct EPUBReaderView: View {
                                     SelectableEditorialTextView(
                                         text: para,
                                         font: uiFont,
-                                        textColor: UIColor(YuewenTheme.Colors.primaryText),
+                                        textColor: UIColor(YuewenTheme.PaperLedger.inkPrimary),
                                         lineSpacing: 8.5,
                                         onTranslateSelection: { snippet, fullCtx in
                                             model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: ch.index)
@@ -106,7 +105,7 @@ public struct EPUBReaderView: View {
 
                                 // 印书书脚：纤细底线 + 上下章切换 + 轻点呼出目录/字号调节
                                 VStack(spacing: 12) {
-                                    SwissRule(weight: 0.8, color: YuewenTheme.Colors.hairlineBorder)
+                                    SwissRule(weight: 0.8, color: YuewenTheme.PaperLedger.inkSecondary.opacity(0.28))
 
                                     HStack {
                                         Button {
@@ -116,13 +115,22 @@ public struct EPUBReaderView: View {
                                             }
                                         } label: {
                                             Label("上一章", systemImage: "chevron.left")
+                                                .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(safeIdx == 0 ? YuewenTheme.PaperLedger.inkSecondary.opacity(0.45) : YuewenTheme.PaperLedger.inkPrimary)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                                                        .strokeBorder(YuewenTheme.PaperLedger.inkSecondary.opacity(0.45), lineWidth: 0.9)
+                                                )
                                         }
                                         .disabled(safeIdx == 0)
-                                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                                        .buttonStyle(.plain)
                                         .accessibilityIdentifier("epub.prevChapter")
 
                                         Spacer()
 
+                                        let tabShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
                                         HStack(spacing: 8) {
                                             Button {
                                                 withAnimation(YuewenMotion.windowPresent) {
@@ -130,14 +138,12 @@ public struct EPUBReaderView: View {
                                                 }
                                             } label: {
                                                 Text("第 \(safeIdx + 1) / \(max(1, chapters.count)) 章 · 目录")
-                                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                                                    .font(YuewenFonts.manuscriptHand(size: 12, italic: false))
+                                                    .foregroundStyle(YuewenTheme.PaperLedger.spineLeather)
                                                     .padding(.horizontal, 10)
                                                     .padding(.vertical, 5)
-                                                    .background(
-                                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                            .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.7))
-                                                    )
+                                                    .background(tabShape.fill(YuewenTheme.PaperLedger.paperUnderSheet))
+                                                    .overlay(tabShape.strokeBorder(YuewenTheme.PaperLedger.inkSecondary.opacity(0.4), lineWidth: 0.8))
                                             }
                                             .buttonStyle(.plain)
                                             .accessibilityIdentifier("epub.tocToggle")
@@ -149,12 +155,10 @@ public struct EPUBReaderView: View {
                                             } label: {
                                                 Image(systemName: "textformat.size")
                                                     .font(.system(size: 12, weight: .semibold))
-                                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                                    .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
                                                     .frame(width: 30, height: 28)
-                                                    .background(
-                                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                            .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.55))
-                                                    )
+                                                    .background(tabShape.fill(YuewenTheme.PaperLedger.paperUnderSheet))
+                                                    .overlay(tabShape.strokeBorder(YuewenTheme.PaperLedger.inkSecondary.opacity(0.4), lineWidth: 0.8))
                                             }
                                             .buttonStyle(.plain)
                                             .accessibilityLabel("调整字号与字体")
@@ -169,9 +173,17 @@ public struct EPUBReaderView: View {
                                             }
                                         } label: {
                                             Label("下一章", systemImage: "chevron.right")
+                                                .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(YuewenTheme.PaperLedger.paperBase)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    tabShape.fill(YuewenTheme.PaperLedger.spineLeather)
+                                                        .overlay(tabShape.strokeBorder(YuewenTheme.PaperLedger.marginOrangeRule.opacity(0.6), lineWidth: 0.9))
+                                                )
                                         }
                                         .disabled(safeIdx >= chapters.count - 1)
-                                        .buttonStyle(SwissButtonStyle(.primary, compact: true))
+                                        .buttonStyle(.plain)
                                         .accessibilityIdentifier("epub.nextChapter")
                                     }
                                 }
@@ -179,22 +191,39 @@ public struct EPUBReaderView: View {
                             .padding(.horizontal, isWide ? 56 : 26)
                             .padding(.vertical, 42)
                             .frame(maxWidth: 740, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .fill(YuewenTheme.Colors.porcelainSurface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 1.0)
-                                    )
-                                    .shadow(
-                                        color: Color.black.opacity(0.04),
-                                        radius: 3,
-                                        x: 0,
-                                        y: 1.5
-                                    )
-                            )
-                            .padding(.horizontal, isWide ? 36 : 14)
-                            .padding(.vertical, 28)
+                            .background {
+                                // 精装开卷拟物化实体框架：硬壳墨绿包边 + 左侧装订竖脊橙线 + 切页层叠厚纸页
+                                let sheetShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 2, bottomLeading: 1)
+                                ZStack(alignment: .leading) {
+                                    // 外围精装布面硬封壳
+                                    sheetShape
+                                        .fill(YuewenTheme.PaperLedger.spineLeather)
+                                        .overlay(sheetShape.strokeBorder(YuewenTheme.PaperLedger.spineOrangeBand.opacity(0.55), lineWidth: 1.2))
+                                        .padding(-6)
+
+                                    // 右侧底层厚书页边缘阶层
+                                    sheetShape
+                                        .fill(YuewenTheme.PaperLedger.paperDeepEdge)
+                                        .offset(x: 4, y: 3)
+
+                                    // 温润微橙暖杏色精装书页纸心
+                                    sheetShape
+                                        .fill(Color(red: 0.988, green: 0.957, blue: 0.902))
+                                        .overlay(
+                                            sheetShape.strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.55), lineWidth: 1.0)
+                                        )
+
+                                    // 左侧书脊锁线缝隙线
+                                    Rectangle()
+                                        .fill(YuewenTheme.PaperLedger.marginOrangeRule.opacity(0.35))
+                                        .frame(width: 1.5)
+                                        .padding(.leading, 10)
+                                        .padding(.vertical, 14)
+                                }
+                                .shadow(color: Color.black.opacity(0.32), radius: 5, x: 2, y: 3)
+                            }
+                            .padding(.horizontal, isWide ? 42 : 18)
+                            .padding(.vertical, 32)
                             .frame(maxWidth: .infinity)
                         }
                     }

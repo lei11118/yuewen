@@ -1,63 +1,94 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 极简平面 1/4 金葵花（移动触发实时光变色效）
+// MARK: - 锚点坐标追踪系统（区分不同按钮起源动效）
 
-/// 首页右下角 1/4 极简平面金葵花：
-/// - 采用边界分明的平面植物几何线描与叠色花瓣，彻底摒弃厚重糊边；
-/// - 轻扫、拖移或页面交互/开书退场移动时，沿花盘扫掠实时「光变色」色带（深林翠 → 清润青瓷 → 晨曦琥珀金），灵动生辉；
-/// - 纯原生矢量 `Canvas` 绘制，零后台空转与着色器编译停顿。
+public struct YuewenAnchorRectsKey: PreferenceKey {
+    public static var defaultValue: [String: CGRect] = [:]
+    public static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+public extension View {
+    func trackYuewenAnchor(_ id: String, in coordinateSpace: CoordinateSpace = .global) -> some View {
+        background(
+            GeometryReader { geo in
+                Color.clear.preference(key: YuewenAnchorRectsKey.self, value: [id: geo.frame(in: coordinateSpace)])
+            }
+        )
+    }
+}
+
+// MARK: - 极简深色镂空雕版植物 & 数理意象（在深色板上扣出透光剪影 · 移步换光变色）
+
+/// 首页右下角 1/4 深色雕版镂空透光画板：
+/// - 在深色矿石底板上以真正阴刻掏空（`destinationOut`）切削出锐利植物与数理几何镂空，底部衬以流转变化的光带箔层；
+/// - 统一视觉语言支持 6 种意象：`金葵` / `山百合` / `疏寒梅` / `折山茶` / `岁寒松` / `黄道仪`；
+/// - 切换意象触发机械快门光闸转场（`shutterIris`），拖拽、悬停、换签或开书退场实时触发光带色相漂移。
 public struct GoldenSunflower3DView: View {
+    public let motif: CarvedMotifKind
+    public let palettePreset: YuewenPalettePreset
     public let isDarkTheme: Bool
     public let interactionPulse: Int
     public let isGlidingAway: Bool
     public var onTapFlower: (() -> Void)? = nil
 
-    @State private var lightPhase: Double = 0.18
+    @State private var lightPhase: Double = 0.22
     @State private var tiltOffset: CGSize = .zero
     @State private var extraRotationDeg: Double = 0.0
+    @State private var shutterProgress: CGFloat = 0.0
+    @State private var displayedMotif: CarvedMotifKind
 
     public init(
-        isDarkTheme: Bool,
+        motif: CarvedMotifKind = .sunflower,
+        palettePreset: YuewenPalettePreset = .emeraldApricot,
+        isDarkTheme: Bool = true,
         interactionPulse: Int,
         isGlidingAway: Bool,
         onTapFlower: (() -> Void)? = nil
     ) {
+        self.motif = motif
+        self.palettePreset = palettePreset
         self.isDarkTheme = isDarkTheme
         self.interactionPulse = interactionPulse
         self.isGlidingAway = isGlidingAway
         self.onTapFlower = onTapFlower
+        self._displayedMotif = State(initialValue: motif)
     }
 
     public var body: some View {
-        let shiftPhase = isGlidingAway ? lightPhase + 0.65 : lightPhase
-        let tiltAngle = Double(tiltOffset.width - tiltOffset.height) * 0.055 + extraRotationDeg
+        let shiftPhase = isGlidingAway ? lightPhase + 0.72 : lightPhase
+        let tiltAngle = Double(tiltOffset.width - tiltOffset.height) * 0.045 + extraRotationDeg
 
-        MinimalistSunflowerVectorCanvas(
-            isDarkTheme: isDarkTheme,
-            lightPhase: shiftPhase,
-            petalRotationDegrees: tiltAngle + (isGlidingAway ? 18.0 : 0.0)
-        )
+        ZStack {
+            CarvedPlateMotifCanvas(
+                motif: displayedMotif,
+                palettePreset: palettePreset,
+                isDarkTheme: isDarkTheme,
+                lightPhase: shiftPhase,
+                rotationDegrees: tiltAngle + (isGlidingAway ? 14.0 : 0.0),
+                shutterProgress: shutterProgress
+            )
+        }
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { val in
-                    // 手指或 Pencil 滑移时触发实时位置与色彩光线流转偏移
                     let dx = max(-70, min(70, val.translation.width))
                     let dy = max(-70, min(70, val.translation.height))
                     tiltOffset = CGSize(width: dx, height: dy)
-                    let normShift = Double(val.location.x + val.location.y) * 0.0022
-                    lightPhase = normShift
+                    lightPhase = Double(val.location.x + val.location.y) * 0.0024
                 }
                 .onEnded { val in
                     let isTap = hypot(val.translation.width, val.translation.height) < 8
                     withAnimation(YuewenMotion.sunflowerGlide) {
                         tiltOffset = .zero
                         if isTap {
-                            extraRotationDeg += 14.0
-                            lightPhase += 0.38
+                            extraRotationDeg += 11.0
+                            lightPhase += 0.42
                         } else {
-                            lightPhase += 0.22
+                            lightPhase += 0.25
                         }
                     }
                     if isTap {
@@ -67,180 +98,479 @@ public struct GoldenSunflower3DView: View {
         )
         .onChange(of: interactionPulse) { _, newVal in
             withAnimation(YuewenMotion.sunflowerGlide) {
-                extraRotationDeg += (newVal % 2 == 0) ? 10.0 : -7.0
-                lightPhase += 0.32
+                extraRotationDeg += (newVal % 2 == 0) ? 9.0 : -6.0
+                lightPhase += 0.34
+            }
+        }
+        .onChange(of: motif) { _, newMotif in
+            guard newMotif != displayedMotif else { return }
+            withAnimation(YuewenMotion.shutterIris) {
+                shutterProgress = 1.0
+                lightPhase += 0.28
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                displayedMotif = newMotif
+                withAnimation(YuewenMotion.shutterIris) {
+                    shutterProgress = 0.0
+                    lightPhase += 0.24
+                }
             }
         }
         .offset(
-            x: isGlidingAway ? 220 : tiltOffset.width * 0.14,
-            y: isGlidingAway ? 160 : tiltOffset.height * 0.14
+            x: isGlidingAway ? 220 : tiltOffset.width * 0.12,
+            y: isGlidingAway ? 160 : tiltOffset.height * 0.12
         )
-        .rotationEffect(.degrees(isGlidingAway ? 16 : 0), anchor: .bottomTrailing)
+        .rotationEffect(.degrees(isGlidingAway ? 14 : 0), anchor: .bottomTrailing)
         .scaleEffect(isGlidingAway ? 0.88 : 1.0, anchor: .bottomTrailing)
         .opacity(isGlidingAway ? 0.0 : 1.0)
         .animation(YuewenMotion.sunflowerGlide, value: isGlidingAway)
-        .accessibilityLabel("金葵花极简植物插画")
+        .accessibilityLabel("深色镂空雕版：\(displayedMotif.title)")
         .accessibilityIdentifier("home.sunflower3D")
     }
 }
 
-private struct MinimalistSunflowerVectorCanvas: View, @MainActor Animatable {
+private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
+    let motif: CarvedMotifKind
+    let palettePreset: YuewenPalettePreset
     let isDarkTheme: Bool
     var lightPhase: Double
-    var petalRotationDegrees: Double
+    var rotationDegrees: Double
+    var shutterProgress: CGFloat
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(lightPhase, petalRotationDegrees) }
+    var animatableData: AnimatablePair<Double, AnimatablePair<Double, CGFloat>> {
+        get { AnimatablePair(lightPhase, AnimatablePair(rotationDegrees, shutterProgress)) }
         set {
             lightPhase = newValue.first
-            petalRotationDegrees = newValue.second
+            rotationDegrees = newValue.second.first
+            shutterProgress = newValue.second.second
         }
     }
 
     var body: some View {
+        let tokens = YuewenPaletteTokens.resolve(palettePreset)
+
         Canvas { ctx, size in
-            // 花心基准点锚定画布右下角点，向外展开标准的 1/4 象限植物图形
-            let center = CGPoint(x: size.width - 10, y: size.height - 10)
+            guard size.width > 20, size.height > 20 else { return }
+            let center = CGPoint(x: size.width - 12, y: size.height - 12)
             let maxRadius = min(size.width, size.height) * 0.90
-            let rotRad = petalRotationDegrees * .pi / 180.0
+            let rotRad = rotationDegrees * .pi / 180.0
 
-            // 1. 极简建筑感同心标尺弧线（境界分明，配合植物比例美学）
-            let ringRadii: [CGFloat] = [maxRadius * 0.42, maxRadius * 0.62, maxRadius * 0.82, maxRadius * 0.98]
-            for (idx, r) in ringRadii.enumerated() {
-                var arc = Path()
-                arc.addArc(center: center, radius: r, startAngle: .degrees(178), endAngle: .degrees(272), clockwise: false)
-                let color = iridescentColor(at: Double(idx) * 0.25 + lightPhase, isDark: isDarkTheme)
-                    .opacity(idx == 2 ? 0.34 : 0.18)
-                let style = (idx == 1)
-                    ? StrokeStyle(lineWidth: 1.0, dash: [5, 7])
-                    : StrokeStyle(lineWidth: 0.9)
-                ctx.stroke(arc, with: .color(color), style: style)
-            }
+            // Step 1: 底层流转箔光板（透过上方深色雕版的镂空窗口透出鲜活双色渐光）
+            let beamOffsetX = CGFloat(sin(lightPhase * .pi * 2.0)) * size.width * 0.28
+            let beamOffsetY = CGFloat(cos(lightPhase * .pi * 1.4)) * size.height * 0.24
+            let warmApricotGlow = isDarkTheme
+                ? Color(red: 0.988, green: 0.875, blue: 0.722)
+                : tokens.primaryColor
+            let amberSparkGlow = tokens.sparkColor
+            let deepEmeraldGlow = isDarkTheme
+                ? Color(red: 0.259, green: 0.808, blue: 0.569)
+                : tokens.accentColor
 
-            // 2. 外层护瓣（边界清晰、淡青瓷纯色填涂 + 随光线变色轮廓线）
-            let outerCount = 20
-            for i in 0..<outerCount {
-                let theta = Double(i) * (2.0 * .pi / Double(outerCount)) + rotRad * 0.65
-                let cosT = cos(theta)
-                let sinT = sin(theta)
-                // 仅绘制落入左上 1/4 象限及其边缘的花瓣，节省计算且干净
-                guard cosT < 0.28 && sinT < 0.28 else { continue }
-
-                let pPath = minimalistPetalPath(
-                    center: center,
-                    angleRad: theta,
-                    innerR: maxRadius * 0.25,
-                    length: maxRadius * 0.72,
-                    halfWidth: maxRadius * 0.088
+            let foilRect = CGRect(origin: .zero, size: size)
+            ctx.fill(
+                Path(foilRect),
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: deepEmeraldGlow, location: 0.0),
+                        .init(color: warmApricotGlow, location: 0.52),
+                        .init(color: amberSparkGlow, location: 1.0)
+                    ]),
+                    startPoint: CGPoint(x: beamOffsetX, y: size.height * 0.2 + beamOffsetY),
+                    endPoint: CGPoint(x: size.width - beamOffsetX * 0.6, y: size.height)
                 )
-
-                let bandT = lightResponse(angleRad: theta, phase: lightPhase)
-                let strokeTone = iridescentColor(at: bandT, isDark: isDarkTheme)
-                let outerFill = isDarkTheme
-                    ? interpolateColor(
-                        from: (0.098, 0.200, 0.145),
-                        to: (0.145, 0.295, 0.205),
-                        t: bandT
-                    )
-                    : interpolateColor(
-                        from: (0.910, 0.945, 0.918),
-                        to: (0.968, 0.948, 0.875),
-                        t: bandT * 0.65
-                    )
-
-                ctx.fill(pPath, with: .color(outerFill))
-                ctx.stroke(pPath, with: .color(strokeTone.opacity(0.82)), lineWidth: 1.35)
-            }
-
-            // 3. 内层主葵瓣（纯白/夜青叠色块 + 清晰轮廓描边 + 居中单细脉）
-            let innerCount = 26
-            for i in 0..<innerCount {
-                let theta = Double(i) * (2.0 * .pi / Double(innerCount)) + 0.12 + rotRad
-                let cosT = cos(theta)
-                let sinT = sin(theta)
-                guard cosT < 0.28 && sinT < 0.28 else { continue }
-
-                let lenScale = 1.0 + sin(Double(i) * 1.618) * 0.05
-                let petalLen = maxRadius * 0.56 * lenScale
-                let innerR = maxRadius * 0.24
-                let pPath = minimalistPetalPath(
-                    center: center,
-                    angleRad: theta,
-                    innerR: innerR,
-                    length: petalLen,
-                    halfWidth: maxRadius * 0.072
-                )
-
-                let bandT = lightResponse(angleRad: theta, phase: lightPhase)
-                let strokeColor = iridescentColor(at: bandT, isDark: isDarkTheme)
-                let petalFill = isDarkTheme
-                    ? interpolateColor(
-                        from: (0.122, 0.255, 0.188),
-                        to: (0.195, 0.340, 0.240),
-                        t: bandT * 0.8
-                    )
-                    : interpolateColor(
-                        from: (1.000, 1.000, 0.996),
-                        to: (0.995, 0.976, 0.915),
-                        t: bandT * 0.72
-                    )
-
-                ctx.fill(pPath, with: .color(petalFill))
-                ctx.stroke(pPath, with: .color(strokeColor), lineWidth: 1.5)
-
-                // 极简中肋线（单笔收锋）
-                var midrib = Path()
-                let mStart = CGPoint(x: center.x + cosT * (innerR + 6), y: center.y + sinT * (innerR + 6))
-                let mEnd = CGPoint(x: center.x + cosT * (innerR + petalLen * 0.68), y: center.y + sinT * (innerR + petalLen * 0.68))
-                midrib.move(to: mStart)
-                midrib.addLine(to: mEnd)
-                ctx.stroke(midrib, with: .color(strokeColor.opacity(0.42)), lineWidth: 0.9)
-            }
-
-            // 4. 花心盘面：扁平清晰圆盘 + 双层几何边圈 + 斐波那契点阵
-            let coreRadius = maxRadius * 0.25
-            let coreRect = CGRect(
-                x: center.x - coreRadius,
-                y: center.y - coreRadius,
-                width: coreRadius * 2,
-                height: coreRadius * 2
-            )
-            let coreFill = isDarkTheme
-                ? Color(red: 0.090, green: 0.190, blue: 0.140)
-                : Color(red: 0.898, green: 0.937, blue: 0.906)
-            let coreRimColor = iridescentColor(at: lightPhase, isDark: isDarkTheme)
-
-            let coreCircle = Path(ellipseIn: coreRect)
-            ctx.fill(coreCircle, with: .color(coreFill))
-            ctx.stroke(coreCircle, with: .color(coreRimColor), lineWidth: 1.8)
-
-            let innerRingRect = coreRect.insetBy(dx: 10, dy: 10)
-            ctx.stroke(
-                Path(ellipseIn: innerRingRect),
-                with: .color(YuewenTheme.Colors.sunflowerGold.opacity(0.75)),
-                lineWidth: 1.1
             )
 
-            // 黄金角排布点阵籽粒
-            let goldenAngle = 2.39996323
-            for idx in 1...68 {
-                let normR = sqrt(Double(idx) / 68.0)
-                let r = normR * Double(coreRadius - 16)
-                let a = Double(idx) * goldenAngle + rotRad * 0.4
-                let x = center.x + CGFloat(cos(a) * r)
-                let y = center.y + CGFloat(sin(a) * r)
-                guard x <= size.width + 6 && y <= size.height + 6 else { continue }
+            // 箔光层上的精细斜向波纹高光，加强光线流动层次
+            let sheenCenter = CGPoint(
+                x: size.width * (0.58 + 0.22 * sin(lightPhase * .pi * 2.0)),
+                y: size.height * (0.62 + 0.18 * cos(lightPhase * .pi * 2.0))
+            )
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: sheenCenter.x - maxRadius * 0.6, y: sheenCenter.y - maxRadius * 0.6, width: maxRadius * 1.2, height: maxRadius * 1.2)),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color.white.opacity(0.65),
+                        amberSparkGlow.opacity(0.32),
+                        Color.clear
+                    ]),
+                    center: sheenCenter,
+                    startRadius: 4,
+                    endRadius: maxRadius * 0.75
+                )
+            )
 
-                let dotSize: CGFloat = 2.4 + CGFloat(normR) * 1.8
-                let dotRect = CGRect(x: x - dotSize * 0.5, y: y - dotSize * 0.5, width: dotSize, height: dotSize)
-                let seedT = lightResponse(angleRad: a, phase: lightPhase + normR * 0.4)
-                let seedColor = iridescentColor(at: seedT, isDark: isDarkTheme)
-                ctx.fill(Path(roundedRect: dotRect, cornerRadius: dotSize * 0.32), with: .color(seedColor.opacity(0.88)))
+            // Step 2: 盖板暗色雕版层 + 真正阴刻掏空孔道 (.destinationOut)
+            let carvePaths = buildMotifPaths(
+                motif: motif,
+                center: center,
+                maxRadius: maxRadius,
+                rotRad: rotRad
+            )
+
+            let plateColor = isDarkTheme ? tokens.surfaceColor : tokens.primaryColor.opacity(0.95)
+            ctx.drawLayer { layer in
+                layer.fill(Path(foilRect), with: .color(plateColor))
+
+                // 使用 destinationOut 在深色板上物理“扣出”镂空形状，透出下方流光
+                layer.blendMode = .destinationOut
+                for item in carvePaths.cutouts {
+                    if let width = item.strokeWidth {
+                        layer.stroke(
+                            item.path,
+                            with: .color(.white),
+                            style: StrokeStyle(lineWidth: width, lineCap: .square, lineJoin: .miter)
+                        )
+                    } else {
+                        layer.fill(item.path, with: .color(.white))
+                    }
+                }
+
+                // 快门切换光闸闭合遮罩（意象切换时机械光闸顺畅合拢/开启）
+                if shutterProgress > 0.01 {
+                    let shutterBand = CGRect(
+                        x: center.x - maxRadius * 1.15 * shutterProgress,
+                        y: center.y - maxRadius * 1.15 * shutterProgress,
+                        width: maxRadius * 1.25 * shutterProgress,
+                        height: maxRadius * 1.25 * shutterProgress
+                    )
+                    layer.blendMode = .normal
+                    layer.fill(Path(shutterBand), with: .color(plateColor.opacity(Double(shutterProgress))))
+                }
+            }
+
+            // Step 3: 雕刻阴刻孔缘斜切錾刻高光（给镂空孔道注入硬朗石雕厚度感）
+            let chiselRimColor = isDarkTheme
+                ? tokens.primaryColor.opacity(0.36)
+                : tokens.sparkColor.opacity(0.45)
+            let shadowRimColor = Color.black.opacity(isDarkTheme ? 0.52 : 0.25)
+
+            for (idx, item) in carvePaths.cutouts.enumerated() where item.drawBevel {
+                if let w = item.strokeWidth {
+                    ctx.stroke(
+                        item.path,
+                        with: .color(chiselRimColor),
+                        style: StrokeStyle(lineWidth: max(0.8, w * 0.18), lineCap: .square, lineJoin: .miter)
+                    )
+                } else {
+                    ctx.stroke(
+                        item.path,
+                        with: .color(idx % 2 == 0 ? chiselRimColor : shadowRimColor),
+                        lineWidth: 0.9
+                    )
+                }
+            }
+
+            // Step 4: 数理比例精密刻度角线（所有 6 款意象统一保留建筑制图定位标线）
+            let gridRadii: [CGFloat] = [
+                maxRadius * YuewenMath.invPhi2,
+                maxRadius * YuewenMath.invPhi,
+                maxRadius * 0.94
+            ]
+            for (rIdx, r) in gridRadii.enumerated() {
+                var guide = Path()
+                guide.addArc(center: center, radius: r, startAngle: .degrees(178), endAngle: .degrees(272), clockwise: false)
+                let tickColor = tokens.strongBorderColor.opacity(rIdx == 1 ? 0.48 : 0.26)
+                let style = rIdx == 0
+                    ? StrokeStyle(lineWidth: 0.85, dash: [YuewenMath.fib5, YuewenMath.fib8])
+                    : StrokeStyle(lineWidth: 0.75)
+                ctx.stroke(guide, with: .color(tickColor), style: style)
             }
         }
     }
 
-    private func minimalistPetalPath(
+    // MARK: - 六款统一阴刻雕版几何生成器
+
+    private struct CarveElement {
+        let path: Path
+        let strokeWidth: CGFloat?
+        let drawBevel: Bool
+
+        init(fill path: Path, bevel: Bool = true) {
+            self.path = path
+            self.strokeWidth = nil
+            self.drawBevel = bevel
+        }
+
+        init(stroke path: Path, width: CGFloat, bevel: Bool = true) {
+            self.path = path
+            self.strokeWidth = width
+            self.drawBevel = bevel
+        }
+    }
+
+    private struct MotifCarveSet {
+        let cutouts: [CarveElement]
+    }
+
+    private func buildMotifPaths(
+        motif: CarvedMotifKind,
+        center: CGPoint,
+        maxRadius: CGFloat,
+        rotRad: Double
+    ) -> MotifCarveSet {
+        var elements: [CarveElement] = []
+
+        switch motif {
+        case .sunflower:
+            // 重塑棱角金葵：1) 外环剑棱护瓣 2) 内环黄金角尖锐花瓣 3) 镂空环盘与斐波那契 137.5° 籽粒孔阵
+            let outerCount = 18
+            for i in 0..<outerCount {
+                let theta = Double(i) * (2.0 * .pi / Double(outerCount)) + rotRad * 0.55
+                guard cos(theta) < 0.26 && sin(theta) < 0.26 else { continue }
+                let petal = angularDiamondPetal(
+                    center: center,
+                    angleRad: theta,
+                    innerR: maxRadius * 0.30,
+                    length: maxRadius * 0.64,
+                    halfWidth: maxRadius * 0.068
+                )
+                elements.append(.init(fill: petal))
+            }
+
+            let innerCount = 24
+            for i in 0..<innerCount {
+                let theta = Double(i) * (2.0 * .pi / Double(innerCount)) + 0.13 + rotRad
+                guard cos(theta) < 0.26 && sin(theta) < 0.26 else { continue }
+                let scale = 1.0 + 0.06 * sin(Double(i) * YuewenMath.phi)
+                let petal = angularDiamondPetal(
+                    center: center,
+                    angleRad: theta,
+                    innerR: maxRadius * 0.25,
+                    length: maxRadius * 0.44 * scale,
+                    halfWidth: maxRadius * 0.044
+                )
+                elements.append(.init(fill: petal))
+            }
+
+            // 花盘分界镂空细环
+            var halo = Path()
+            let haloR = maxRadius * 0.23
+            halo.addArc(center: center, radius: haloR, startAngle: .degrees(175), endAngle: .degrees(275), clockwise: false)
+            elements.append(.init(stroke: halo, width: 2.2))
+
+            // 黄金角籽粒镂空钻孔
+            for idx in 1...76 {
+                let norm = sqrt(Double(idx) / 76.0)
+                let r = norm * Double(maxRadius * 0.20)
+                let a = Double(idx) * YuewenMath.goldenAngleRad + rotRad * 0.4
+                let x = center.x + CGFloat(cos(a) * r)
+                let y = center.y + CGFloat(sin(a) * r)
+                guard cos(a) < 0.32 && sin(a) < 0.32 else { continue }
+                let d = CGFloat(2.6 + norm * 3.0)
+                let seedRect = CGRect(x: x - d * 0.5, y: y - d * 0.5, width: d, height: d)
+                let diamond = diamondPath(in: seedRect)
+                elements.append(.init(fill: diamond, bevel: false))
+            }
+
+        case .lily:
+            // 幽谷山百合：三片大幅舒展剑叶 + 两朵错落建筑折棱六瓣百合镂空 + 细长花丝柱头
+            let primaryOrigin = CGPoint(x: center.x - maxRadius * 0.42, y: center.y - maxRadius * 0.36)
+            let secondaryOrigin = CGPoint(x: center.x - maxRadius * 0.16, y: center.y - maxRadius * 0.60)
+
+            // 剑叶群（从角落扇形扫出）
+            let leafAngles: [(Double, CGFloat, CGFloat)] = [
+                (3.42, maxRadius * 0.90, maxRadius * 0.056),
+                (3.78, maxRadius * 0.84, maxRadius * 0.048),
+                (4.42, maxRadius * 0.78, maxRadius * 0.052)
+            ]
+            for (ang, len, hw) in leafAngles {
+                elements.append(.init(fill: angularDiamondPetal(
+                    center: CGPoint(x: center.x - 8, y: center.y - 8),
+                    angleRad: ang + rotRad * 0.25,
+                    innerR: maxRadius * 0.08,
+                    length: len,
+                    halfWidth: hw
+                )))
+            }
+
+            // 茎脉通道
+            var stem1 = Path()
+            stem1.move(to: CGPoint(x: center.x - 6, y: center.y - 6))
+            stem1.addLine(to: primaryOrigin)
+            elements.append(.init(stroke: stem1, width: 3.4))
+
+            var stem2 = Path()
+            stem2.move(to: CGPoint(x: center.x - 6, y: center.y - 6))
+            stem2.addLine(to: secondaryOrigin)
+            elements.append(.init(stroke: stem2, width: 2.6))
+
+            // 主百合 6 枚折棱星瓣
+            for k in 0..<6 {
+                let a = Double(k) * (.pi / 3.0) + 0.35 + rotRad * 0.6
+                let isOuter = k % 2 == 0
+                elements.append(.init(fill: angularDiamondPetal(
+                    center: primaryOrigin,
+                    angleRad: a,
+                    innerR: maxRadius * 0.04,
+                    length: maxRadius * (isOuter ? 0.32 : 0.27),
+                    halfWidth: maxRadius * (isOuter ? 0.068 : 0.055)
+                )))
+            }
+            elements.append(.init(fill: diamondPath(in: CGRect(x: primaryOrigin.x - 7, y: primaryOrigin.y - 7, width: 14, height: 14))))
+
+            // 副苞花 5 瓣
+            for k in 0..<5 {
+                let a = Double(k) * (2.0 * .pi / 5.0) - 0.5 + rotRad * 0.4
+                elements.append(.init(fill: angularDiamondPetal(
+                    center: secondaryOrigin,
+                    angleRad: a,
+                    innerR: maxRadius * 0.025,
+                    length: maxRadius * 0.19,
+                    halfWidth: maxRadius * 0.045
+                )))
+            }
+
+        case .plumBlossom:
+            // 疏枝寒梅：折角刚劲主枝干 + 错落三朵宋漆阴刻五瓣梅花 + 星芒花蕊
+            let branchPts: [[CGPoint]] = [
+                [
+                    CGPoint(x: center.x - 4, y: center.y - 4),
+                    CGPoint(x: center.x - maxRadius * 0.28, y: center.y - maxRadius * 0.22),
+                    CGPoint(x: center.x - maxRadius * 0.48, y: center.y - maxRadius * 0.50),
+                    CGPoint(x: center.x - maxRadius * 0.80, y: center.y - maxRadius * 0.68)
+                ],
+                [
+                    CGPoint(x: center.x - maxRadius * 0.28, y: center.y - maxRadius * 0.22),
+                    CGPoint(x: center.x - maxRadius * 0.72, y: center.y - maxRadius * 0.18),
+                    CGPoint(x: center.x - maxRadius * 0.90, y: center.y - maxRadius * 0.30)
+                ],
+                [
+                    CGPoint(x: center.x - maxRadius * 0.48, y: center.y - maxRadius * 0.50),
+                    CGPoint(x: center.x - maxRadius * 0.26, y: center.y - maxRadius * 0.84)
+                ]
+            ]
+            for (idx, poly) in branchPts.enumerated() {
+                var bp = Path()
+                bp.move(to: poly[0])
+                for pt in poly.dropFirst() { bp.addLine(to: pt) }
+                elements.append(.init(stroke: bp, width: idx == 0 ? 5.2 : 3.2))
+            }
+
+            let blossoms: [(CGPoint, CGFloat, Double)] = [
+                (CGPoint(x: center.x - maxRadius * 0.52, y: center.y - maxRadius * 0.54), maxRadius * 0.18, 0.22),
+                (CGPoint(x: center.x - maxRadius * 0.76, y: center.y - maxRadius * 0.26), maxRadius * 0.14, 0.85),
+                (CGPoint(x: center.x - maxRadius * 0.28, y: center.y - maxRadius * 0.78), maxRadius * 0.125, -0.3)
+            ]
+            for (bCenter, bRadius, bPhase) in blossoms {
+                for p in 0..<5 {
+                    let a = Double(p) * (2.0 * .pi / 5.0) + bPhase + rotRad * 0.5
+                    let petal = notchedPlumPetal(
+                        center: bCenter,
+                        angleRad: a,
+                        innerR: bRadius * 0.22,
+                        length: bRadius * 0.88,
+                        halfWidth: bRadius * 0.42
+                    )
+                    elements.append(.init(fill: petal))
+                }
+                elements.append(.init(fill: diamondPath(in: CGRect(x: bCenter.x - 5, y: bCenter.y - 5, width: 10, height: 10))))
+            }
+
+        case .camellia:
+            // 重瓣山茶：三阶黄金错位建筑多边形层叠莲座镂空
+            let tiers: [(count: Int, rIn: CGFloat, len: CGFloat, hw: CGFloat, shift: Double)] = [
+                (8, maxRadius * 0.46, maxRadius * 0.36, maxRadius * 0.16, 0.0),
+                (10, maxRadius * 0.26, maxRadius * 0.32, maxRadius * 0.12, 0.31),
+                (12, maxRadius * 0.11, maxRadius * 0.22, maxRadius * 0.075, 0.17)
+            ]
+            for tier in tiers {
+                for i in 0..<tier.count {
+                    let theta = Double(i) * (2.0 * .pi / Double(tier.count)) + tier.shift + rotRad * 0.65
+                    guard cos(theta) < 0.28 && sin(theta) < 0.28 else { continue }
+                    let p = chamferedCamelliaPetal(
+                        center: center,
+                        angleRad: theta,
+                        innerR: tier.rIn,
+                        length: tier.len,
+                        halfWidth: tier.hw
+                    )
+                    elements.append(.init(fill: p))
+                }
+            }
+            elements.append(.init(fill: Path(ellipseIn: CGRect(x: center.x - maxRadius * 0.08, y: center.y - maxRadius * 0.08, width: maxRadius * 0.16, height: maxRadius * 0.16))))
+
+        case .pineNeedles:
+            // 岁寒松针簇：三组扇形激光般细锐松针射线 + 角落斐波那契松果棱格
+            let tufts: [(CGPoint, Double, CGFloat, Int)] = [
+                (CGPoint(x: center.x - maxRadius * 0.18, y: center.y - maxRadius * 0.18), 3.75, maxRadius * 0.72, 13),
+                (CGPoint(x: center.x - maxRadius * 0.30, y: center.y - maxRadius * 0.48), 4.08, maxRadius * 0.56, 11),
+                (CGPoint(x: center.x - maxRadius * 0.54, y: center.y - maxRadius * 0.22), 3.38, maxRadius * 0.54, 11)
+            ]
+            for (origin, midAngle, len, count) in tufts {
+                var stem = Path()
+                stem.move(to: center)
+                stem.addLine(to: origin)
+                elements.append(.init(stroke: stem, width: 3.0))
+
+                for i in 0..<count {
+                    let frac = Double(i) / Double(max(1, count - 1)) - 0.5
+                    let ang = midAngle + frac * 0.92 + rotRad * 0.3
+                    var needle = Path()
+                    let p0 = origin
+                    let p1 = CGPoint(
+                        x: origin.x + CGFloat(cos(ang)) * len,
+                        y: origin.y + CGFloat(sin(ang)) * len
+                    )
+                    needle.move(to: p0)
+                    needle.addLine(to: p1)
+                    elements.append(.init(stroke: needle, width: 2.2))
+                }
+            }
+
+            // 角落松鳞几何阵列
+            for idx in 1...28 {
+                let norm = sqrt(Double(idx) / 28.0)
+                let r = norm * Double(maxRadius * 0.22)
+                let a = Double(idx) * YuewenMath.goldenAngleRad + rotRad * 0.35
+                guard cos(a) < 0.30 && sin(a) < 0.30 else { continue }
+                let pt = CGPoint(x: center.x + CGFloat(cos(a) * r), y: center.y + CGFloat(sin(a) * r))
+                let s: CGFloat = 6.5
+                elements.append(.init(fill: diamondPath(in: CGRect(x: pt.x - s * 0.5, y: pt.y - s * 0.5, width: s, height: s))))
+            }
+
+        case .astrolabe:
+            // 黄道浑仪（天文星盘阴刻）：黄金比同心刻环 + 分度镂空长槽 + 倾斜黄道轨道环 + 星针指针
+            let ringFracs: [(CGFloat, CGFloat)] = [
+                (0.24, 5.0),
+                (YuewenMath.invPhi2, 4.0),
+                (YuewenMath.invPhi, 6.5),
+                (0.84, 3.8)
+            ]
+            for (frac, w) in ringFracs {
+                var ring = Path()
+                ring.addArc(center: center, radius: maxRadius * frac, startAngle: .degrees(176), endAngle: .degrees(274), clockwise: false)
+                elements.append(.init(stroke: ring, width: w))
+            }
+
+            // 径向分度刻度槽
+            for tickIdx in 0..<24 {
+                let theta = Double(tickIdx) * (.pi * 0.5 / 24.0) + .pi + rotRad * 0.45
+                let isMajor = (tickIdx % 3 == 0)
+                let r0 = maxRadius * (isMajor ? 0.52 : 0.72)
+                let r1 = maxRadius * 0.90
+                var ray = Path()
+                ray.move(to: CGPoint(x: center.x + CGFloat(cos(theta)) * r0, y: center.y + CGFloat(sin(theta)) * r0))
+                ray.addLine(to: CGPoint(x: center.x + CGFloat(cos(theta)) * r1, y: center.y + CGFloat(sin(theta)) * r1))
+                elements.append(.init(stroke: ray, width: isMajor ? 2.8 : 1.4))
+            }
+
+            // 星针指针（沿 137.5° 黄金角）
+            let needleAngle = .pi + YuewenMath.goldenAngleRad * 0.52 + rotRad
+            elements.append(.init(fill: angularDiamondPetal(
+                center: center,
+                angleRad: needleAngle,
+                innerR: maxRadius * 0.14,
+                length: maxRadius * 0.76,
+                halfWidth: maxRadius * 0.036
+            )))
+            elements.append(.init(fill: diamondPath(in: CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32))))
+        }
+
+        return MotifCarveSet(cutouts: elements)
+    }
+
+    private func angularDiamondPetal(
         center: CGPoint,
         angleRad: Double,
         innerR: CGFloat,
@@ -253,75 +583,100 @@ private struct MinimalistSunflowerVectorCanvas: View, @MainActor Animatable {
         let perpY = cosT
 
         let base = CGPoint(x: center.x + cosT * innerR, y: center.y + sinT * innerR)
+        let shoulderDist = innerR + length * 0.36
+        let shoulderL = CGPoint(x: center.x + cosT * shoulderDist + perpX * halfWidth, y: center.y + sinT * shoulderDist + perpY * halfWidth)
+        let shoulderR = CGPoint(x: center.x + cosT * shoulderDist - perpX * halfWidth, y: center.y + sinT * shoulderDist - perpY * halfWidth)
         let tip = CGPoint(x: center.x + cosT * (innerR + length), y: center.y + sinT * (innerR + length))
 
-        let midDist = innerR + length * 0.46
-        let ctrlMidLeft = CGPoint(x: center.x + cosT * midDist + perpX * halfWidth * 1.35, y: center.y + sinT * midDist + perpY * halfWidth * 1.35)
-        let ctrlMidRight = CGPoint(x: center.x + cosT * midDist - perpX * halfWidth * 1.35, y: center.y + sinT * midDist - perpY * halfWidth * 1.35)
-
-        var path = Path()
-        path.move(to: base)
-        path.addQuadCurve(to: tip, control: ctrlMidLeft)
-        path.addQuadCurve(to: base, control: ctrlMidRight)
-        path.closeSubpath()
-        return path
+        var p = Path()
+        p.move(to: base)
+        p.addLine(to: shoulderL)
+        p.addLine(to: tip)
+        p.addLine(to: shoulderR)
+        p.closeSubpath()
+        return p
     }
 
-    /// 计算每片花瓣随光线移动方向产生的平滑周期光波响应（0...1）
-    private func lightResponse(angleRad: Double, phase: Double) -> Double {
-        let beamAngle = phase * 2.0 * .pi
-        let wave = 0.5 + 0.5 * sin(angleRad - beamAngle)
-        return wave
+    private func notchedPlumPetal(
+        center: CGPoint,
+        angleRad: Double,
+        innerR: CGFloat,
+        length: CGFloat,
+        halfWidth: CGFloat
+    ) -> Path {
+        let cosT = CGFloat(cos(angleRad))
+        let sinT = CGFloat(sin(angleRad))
+        let perpX = -sinT
+        let perpY = cosT
+
+        let base = CGPoint(x: center.x + cosT * innerR, y: center.y + sinT * innerR)
+        let left = CGPoint(x: center.x + cosT * (innerR + length * 0.62) + perpX * halfWidth, y: center.y + sinT * (innerR + length * 0.62) + perpY * halfWidth)
+        let topLeft = CGPoint(x: center.x + cosT * (innerR + length) + perpX * halfWidth * 0.45, y: center.y + sinT * (innerR + length) + perpY * halfWidth * 0.45)
+        let notch = CGPoint(x: center.x + cosT * (innerR + length * 0.84), y: center.y + sinT * (innerR + length * 0.84))
+        let topRight = CGPoint(x: center.x + cosT * (innerR + length) - perpX * halfWidth * 0.45, y: center.y + sinT * (innerR + length) - perpY * halfWidth * 0.45)
+        let right = CGPoint(x: center.x + cosT * (innerR + length * 0.62) - perpX * halfWidth, y: center.y + sinT * (innerR + length * 0.62) - perpY * halfWidth)
+
+        var p = Path()
+        p.move(to: base)
+        p.addLine(to: left)
+        p.addLine(to: topLeft)
+        p.addLine(to: notch)
+        p.addLine(to: topRight)
+        p.addLine(to: right)
+        p.closeSubpath()
+        return p
     }
 
-    /// 植物光变色谱：深林翠 ↔ 鲜明苔翠 ↔ 阳光青金 ↔ 温润琥珀金
-    private func iridescentColor(at t: Double, isDark: Bool) -> Color {
-        let norm = max(0.0, min(1.0, 0.5 + 0.5 * sin(t * .pi)))
-        if isDark {
-            if norm < 0.5 {
-                let k = norm * 2.0
-                return interpolateColor(from: (0.28, 0.68, 0.49), to: (0.48, 0.85, 0.60), t: k)
-            } else {
-                let k = (norm - 0.5) * 2.0
-                return interpolateColor(from: (0.48, 0.85, 0.60), to: (0.91, 0.72, 0.34), t: k)
-            }
-        } else {
-            if norm < 0.5 {
-                let k = norm * 2.0
-                return interpolateColor(from: (0.098, 0.329, 0.231), to: (0.196, 0.545, 0.388), t: k)
-            } else {
-                let k = (norm - 0.5) * 2.0
-                return interpolateColor(from: (0.196, 0.545, 0.388), to: (0.784, 0.494, 0.165), t: k)
-            }
-        }
+    private func chamferedCamelliaPetal(
+        center: CGPoint,
+        angleRad: Double,
+        innerR: CGFloat,
+        length: CGFloat,
+        halfWidth: CGFloat
+    ) -> Path {
+        let cosT = CGFloat(cos(angleRad))
+        let sinT = CGFloat(sin(angleRad))
+        let perpX = -sinT
+        let perpY = cosT
+
+        let base = CGPoint(x: center.x + cosT * innerR, y: center.y + sinT * innerR)
+        let w1 = innerR + length * 0.50
+        let w2 = innerR + length * 0.88
+        let pL1 = CGPoint(x: center.x + cosT * w1 + perpX * halfWidth, y: center.y + sinT * w1 + perpY * halfWidth)
+        let pL2 = CGPoint(x: center.x + cosT * w2 + perpX * halfWidth * 0.58, y: center.y + sinT * w2 + perpY * halfWidth * 0.58)
+        let tip = CGPoint(x: center.x + cosT * (innerR + length), y: center.y + sinT * (innerR + length))
+        let pR2 = CGPoint(x: center.x + cosT * w2 - perpX * halfWidth * 0.58, y: center.y + sinT * w2 - perpY * halfWidth * 0.58)
+        let pR1 = CGPoint(x: center.x + cosT * w1 - perpX * halfWidth, y: center.y + sinT * w1 - perpY * halfWidth)
+
+        var p = Path()
+        p.move(to: base)
+        p.addLine(to: pL1)
+        p.addLine(to: pL2)
+        p.addLine(to: tip)
+        p.addLine(to: pR2)
+        p.addLine(to: pR1)
+        p.closeSubpath()
+        return p
     }
 
-    private func interpolateColor(
-        from a: (Double, Double, Double),
-        to b: (Double, Double, Double),
-        t: Double
-    ) -> Color {
-        let c = max(0.0, min(1.0, t))
-        return Color(
-            red: a.0 + (b.0 - a.0) * c,
-            green: a.1 + (b.1 - a.1) * c,
-            blue: a.2 + (b.2 - a.2) * c
-        )
+    private func diamondPath(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+        p.closeSubpath()
+        return p
     }
 }
 
-// MARK: - 图形化书籍形态区分（一沓册子 = PDF / 精装书卷 = EPUB）
+// MARK: - 拟物图形化书籍形态（一沓手稿册子 = PDF / 棱角布面精装书卷 = EPUB）
 
 public enum BookVisualKind: Equatable, Sendable {
-    /// 一沓册子（散页手稿、打印文献 PDF 的图形化表达）
     case sheafOfPages
-    /// 一本书（精装装帧、有书脊厚度的图书 EPUB 图形化表达）
     case boundVolume
 }
 
-/// 用于左侧书籍列表与右侧精选预览区的 3D 实体立体书籍预览组件：
-/// - 自动展示 `BookCoverService` 读取到的真实封面图片（PDF 首页 / EPUB 封面）；
-/// - 彻底去掉枯燥格式标签文字，直接用「一沓微错叠的册子」与「带书脊厚度的装帧书」进行图形化区分，无多余模糊光边。
 public struct BookCover3DPreview: View {
     public let title: String
     public let kind: BookVisualKind
@@ -338,8 +693,8 @@ public struct BookCover3DPreview: View {
         kind: BookVisualKind,
         accent: Color = YuewenTheme.Colors.botanicalEmerald,
         coverImage: UIImage?,
-        width: CGFloat = 110,
-        height: CGFloat = 152,
+        width: CGFloat = 104,
+        height: CGFloat = 147,
         interactiveTilt: Bool = false
     ) {
         self.title = title
@@ -354,11 +709,11 @@ public struct BookCover3DPreview: View {
     public var body: some View {
         let isMini = width < 64
         let pageThickness: CGFloat = isMini ? 5 : 10
-        let cornerR: CGFloat = isMini ? 4 : 8
-        let baseAngle = isMini ? -8.0 : (-15.0 + dragTiltDeg)
+        let cornerChamfer: CGFloat = isMini ? 2 : 5
+        let baseAngle = isMini ? -7.0 : (-14.0 + dragTiltDeg)
 
         if interactiveTilt {
-            graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerR: cornerR, baseAngle: baseAngle)
+            graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerChamfer: cornerChamfer, baseAngle: baseAngle)
                 .gesture(
                     DragGesture(minimumDistance: 2)
                         .onChanged { val in
@@ -371,7 +726,7 @@ public struct BookCover3DPreview: View {
                         }
                 )
         } else {
-            graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerR: cornerR, baseAngle: baseAngle)
+            graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerChamfer: cornerChamfer, baseAngle: baseAngle)
         }
     }
 
@@ -379,120 +734,108 @@ public struct BookCover3DPreview: View {
     private func graphicObjectBody(
         isMini: Bool,
         pageThickness: CGFloat,
-        cornerR: CGFloat,
+        cornerChamfer: CGFloat,
         baseAngle: Double
     ) -> some View {
         switch kind {
         case .sheafOfPages:
-            // PDF 图形化表达：一沓微错叠散页册子 + 顶部深翠装订角夹
+            // PDF 拟物化形态：尖角叠摞道林纸页 + 铜橙/墨绿铁丝书夹 + 手写线迹页边
             ZStack(alignment: .topLeading) {
-                // 底层偏转散页 2
-                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                    .fill(YuewenTheme.Colors.botanicalVeil)
+                ArchitecturalChamferShape(topLeading: 0, topTrailing: cornerChamfer, bottomTrailing: 0, bottomLeading: 1)
+                    .fill(YuewenTheme.PaperLedger.paperDeepEdge)
                     .overlay(
-                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.9)
+                        ArchitecturalChamferShape(topLeading: 0, topTrailing: cornerChamfer, bottomTrailing: 0, bottomLeading: 1)
+                            .strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.65), lineWidth: 0.9)
                     )
                     .frame(width: width, height: height)
-                    .rotationEffect(.degrees(isMini ? 4.5 : 3.8), anchor: .bottomLeading)
-                    .offset(x: isMini ? 3.5 : 6.5, y: isMini ? 2.5 : 4.5)
+                    .rotationEffect(.degrees(isMini ? 3.8 : 3.2), anchor: .bottomLeading)
+                    .offset(x: isMini ? 3.5 : 6.0, y: isMini ? 2.5 : 4.5)
 
-                // 中层偏转散页 1
-                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                    .fill(Color(red: 0.976, green: 0.988, blue: 0.976))
+                ArchitecturalChamferShape(topLeading: 0, topTrailing: cornerChamfer, bottomTrailing: 0, bottomLeading: 1)
+                    .fill(YuewenTheme.PaperLedger.paperUnderSheet)
                     .overlay(
-                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                        ArchitecturalChamferShape(topLeading: 0, topTrailing: cornerChamfer, bottomTrailing: 0, bottomLeading: 1)
+                            .strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.55), lineWidth: 0.9)
                     )
                     .frame(width: width, height: height)
-                    .rotationEffect(.degrees(isMini ? -3.0 : -2.4), anchor: .bottomTrailing)
-                    .offset(x: isMini ? 1.5 : 3.0, y: isMini ? 1.2 : 2.2)
+                    .rotationEffect(.degrees(isMini ? -2.6 : -2.0), anchor: .bottomTrailing)
+                    .offset(x: isMini ? 1.4 : 2.8, y: isMini ? 1.0 : 2.0)
 
-                // 顶层真实首页 + 左上角植物翠绿角扣书签
                 ZStack(alignment: .topLeading) {
-                    coverPageContent(width: width, height: height, cornerR: cornerR, isMini: isMini)
+                    coverPageContent(width: width, height: height, chamfer: cornerChamfer, isMini: isMini)
 
-                    RoundedRectangle(cornerRadius: isMini ? 2 : 3.5, style: .continuous)
-                        .fill(accent)
-                        .frame(width: isMini ? 10 : 18, height: isMini ? 4 : 7)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: isMini ? 2 : 3.5, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.7)
-                        )
-                        .offset(x: isMini ? 5 : 10, y: isMini ? -1.5 : -2.5)
+                    // 金属折叠文件夹（棱角方正，带有橙铜脊线）
+                    HStack(spacing: 0) {
+                        Rectangle()
+                            .fill(YuewenTheme.PaperLedger.spineLeather)
+                            .frame(width: isMini ? 10 : 18, height: isMini ? 4.5 : 8)
+                        Rectangle()
+                            .fill(YuewenTheme.PaperLedger.spineOrangeBand)
+                            .frame(width: isMini ? 3 : 5, height: isMini ? 4.5 : 8)
+                    }
+                    .overlay(Rectangle().strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.75), lineWidth: 0.7))
+                    .offset(x: isMini ? 5 : 10, y: isMini ? -2 : -3.5)
                 }
                 .rotation3DEffect(
-                    .degrees(baseAngle * 0.65),
+                    .degrees(baseAngle * 0.60),
                     axis: (x: 0.05, y: 1, z: 0),
                     anchor: .center,
-                    perspective: 0.55
+                    perspective: 0.52
                 )
             }
-            .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 7), alignment: .topLeading)
+            .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 8), alignment: .topLeading)
 
         case .boundVolume:
-            // EPUB 图形化表达：立体精装图书（圆角硬壳书脊 + 清晰堆叠书口白纸厚度 + 真实封面）
-            let spineW: CGFloat = isMini ? 6.5 : 13
+            // EPUB 拟物化形态：锋利切角硬壳精装本（墨绿织物书脊 + 朱橙竹节脊线 + 奶油厚书口）
+            let spineW: CGFloat = isMini ? 7 : 13
+            let volShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: cornerChamfer, bottomTrailing: 0, bottomLeading: 1)
             ZStack(alignment: .leading) {
-                // 1. 封底厚硬板
-                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                    .fill(accent.opacity(0.32))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.95)
-                    )
+                volShape
+                    .fill(YuewenTheme.PaperLedger.spineLeather.opacity(0.85))
+                    .overlay(volShape.strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.8), lineWidth: 0.9))
                     .frame(width: width, height: height)
-                    .offset(x: pageThickness, y: isMini ? 2.5 : 5.0)
+                    .offset(x: pageThickness, y: isMini ? 2.5 : 4.5)
 
-                // 2. 书口千页厚白纸块
-                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                    .fill(Color(red: 0.960, green: 0.972, blue: 0.962))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.95)
-                    )
+                // 厚切白纸口（带细微书页堆叠层线）
+                volShape
+                    .fill(YuewenTheme.PaperLedger.paperBase)
+                    .overlay(volShape.strokeBorder(YuewenTheme.PaperLedger.inkSecondary.opacity(0.65), lineWidth: 0.85))
                     .frame(width: width, height: height - 2)
-                    .offset(x: pageThickness * 0.55, y: isMini ? 1.2 : 2.5)
+                    .offset(x: pageThickness * 0.55, y: isMini ? 1.2 : 2.2)
 
-                // 3. 前封面 + 左侧精装布面书脊 + 金色腰线
+                // 精装书封正面 + 左侧书脊
                 HStack(spacing: 0) {
                     ZStack {
-                        accent
+                        YuewenTheme.PaperLedger.spineLeather
                         VStack {
-                            Rectangle().fill(YuewenTheme.Colors.sunflowerGold.opacity(0.75)).frame(height: 1.5)
+                            Rectangle().fill(YuewenTheme.PaperLedger.spineOrangeBand).frame(height: 1.8)
                             Spacer()
-                            Rectangle().fill(YuewenTheme.Colors.sunflowerGold.opacity(0.75)).frame(height: 1.5)
+                            Rectangle().fill(YuewenTheme.PaperLedger.spineOrangeBand).frame(height: 1.8)
                         }
-                        .padding(.vertical, isMini ? 6 : 14)
+                        .padding(.vertical, isMini ? 5 : 13)
                     }
                     .frame(width: spineW)
-                    .overlay(
-                        Rectangle().fill(Color.white.opacity(0.28)).frame(width: 1),
-                        alignment: .trailing
-                    )
+                    .overlay(Rectangle().fill(YuewenTheme.PaperLedger.paperBase.opacity(0.35)).frame(width: 1), alignment: .trailing)
 
-                    coverPageContent(width: max(12, width - spineW), height: height, cornerR: 0, isMini: isMini)
+                    coverPageContent(width: max(12, width - spineW), height: height, chamfer: 0, isMini: isMini)
                 }
                 .frame(width: width, height: height)
-                .clipShape(RoundedRectangle(cornerRadius: cornerR, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                        .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: isMini ? 0.9 : 1.15)
-                )
+                .clipShape(volShape)
+                .overlay(volShape.strokeBorder(YuewenTheme.PaperLedger.inkPrimary, lineWidth: isMini ? 0.95 : 1.15))
                 .rotation3DEffect(
                     .degrees(baseAngle),
                     axis: (x: 0.04, y: 1, z: 0),
                     anchor: .leading,
-                    perspective: 0.50
+                    perspective: 0.48
                 )
             }
-            .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 7), alignment: .topLeading)
+            .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 8), alignment: .topLeading)
         }
     }
 
     @ViewBuilder
-    private func coverPageContent(width: CGFloat, height: CGFloat, cornerR: CGFloat, isMini: Bool) -> some View {
-        let base = ZStack(alignment: .topLeading) {
+    private func coverPageContent(width: CGFloat, height: CGFloat, chamfer: CGFloat, isMini: Bool) -> some View {
+        let content = ZStack(alignment: .topLeading) {
             if let coverImage {
                 Image(uiImage: coverImage)
                     .resizable()
@@ -500,11 +843,11 @@ public struct BookCover3DPreview: View {
                     .frame(width: width, height: height)
                     .clipped()
             } else {
-                Color(red: 0.980, green: 0.990, blue: 0.980)
+                YuewenTheme.PaperLedger.paperBase
                 if !isMini {
                     Text(title)
                         .font(YuewenFonts.displaySerif(size: 12, bold: true))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
                         .lineLimit(3)
                         .padding(10)
                 }
@@ -512,155 +855,108 @@ public struct BookCover3DPreview: View {
         }
         .frame(width: width, height: height)
 
-        if cornerR > 0 {
-            base
-                .clipShape(RoundedRectangle(cornerRadius: cornerR, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                        .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: isMini ? 0.85 : 1.05)
-                )
+        if chamfer > 0 {
+            let s = ArchitecturalChamferShape(topLeading: 0, topTrailing: chamfer, bottomTrailing: 0, bottomLeading: 1)
+            content
+                .clipShape(s)
+                .overlay(s.strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.75), lineWidth: isMini ? 0.85 : 1.05))
         } else {
-            base
+            content
         }
     }
 }
 
-// MARK: - 3D 真书展开转场动画系统（真实封面铰链掀开 + 无缝切入超净阅读）
+// MARK: - 源坐标锚定 3D 开卷/弹册转场系统（PDF 按钮弹出册子 vs EPUB 掀开精装封面）
 
 public struct BookOpeningDescriptor: Equatable, Sendable {
     public let title: String
     public let category: String
     public let formatLabel: String
+    public let visualKind: BookVisualKind
+    public let originFrame: CGRect?
     public let coverImage: UIImage?
 
     public init(
         title: String,
         category: String,
         formatLabel: String,
+        visualKind: BookVisualKind = .boundVolume,
+        originFrame: CGRect? = nil,
         coverImage: UIImage? = nil
     ) {
         self.title = title
         self.category = category
         self.formatLabel = formatLabel
+        self.visualKind = visualKind
+        self.originFrame = originFrame
         self.coverImage = coverImage
     }
 }
 
-/// 精装真书 3D 开启转场覆盖层：
-/// - 自动展示选定书籍的真实读取封面；
-/// - 封面绕左侧书脊铰链平滑掀开 172°（过 90° 自动切换至素雅内封里页），配合两张扇形翻飞内页，无缝融入纯净白纸阅读舞台；
-/// - 零软件金属着色器卡顿、无过度模糊光边，每一帧均保持清晰干练。
+/// 差异化物理转场覆层：
+/// - PDF（`sheafOfPages`）：直接从被点击按钮所在的坐标框“拔出”一沓微旋散页，扇形平铺展开为 DIN 纸张进入纯净页；
+/// - EPUB（`boundVolume`）：从被点击位置托起深墨绿布面精装书，绕左侧书脊铰链掀开硬壳前封露出书页并落位精装对页。
 public struct BookOpeningTransitionOverlay: View {
     public let descriptor: BookOpeningDescriptor
+    public let palettePreset: YuewenPalettePreset
     public let isDarkTheme: Bool
     public let phase: CGFloat
 
-    public init(descriptor: BookOpeningDescriptor, isDarkTheme: Bool, phase: CGFloat) {
+    public init(
+        descriptor: BookOpeningDescriptor,
+        palettePreset: YuewenPalettePreset = .emeraldApricot,
+        isDarkTheme: Bool = true,
+        phase: CGFloat
+    ) {
         self.descriptor = descriptor
+        self.palettePreset = palettePreset
         self.isDarkTheme = isDarkTheme
         self.phase = phase
     }
 
     public var body: some View {
+        let tokens = YuewenPaletteTokens.resolve(palettePreset)
+
         GeometryReader { geo in
-            let p = max(0, min(1, phase))
-            let bookW = min(460, geo.size.width * 0.50)
-            let bookH = min(640, bookW * 1.36)
-            let coverAngle = Double(p) * 170.0
-            let leaf1Phase = max(0.0, min(1.0, (Double(p) - 0.12) / 0.82))
-            let leaf2Phase = max(0.0, min(1.0, (Double(p) - 0.24) / 0.74))
-            let bgColor = isDarkTheme
-                ? Color(red: 0.043, green: 0.090, blue: 0.067)
-                : Color(red: 0.965, green: 0.969, blue: 0.949)
+            let stageRect = geo.frame(in: .global)
+            let p = max(0.0, min(1.0, Double(phase)))
+            let easeP = 1.0 - pow(1.0 - p, 2.6)
 
-            ZStack {
-                bgColor
-                    .opacity(Double(min(0.97, p * 1.25)))
-                    .ignoresSafeArea()
+            let finalWidth = min(560.0, geo.size.width * 0.56)
+            let finalHeight = min(geo.size.height * 0.80, finalWidth * YuewenMath.paperRatio)
 
-                ZStack(alignment: .leading) {
-                    // 1. 右侧展开底页（纯净阅读白纸雏形）
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isDarkTheme ? Color(red: 0.098, green: 0.184, blue: 0.137) : Color.white)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 1.2)
-                        )
-                        .frame(width: bookW, height: bookH)
-                        .overlay(alignment: .topLeading) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(descriptor.formatLabel)
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
-                                Text(descriptor.title)
-                                    .font(.system(size: 20, weight: .bold, design: .serif))
-                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                    .lineLimit(2)
-                                Rectangle()
-                                    .fill(YuewenTheme.Colors.hairlineBorder)
-                                    .frame(height: 1)
-                            }
-                            .padding(28)
-                            .opacity(Double(min(1, p * 1.8)))
-                        }
-
-                    // 2. 第一层跟随翻动的宣纸内页
-                    if p > 0.06 && p < 0.94 {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(red: 0.985, green: 0.992, blue: 0.984))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
-                            )
-                            .frame(width: bookW - 4, height: bookH - 8)
-                            .rotation3DEffect(
-                                .degrees(-leaf2Phase * 150.0),
-                                axis: (x: 0, y: 1, z: 0),
-                                anchor: .leading,
-                                perspective: 0.44
-                            )
-                            .opacity(leaf2Phase > 0.68 ? 0.0 : 0.92)
-
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(red: 0.992, green: 0.996, blue: 0.990))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
-                            )
-                            .frame(width: bookW - 2, height: bookH - 4)
-                            .rotation3DEffect(
-                                .degrees(-leaf1Phase * 160.0),
-                                axis: (x: 0, y: 1, z: 0),
-                                anchor: .leading,
-                                perspective: 0.44
-                            )
-                            .opacity(leaf1Phase > 0.72 ? 0.0 : 0.95)
-                    }
-
-                    // 3. 绕左侧书脊铰链掀开的真实书籍封面（过 90 度后切换显示内衬白纸面）
-                    ZStack {
-                        if coverAngle < 90.0 {
-                            frontCoverArtwork(width: bookW, height: bookH)
-                        } else {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color(red: 0.955, green: 0.972, blue: 0.958))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 1.0)
-                                )
-                        }
-                    }
-                    .frame(width: bookW, height: bookH)
-                    .rotation3DEffect(
-                        .degrees(-coverAngle),
-                        axis: (x: 0, y: 1, z: 0),
-                        anchor: .leading,
-                        perspective: 0.40
+            let startCenter: CGPoint = {
+                if let origin = descriptor.originFrame, origin.width > 1 {
+                    return CGPoint(
+                        x: origin.midX - stageRect.minX,
+                        y: origin.midY - stageRect.minY
                     )
                 }
-                .scaleEffect(0.76 + 0.34 * p)
-                .offset(x: p * (bookW * 0.14))
-                .opacity(p > 0.84 ? Double(max(0, (1.0 - p) / 0.16)) : 1.0)
+                return CGPoint(x: geo.size.width * 0.24, y: geo.size.height * 0.50)
+            }()
+            let endCenter = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+
+            let curCenterX = startCenter.x + (endCenter.x - startCenter.x) * CGFloat(min(1.0, easeP * 1.18))
+            let curCenterY = startCenter.y + (endCenter.y - startCenter.y) * CGFloat(min(1.0, easeP * 1.18))
+            let scaleProgress = 0.26 + 0.74 * CGFloat(min(1.0, easeP * 1.05))
+            let backdropAlpha = min(0.92, p * 1.35) * (p > 0.88 ? max(0.0, (1.0 - p) / 0.12) : 1.0)
+            let objectAlpha = p > 0.88 ? max(0.0, (1.0 - p) / 0.12) : 1.0
+
+            ZStack {
+                tokens.groundColor
+                    .opacity(backdropAlpha)
+                    .ignoresSafeArea()
+
+                Group {
+                    if descriptor.visualKind == .sheafOfPages {
+                        sheafPopOutView(width: finalWidth, height: finalHeight, phase: p, tokens: tokens)
+                    } else {
+                        hardcoverOpenView(width: finalWidth, height: finalHeight, phase: p, tokens: tokens)
+                    }
+                }
+                .scaleEffect(scaleProgress)
+                .position(x: curCenterX, y: curCenterY)
+                .opacity(objectAlpha)
             }
         }
         .allowsHitTesting(false)
@@ -668,41 +964,168 @@ public struct BookOpeningTransitionOverlay: View {
     }
 
     @ViewBuilder
-    private func frontCoverArtwork(width: CGFloat, height: CGFloat) -> some View {
+    private func sheafPopOutView(width: CGFloat, height: CGFloat, phase p: Double, tokens: YuewenPaletteTokens) -> some View {
+        // 阶段一 (0...0.55)：散页一沓从按钮内飞出，呈现 ±7° 扇形散开再合拢
+        let fanSpread = sin(min(1.0, p / 0.75) * .pi)
+        let topLeafTurn = max(0.0, min(1.0, (p - 0.22) / 0.65)) * 162.0
+        let pageShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 1, bottomLeading: 2)
+
+        ZStack(alignment: .leading) {
+            // 底层 2 张错位散页（呈现「一沓册子」立体堆叠动感）
+            pageShape
+                .fill(YuewenTheme.PaperLedger.paperUnderSheet)
+                .overlay(pageShape.strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.65), lineWidth: 1.1))
+                .frame(width: width, height: height)
+                .rotationEffect(.degrees(7.5 * fanSpread), anchor: .bottomLeading)
+                .offset(x: CGFloat(14 * fanSpread), y: CGFloat(10 * fanSpread))
+
+            pageShape
+                .fill(YuewenTheme.PaperLedger.paperBase)
+                .overlay(pageShape.strokeBorder(tokens.strongBorderColor, lineWidth: 1.2))
+                .frame(width: width, height: height)
+                .overlay(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            Rectangle().fill(tokens.sparkColor).frame(width: 24, height: 3)
+                            Text("MANUSCRIPT FOLIO")
+                                .font(YuewenFonts.humanistUI(size: 10, weight: .bold))
+                                .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
+                        }
+                        Text(descriptor.title)
+                            .font(YuewenFonts.displaySerif(size: 24, bold: true))
+                            .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                        Rectangle().fill(YuewenTheme.PaperLedger.ruledInkLine).frame(height: 1)
+                    }
+                    .padding(32)
+                }
+
+            // 顶层真实首页随旋转掀开
+            if topLeafTurn < 156 {
+                coverBoard(width: width, height: height, spineTint: tokens.accentColor, tokens: tokens, isHardcover: false)
+                    .rotation3DEffect(
+                        .degrees(-topLeafTurn),
+                        axis: (x: 0.04, y: 1, z: 0),
+                        anchor: .leading,
+                        perspective: 0.42
+                    )
+                    .opacity(topLeafTurn > 90 ? max(0, 1.0 - (topLeafTurn - 90) / 60.0) : 1.0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hardcoverOpenView(width: CGFloat, height: CGFloat, phase p: Double, tokens: YuewenPaletteTokens) -> some View {
+        let coverAngle = max(0.0, min(172.0, (p - 0.06) / 0.86 * 172.0))
+        let midLeafAngle = max(0.0, min(158.0, (p - 0.22) / 0.72 * 158.0))
+        let rim = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 1, bottomLeading: 2)
+
+        ZStack(alignment: .leading) {
+            // 1. 深墨绿硬壳外封底托底边框（精装质感外沿）
+            rim
+                .fill(YuewenTheme.PaperLedger.spineLeather)
+                .overlay(rim.strokeBorder(tokens.sparkColor.opacity(0.6), lineWidth: 1.5))
+                .frame(width: width + 14, height: height + 14)
+                .offset(x: -4, y: -2)
+
+            // 2. 右侧精装净洁奶油内页
+            rim
+                .fill(Color(red: 0.988, green: 0.957, blue: 0.902))
+                .overlay(rim.strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.45), lineWidth: 1.0))
+                .frame(width: width, height: height)
+                .overlay(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(descriptor.title)
+                            .font(YuewenFonts.displaySerif(size: 24, bold: true))
+                            .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                        Rectangle().fill(tokens.sparkColor).frame(width: 42, height: 2)
+                    }
+                    .padding(36)
+                }
+
+            // 3. 跟随掀起的薄奶油扉页
+            if p > 0.14 && midLeafAngle < 145 {
+                rim
+                    .fill(YuewenTheme.PaperLedger.paperBase)
+                    .overlay(rim.strokeBorder(YuewenTheme.PaperLedger.inkSecondary.opacity(0.35), lineWidth: 0.9))
+                    .frame(width: width - 4, height: height - 4)
+                    .rotation3DEffect(
+                        .degrees(-midLeafAngle),
+                        axis: (x: 0, y: 1, z: 0),
+                        anchor: .leading,
+                        perspective: 0.44
+                    )
+                    .opacity(midLeafAngle > 100 ? 0.0 : 0.94)
+            }
+
+            // 4. 真实硬壳封面绕书脊铰链掀开（过 90° 后切换内衬大理石纸面）
+            ZStack {
+                if coverAngle < 90.0 {
+                    coverBoard(width: width, height: height, spineTint: YuewenTheme.PaperLedger.spineLeather, tokens: tokens, isHardcover: true)
+                } else {
+                    rim
+                        .fill(YuewenTheme.PaperLedger.paperUnderSheet)
+                        .overlay(rim.strokeBorder(tokens.strongBorderColor, lineWidth: 1.1))
+                }
+            }
+            .frame(width: width, height: height)
+            .rotation3DEffect(
+                .degrees(-coverAngle),
+                axis: (x: 0, y: 1, z: 0),
+                anchor: .leading,
+                perspective: 0.40
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func coverBoard(
+        width: CGFloat,
+        height: CGFloat,
+        spineTint: Color,
+        tokens: YuewenPaletteTokens,
+        isHardcover: Bool
+    ) -> some View {
+        let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: YuewenMath.fib8, bottomTrailing: 0, bottomLeading: 2)
         HStack(spacing: 0) {
-            Rectangle()
-                .fill(YuewenTheme.Colors.botanicalEmerald)
-                .frame(width: 14)
+            if isHardcover {
+                ZStack {
+                    spineTint
+                    VStack {
+                        Rectangle().fill(tokens.sparkColor).frame(height: 2.5)
+                        Spacer()
+                        Rectangle().fill(tokens.sparkColor).frame(height: 2.5)
+                    }
+                    .padding(.vertical, 28)
+                }
+                .frame(width: 16)
+            }
 
             if let img = descriptor.coverImage {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: width - 14, height: height)
+                    .frame(width: isHardcover ? width - 16 : width, height: height)
                     .clipped()
             } else {
                 ZStack(alignment: .topLeading) {
-                    Color(red: 0.97, green: 0.985, blue: 0.97)
+                    YuewenTheme.PaperLedger.paperBase
                     VStack(alignment: .leading, spacing: 14) {
-                        YuewenBadge(descriptor.formatLabel, tint: YuewenTheme.Colors.botanicalEmerald, filled: true)
+                        Rectangle().fill(tokens.sparkColor).frame(width: 34, height: 3)
                         Text(descriptor.title)
-                            .font(.system(size: 26, weight: .bold, design: .serif))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .font(YuewenFonts.displaySerif(size: 26, bold: true))
+                            .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
                         Spacer()
                         Text(descriptor.category)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .font(YuewenFonts.manuscriptHand(size: 13))
+                            .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
                     }
-                    .padding(28)
+                    .padding(30)
                 }
-                .frame(width: width - 14, height: height)
+                .frame(width: isHardcover ? width - 16 : width, height: height)
             }
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(YuewenTheme.Colors.botanicalEmerald.opacity(0.65), lineWidth: 1.4)
-        )
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(tokens.strongBorderColor, lineWidth: 1.5))
     }
 }

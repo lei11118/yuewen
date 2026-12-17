@@ -121,10 +121,11 @@ struct GlobalSearchSheet: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(YuewenTheme.Colors.elevatedCard)
+        .background(Color.clear)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search.sheet")
     }

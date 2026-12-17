@@ -10,22 +10,32 @@ final class YuewenUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. 极简绿白艺术首页：左上账户设置 + 左侧书籍分布栏 + 右侧每日金句与 1/4 立体翡翠描边 3D 金葵花
+        // 1. V8.0 反差统一首页：左拟物黄白手写纸页账本 × 右深墨绿暖杏阴刻镂空雕版
         let openDocsBtn = app.buttons["home.openDocumentsBtn"]
-        XCTAssertTrue(openDocsBtn.waitForExistence(timeout: 6.0), "Home '导入' button must exist")
-        XCTAssertTrue(app.buttons["home.accountSettingsBtn"].waitForExistence(timeout: 3.0), "Top-left account & settings entry must exist")
-        XCTAssertTrue(app.descendants(matching: .any)["home.sunflower3D"].firstMatch.waitForExistence(timeout: 3.0), "3D golden sunflower artwork must render on right canvas")
+        XCTAssertTrue(openDocsBtn.waitForExistence(timeout: 6.0), "Home '收录' button must exist")
+        XCTAssertTrue(app.buttons["home.accountSettingsBtn"].waitForExistence(timeout: 3.0), "Top-left ex-libris account entry must exist")
+        XCTAssertTrue(app.descendants(matching: .any)["home.sunflower3D"].firstMatch.waitForExistence(timeout: 3.0), "Carved motif plate must render on right canvas")
         XCTAssertTrue(app.descendants(matching: .any)["home.dailyQuote"].firstMatch.exists, "Daily refreshed literary quote must be visible")
 
-        // 验证左侧类别分布栏切换与每日金句刷新动画
+        // 验证左侧类别分布栏切换、雕版意象快捷切换（山百合 <-> 金葵）及每日金句刷新动画
         let pdfCategory = app.buttons["home.category.pdf"]
         if pdfCategory.waitForExistence(timeout: 2.0) {
             pdfCategory.tap()
-            Thread.sleep(forTimeInterval: 0.35)
+            Thread.sleep(forTimeInterval: 0.30)
         }
         let allCategory = app.buttons["home.category.all"]
         if allCategory.exists {
             allCategory.tap()
+            Thread.sleep(forTimeInterval: 0.30)
+        }
+        let lilyBtn = app.buttons["home.motif.lily"]
+        if lilyBtn.exists {
+            lilyBtn.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+        let sunflowerBtn = app.buttons["home.motif.sunflower"]
+        if sunflowerBtn.exists {
+            sunflowerBtn.tap()
             Thread.sleep(forTimeInterval: 0.35)
         }
         let refreshQuote = app.buttons["home.refreshQuoteBtn"]
@@ -35,25 +45,44 @@ final class YuewenUITests: XCTestCase {
         }
         attachScreenshot(named: "01_home_botanical_sunflower_3d")
 
-        // 2. 打开「磨砂背景与光影定制」可移动浮窗，验证切换绿白/暗夜翡翠氛围
+        // 2. 打开「双色主题 · 雕版与纸感定制」锚点飞入浮窗，测试切换主题并保留深墨绿暖杏双色
         let backdropBtn = app.buttons["home.backdropBtn"]
         XCTAssertTrue(backdropBtn.waitForExistence(timeout: 3.0))
         backdropBtn.tap()
-        XCTAssertTrue(app.buttons["backdrop.preset.rainMistSlate"].waitForExistence(timeout: 3.0))
-        app.buttons["backdrop.preset.rainMistSlate"].tap()
-        Thread.sleep(forTimeInterval: 0.45)
+        XCTAssertTrue(app.buttons["backdrop.palette.obsidianVermilion"].waitForExistence(timeout: 3.0))
+        app.buttons["backdrop.palette.obsidianVermilion"].tap()
+        Thread.sleep(forTimeInterval: 0.25)
+        app.buttons["backdrop.palette.emeraldApricot"].tap()
+        Thread.sleep(forTimeInterval: 0.35)
         attachScreenshot(named: "02_home_backdrop_customizer")
         let closeBackdrop = app.descendants(matching: .any)["backdrop.closeBtn"].firstMatch
         XCTAssertTrue(closeBackdrop.waitForExistence(timeout: 3.0), "Backdrop close button should be visible and accessible")
         closeBackdrop.tap()
         Thread.sleep(forTimeInterval: 0.3)
 
-        // 3. 点击书籍 -> 金葵花平滑让位变色 + 3D 真实封面掀开 -> 进入超净无多余信息纯阅读舞台
+        // 2b. 先验证精装书卷（EPUB）翻开后精装实体阅读感
+        let epubBtn = app.buttons["home.sample.epub"]
+        if epubBtn.waitForExistence(timeout: 2.5) {
+            epubBtn.tap()
+            let capsuleEPUB = app.descendants(matching: .any)["reader.capsule"].firstMatch
+            if capsuleEPUB.waitForExistence(timeout: 6.0) {
+                Thread.sleep(forTimeInterval: 0.45)
+                attachScreenshot(named: "03c_epub_bound_hardcover_reader")
+                capsuleEPUB.tap()
+                let returnHome = app.buttons["capsule.petal.home"]
+                if returnHome.waitForExistence(timeout: 2.0) {
+                    returnHome.tap()
+                    Thread.sleep(forTimeInterval: 0.45)
+                }
+            }
+        }
+
+        // 3. 点击 PDF 册子 -> 从点击按钮锚点拔出散页 3D 展开 -> 进入超净无多余信息纯阅读舞台
         XCTAssertTrue(app.descendants(matching: .any)["home.featuredBook3D"].firstMatch.exists, "3D real-cover book preview should render")
         let sampleBtn = app.buttons["home.sample.multiPage"]
         XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
         sampleBtn.tap()
-        Thread.sleep(forTimeInterval: 0.22)
+        Thread.sleep(forTimeInterval: 0.18)
         attachScreenshot(named: "02b_book_opening_3d")
 
         let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch

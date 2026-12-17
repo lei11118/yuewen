@@ -89,8 +89,8 @@ public struct SelectionCalloutBar: View {
                 .frame(maxWidth: barW)
                 .background(
                     LiquidPuddleSurface(
-                        cornerRadius: 14,
-                        accentTint: YuewenTheme.Colors.swissCobalt,
+                        cornerRadius: YuewenMath.fib8,
+                        accentTint: YuewenTheme.Colors.sunflowerGold,
                         seed: 0x5345_4C45_4354,
                         clarity: .adaptive
                     )
