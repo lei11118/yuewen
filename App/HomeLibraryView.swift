@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+private final class HomeAnchorRectCache {
+    var rects: [String: CGRect] = [:]
+}
+
 private enum LibraryCategoryFilter: Hashable, Identifiable {
     case all
     case pdf
@@ -72,7 +77,7 @@ public struct HomeLibraryView: View {
     @State private var sunflowerPulse: Int = 0
     @State private var loadedCovers: [String: UIImage] = [:]
     @State private var hoveredBookKey: String?
-    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var anchorCache = HomeAnchorRectCache()
     @State private var quoteUnderlineTrim: CGFloat = 1.0
     @State private var slipInsertFlash: Bool = false
     @Namespace private var inkUnderlineNamespace
@@ -181,7 +186,7 @@ public struct HomeLibraryView: View {
             responsiveColumns(in: geo, tokens: tokens)
         }
         .onPreferenceChange(YuewenAnchorRectsKey.self) { next in
-            anchorFrames.merge(next, uniquingKeysWith: { _, latest in latest })
+            anchorCache.rects.merge(next, uniquingKeysWith: { _, latest in latest })
         }
         .task(id: coverLoadTaskKey) {
             await preloadVisibleBookCovers()
@@ -278,12 +283,14 @@ public struct HomeLibraryView: View {
                 PaperLedgerLinesOverlay()
                     .clipShape(topShape)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
 
                 Image(uiImage: FrostedGrainTextureProvider.tileImage)
                     .resizable(resizingMode: .tile)
                     .opacity(0.28)
                     .clipShape(topShape)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: YuewenMath.fib13) {
                     // 1) 左上角拟物化「藏书票 · 账户与设置」墨迹印签
@@ -453,6 +460,7 @@ public struct HomeLibraryView: View {
         )
         .frame(width: 14, height: 22)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var accountExLibrisButton: some View {
@@ -464,7 +472,7 @@ public struct HomeLibraryView: View {
         )
         let btnID = "home.accountSettingsBtn"
         return Button {
-            onOpenBackupSettings(anchorFrames[btnID])
+            onOpenBackupSettings(anchorCache.rects[btnID])
         } label: {
             HStack(spacing: YuewenMath.fib8) {
                 // 朱橙落款方印章
@@ -542,7 +550,7 @@ public struct HomeLibraryView: View {
                         category: asset.folderName,
                         formatLabel: "",
                         visualKind: visualKind,
-                        originFrame: anchorFrames[anchorID],
+                        originFrame: anchorCache.rects[anchorID],
                         coverImage: cover
                     )
                 ) {
@@ -641,7 +649,7 @@ public struct HomeLibraryView: View {
                         category: sample.categoryLabel,
                         formatLabel: "",
                         visualKind: sample.visualKind,
-                        originFrame: anchorFrames[anchorID],
+                        originFrame: anchorCache.rects[anchorID],
                         coverImage: cover
                     )
                 ) {
@@ -874,7 +882,7 @@ public struct HomeLibraryView: View {
                             icon: "circle.lefthalf.filled",
                             id: "home.backdropBtn",
                             tokens: tokens,
-                            action: { onOpenBackdropSettings(anchorFrames["home.backdropBtn"]) }
+                            action: { onOpenBackdropSettings(anchorCache.rects["home.backdropBtn"]) }
                         )
                         Rectangle().fill(tokens.hairlineColor).frame(width: 1, height: 15)
                         monolithUtilityBtn(
@@ -884,7 +892,7 @@ public struct HomeLibraryView: View {
                             icon: "character.book.closed",
                             id: "home.dictionaryBtn",
                             tokens: tokens,
-                            action: { onOpenDictionary(anchorFrames["home.dictionaryBtn"]) }
+                            action: { onOpenDictionary(anchorCache.rects["home.dictionaryBtn"]) }
                         )
                         Rectangle().fill(tokens.hairlineColor).frame(width: 1, height: 15)
                         monolithUtilityBtn(
@@ -892,7 +900,7 @@ public struct HomeLibraryView: View {
                             icon: "magnifyingglass",
                             id: "home.searchBtn",
                             tokens: tokens,
-                            action: { onOpenSearch(anchorFrames["home.searchBtn"]) }
+                            action: { onOpenSearch(anchorCache.rects["home.searchBtn"]) }
                         )
                     }
                     .background(
@@ -1006,7 +1014,7 @@ public struct HomeLibraryView: View {
                                     category: featured.subtitle,
                                     formatLabel: "",
                                     visualKind: featured.kind,
-                                    originFrame: anchorFrames["home.featuredBook3D"],
+                                    originFrame: anchorCache.rects["home.featuredBook3D"],
                                     coverImage: featured.coverImage
                                 ),
                                 loadBookData: featured.openAction
@@ -1032,7 +1040,7 @@ public struct HomeLibraryView: View {
                                         category: "",
                                         formatLabel: "",
                                         visualKind: currentVisual,
-                                        originFrame: anchorFrames[resumeAnchorID],
+                                        originFrame: anchorCache.rects[resumeAnchorID],
                                         coverImage: featured.coverImage
                                     )
                                 ) {}
@@ -1043,7 +1051,7 @@ public struct HomeLibraryView: View {
                                         category: featured.subtitle,
                                         formatLabel: "",
                                         visualKind: featured.kind,
-                                        originFrame: anchorFrames[resumeAnchorID],
+                                        originFrame: anchorCache.rects[resumeAnchorID],
                                         coverImage: featured.coverImage
                                     ),
                                     loadBookData: featured.openAction

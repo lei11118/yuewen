@@ -70,6 +70,7 @@ public struct GoldenSunflower3DView: View {
                 rotationDegrees: tiltAngle + (isGlidingAway ? 14.0 : 0.0),
                 shutterProgress: shutterProgress
             )
+            .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
         .gesture(

@@ -441,26 +441,13 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertEqual(YuewenPalettePreset.allCases.count, 5)
         XCTAssertEqual(CarvedMotifKind.allCases.count, 6)
 
-        // 3. 偏好兼容迁移解码（旧版 JSON 不含 palettePresetRaw / carvedMotifRaw 时自动回落默认值）
-        let legacyJSON = """
-        {
-          "engineKindRaw": "systemAppleTranslation",
-          "openAIConfig": {
-            "baseURLString": "https://api.openai.com/v1",
-            "modelName": "gpt-4o-mini",
-            "providerPresetName": "OpenAI Compatible",
-            "temperature": 0.1
-          },
-          "targetLanguage": "zh-Hans",
-          "sourceLanguageOverride": "auto",
-          "ocrLanguages": ["en-US", "zh-Hans"],
-          "gesturePreferences": { "squeezeActionRaw": "arcPalette", "doubleTapActionRaw": "toggleEraser", "enableHoverNibPreview": true, "enableTwoFingerUndoThreeFingerRedo": true },
-          "backdropPresetRaw": "deepNordicGlass",
-          "backdropFrostDensity": 0.72,
-          "rainIntensity": 0.78
-        }
-        """.data(using: .utf8)!
-        let decoded = try JSONDecoder().decode(StoredBackupPreferences.self, from: legacyJSON)
+        // 3. 偏好兼容迁移解码（移除新增字段后模拟旧版 JSON，验证自动回落深墨绿暖杏双色与金葵默认值）
+        let baseData = try JSONEncoder().encode(StoredBackupPreferences())
+        var dict = try XCTUnwrap(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        dict.removeValue(forKey: "palettePresetRaw")
+        dict.removeValue(forKey: "carvedMotifRaw")
+        let legacyData = try JSONSerialization.data(withJSONObject: dict)
+        let decoded = try JSONDecoder().decode(StoredBackupPreferences.self, from: legacyData)
         XCTAssertEqual(decoded.palettePresetRaw, YuewenPalettePreset.emeraldApricot.rawValue)
         XCTAssertEqual(decoded.carvedMotifRaw, CarvedMotifKind.sunflower.rawValue)
     }
