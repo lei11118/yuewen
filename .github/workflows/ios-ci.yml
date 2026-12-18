@@ -8,10 +8,20 @@ on:
       - "phase1/**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_ui_tests:
+        description: "Run UI & screenshot regression suite (turn off for fast unit-test + IPA release)"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test-and-package:
-    name: Build, Test & Package IPA
+  package-ipa:
+    name: Build & Package Unsigned IPA
     runs-on: macos-26
 
     steps:
@@ -21,10 +31,78 @@ jobs:
       - name: Check architecture boundaries
         run: bash scripts/check_architecture.sh
 
-      - name: Inspect Xcode & SDK environment
+      - name: Install XcodeGen
         run: |
-          xcodebuild -version
-          xcodebuild -showsdks
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Cache Release DerivedData
+        uses: actions/cache@v4
+        with:
+          path: build/DerivedData
+          key: macos26-release-dd-${{ hashFiles('project.yml', 'App/**', 'Shared/**', 'Features/**', 'Infrastructure/**') }}
+          restore-keys: |
+            macos26-release-dd-
+
+      - name: Archive iPadOS App (Unsigned)
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild archive \
+            -project YuewenPrototype.xcodeproj \
+            -scheme YuewenPrototype \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            -archivePath build/YuewenPrototype.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/ipa_stage/Payload
+          cp -R build/YuewenPrototype.xcarchive/Products/Applications/YuewenPrototype.app build/ipa_stage/Payload/
+          (cd build/ipa_stage && zip -r ../YuewenPrototype-unsigned.ipa Payload)
+          ls -lh build/YuewenPrototype-unsigned.ipa
+
+      - name: Upload Unsigned IPA
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: yuewen-prototype-unsigned-ipa
+          path: build/YuewenPrototype-unsigned.ipa
+          if-no-files-found: error
+
+  test-simulator:
+    name: Unit & UI Tests (Parallel Sim Boot)
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine test mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_UI: ${{ inputs.run_ui_tests }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          ONLY_UNIT="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "false" ]; then
+            ONLY_UNIT="true"
+          elif echo "$COMMIT_MSG" | grep -qE '\[(fast|skip-ui)\]'; then
+            ONLY_UNIT="true"
+          fi
+          echo "only_unit=$ONLY_UNIT" >> "$GITHUB_OUTPUT"
+          echo "Test mode: only_unit=$ONLY_UNIT"
 
       - name: Install XcodeGen
         run: |
@@ -71,24 +149,65 @@ jobs:
           )
           SIM_UDID=$(echo "$SIM_ID" | tail -n 1)
           echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$SIM_UDID" || true
-          xcrun simctl bootstatus "$SIM_UDID" -b || true
-          xcodebuild -project YuewenPrototype.xcodeproj -scheme YuewenPrototype -showdestinations || true
 
-      - name: Run XCTest suite on iPad Simulator
+      - name: Cache Simulator DerivedData
+        uses: actions/cache@v4
+        with:
+          path: build/DerivedData
+          key: macos26-sim-dd-${{ hashFiles('project.yml', '**/*.swift', '**/*.h', '**/*.metal') }}
+          restore-keys: |
+            macos26-sim-dd-
+
+      - name: Build tests while booting Simulator in parallel
         run: |
-          set -o pipefail
+          SIM_UDID="${{ steps.sim.outputs.udid }}"
           mkdir -p build build/screenshots
-          xcodebuild test \
+          (
+            xcrun simctl boot "$SIM_UDID" || true
+            xcrun simctl bootstatus "$SIM_UDID" -b || true
+          ) &
+          BOOT_PID=$!
+
+          set -o pipefail
+          xcodebuild build-for-testing \
             -project YuewenPrototype.xcodeproj \
             -scheme YuewenPrototype \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -destination-timeout 120 \
-            -resultBundlePath build/TestResults.xcresult \
-            CODE_SIGNING_ALLOWED=NO
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO || BUILD_RC=$?
+          BUILD_RC=${BUILD_RC:-0}
+
+          wait "$BOOT_PID" || true
+          exit "$BUILD_RC"
+
+      - name: Run XCTest suite on booted iPad Simulator
+        run: |
+          SIM_UDID="${{ steps.sim.outputs.udid }}"
+          set -o pipefail
+          rm -rf build/TestResults.xcresult
+          if [ "${{ steps.mode.outputs.only_unit }}" = "true" ]; then
+            xcodebuild test-without-building \
+              -project YuewenPrototype.xcodeproj \
+              -scheme YuewenPrototype \
+              -destination "platform=iOS Simulator,id=$SIM_UDID" \
+              -derivedDataPath build/DerivedData \
+              -destination-timeout 120 \
+              -resultBundlePath build/TestResults.xcresult \
+              -only-testing:YuewenPrototypeTests \
+              CODE_SIGNING_ALLOWED=NO
+          else
+            xcodebuild test-without-building \
+              -project YuewenPrototype.xcodeproj \
+              -scheme YuewenPrototype \
+              -destination "platform=iOS Simulator,id=$SIM_UDID" \
+              -derivedDataPath build/DerivedData \
+              -destination-timeout 120 \
+              -resultBundlePath build/TestResults.xcresult \
+              CODE_SIGNING_ALLOWED=NO
+          fi
 
       - name: Extract UI Screenshots from xcresult
-        if: always()
+        if: always() && steps.mode.outputs.only_unit != 'true'
         run: |
           mkdir -p build/screenshots/named
           xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/screenshots || true
@@ -111,46 +230,18 @@ jobs:
           PY
           ls -la build/screenshots/named
 
-      - name: Archive iPadOS App (Unsigned)
-        run: |
-          xcodebuild archive \
-            -project YuewenPrototype.xcodeproj \
-            -scheme YuewenPrototype \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -archivePath build/YuewenPrototype.xcarchive \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Package Unsigned IPA
-        run: |
-          mkdir -p build/ipa_stage/Payload
-          cp -R build/YuewenPrototype.xcarchive/Products/Applications/YuewenPrototype.app build/ipa_stage/Payload/
-          (cd build/ipa_stage && zip -r ../YuewenPrototype-unsigned.ipa Payload)
-          ls -lh build/YuewenPrototype-unsigned.ipa
-
       - name: Upload UI Screenshots
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.mode.outputs.only_unit != 'true'
         with:
           name: yuewen-ui-screenshots
           path: build/screenshots
           if-no-files-found: warn
 
-      - name: Upload Test Results (.xcresult)
+      - name: Upload Test Results (.xcresult on failure)
         uses: actions/upload-artifact@v4
-        if: always()
+        if: failure()
         with:
           name: yuewen-test-results
           path: build/TestResults.xcresult
           if-no-files-found: warn
-
-      - name: Upload Unsigned IPA
-        uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: yuewen-prototype-unsigned-ipa
-          path: build/YuewenPrototype-unsigned.ipa
-          if-no-files-found: error
