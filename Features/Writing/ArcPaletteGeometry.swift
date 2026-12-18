@@ -343,6 +343,7 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
                 isHoveringEdgeZone = true
                 let effective = cwProgress <= Self.maxTrailingExtension + 18.0 ? cwProgress : 0.0
                 trailingExtensionDegrees = min(Self.maxTrailingExtension, max(trailingExtensionDegrees, effective + edgeLeadPreview))
+                return
             } else {
                 isHoveringEdgeZone = false
                 activeEdgeSide = nil
@@ -355,6 +356,7 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
                 isHoveringEdgeZone = true
                 let effective = ccwProgress <= Self.maxLeadingExtension + 18.0 ? ccwProgress : 0.0
                 leadingExtensionDegrees = min(Self.maxLeadingExtension, max(leadingExtensionDegrees, effective + edgeLeadPreview))
+                return
             } else {
                 isHoveringEdgeZone = false
                 activeEdgeSide = nil
@@ -362,6 +364,19 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
 
         case nil:
             isHoveringEdgeZone = false
+        }
+
+        // 若刚滑离另一侧边缘，即时重判当前是否进入相反侧边缘触发区
+        if activeEdgeSide == nil {
+            if abs(cwDeltaFromEnd) <= edgeTolerance && trailingExtensionDegrees < Self.maxTrailingExtension {
+                activeEdgeSide = .trailingClockwise
+                isHoveringEdgeZone = true
+                trailingExtensionDegrees = min(Self.maxTrailingExtension, max(trailingExtensionDegrees, edgeLeadPreview))
+            } else if abs(ccwDeltaFromStart) <= edgeTolerance && leadingExtensionDegrees < Self.maxLeadingExtension {
+                activeEdgeSide = .leadingCounterClockwise
+                isHoveringEdgeZone = true
+                leadingExtensionDegrees = min(Self.maxLeadingExtension, max(leadingExtensionDegrees, edgeLeadPreview))
+            }
         }
     }
 

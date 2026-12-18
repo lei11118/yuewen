@@ -53,7 +53,7 @@ public final class ArcPaletteController {
             machine.retractTemporaryWings()
         } else {
             // 沿顺时针扫掠展开右侧 3 枚工具 [6, 7, 8]
-            for step in stride(from: ArcPaletteStateMachine.initialEndDegrees + 4.0, through: -15.0, by: 22.0) {
+            for step in stride(from: ArcPaletteStateMachine.initialEndDegrees, through: -14.0, by: 12.0) {
                 let r = step * .pi / 180.0
                 let pt = CGPoint(
                     x: machine.anchorCenter.x + cos(r) * ArcPaletteStateMachine.innerRadius,
@@ -66,7 +66,7 @@ public final class ArcPaletteController {
     }
 
     public func expandCounterClockwiseWing() {
-        for step in stride(from: ArcPaletteStateMachine.initialStartDegrees - 4.0, through: -245.0, by: -20.0) {
+        for step in stride(from: ArcPaletteStateMachine.initialStartDegrees, through: -248.0, by: -12.0) {
             let r = step * .pi / 180.0
             let pt = CGPoint(
                 x: machine.anchorCenter.x + cos(r) * ArcPaletteStateMachine.innerRadius,
@@ -298,18 +298,20 @@ public struct ArcToolPaletteOverlayView: View {
                         .scaleEffect(crescentScale)
                     }
 
-                    // 4. 弯月顺/逆时针弧尖延展区（精确贴合 currentEndDegrees / currentStartDegrees 末端）
+                    // 4. 弯月顺/逆时针弧尖延展区（精确贴合 currentEndDegrees / currentStartDegrees 末端切向小翼标）
                     if controller.machine.currentEndDegrees < -18.0 {
-                        let tipRad = (crescentEnd + 13.0) * .pi / 180.0
+                        let tipDeg = crescentEnd + 13.0
+                        let tipRad = tipDeg * .pi / 180.0
                         let tipR = (Self.crescentInnerR + Self.crescentOuterR) * 0.5
                         Button {
                             controller.toggleEdgeExpansion()
                         } label: {
                             ZStack {
                                 Color.black.opacity(0.001)
-                                Circle()
-                                    .fill(YuewenTheme.Colors.sunflowerGold.opacity(0.45))
-                                    .frame(width: 5, height: 5)
+                                Capsule()
+                                    .fill(YuewenTheme.Colors.sunflowerGold.opacity(0.65))
+                                    .frame(width: 9, height: 2.4)
+                                    .rotationEffect(.degrees(tipDeg + 90.0))
                             }
                             .frame(width: 36, height: 36)
                             .contentShape(Circle())
@@ -321,16 +323,18 @@ public struct ArcToolPaletteOverlayView: View {
                     }
 
                     if controller.machine.currentStartDegrees > -244.0 {
-                        let topTipRad = (crescentStart - 13.0) * .pi / 180.0
+                        let topTipDeg = crescentStart - 13.0
+                        let topTipRad = topTipDeg * .pi / 180.0
                         let topTipR = (Self.crescentInnerR + Self.crescentOuterR) * 0.5
                         Button {
                             controller.expandCounterClockwiseWing()
                         } label: {
                             ZStack {
                                 Color.black.opacity(0.001)
-                                Circle()
-                                    .fill(YuewenTheme.Colors.sunflowerGold.opacity(0.45))
-                                    .frame(width: 5, height: 5)
+                                Capsule()
+                                    .fill(YuewenTheme.Colors.sunflowerGold.opacity(0.65))
+                                    .frame(width: 9, height: 2.4)
+                                    .rotationEffect(.degrees(topTipDeg + 90.0))
                             }
                             .frame(width: 36, height: 36)
                             .contentShape(Circle())

@@ -202,6 +202,13 @@ final class B3StrokeEngineTests: XCTestCase {
         // 验证荧光笔色板默认暖黄与自定义选色兼容
         XCTAssertEqual(PencilCanvasView.resolvedStrokeHex(tool: .highlighter, brushHexColor: "#1B232E"), "#FACC15")
         XCTAssertEqual(PencilCanvasView.resolvedStrokeHex(tool: .highlighter, brushHexColor: "#0E5A3E"), "#0E5A3E")
+
+        // 验证弧形工具盘双向完整展翼（先顺时针展至 -9°，再逆时针展至 -252° 全 9 槽）
+        let ctrl = ArcPaletteController()
+        ctrl.open(at: CGPoint(x: 500, y: 500), within: CGRect(x: 0, y: 0, width: 1024, height: 1024))
+        ctrl.toggleEdgeExpansion()
+        ctrl.expandCounterClockwiseWing()
+        XCTAssertEqual(ctrl.machine.revealedSlotIndices, Array(0..<9))
     }
 
     func testArcPaletteGeometryInitialFourToolsAndEdgeOnlyHoverExtensionToFullCircle() {
