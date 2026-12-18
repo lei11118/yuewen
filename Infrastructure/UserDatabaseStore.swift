@@ -31,12 +31,17 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
     public var rainIntensity: Double
     public var palettePresetRaw: String
     public var carvedMotifRaw: String
+    public var readerBackdropPresetRaw: String
+    public var readerCustomBackdropFileName: String?
+    public var readerBackdropFrostDensity: Double
+    public var readerPalettePresetRaw: String
 
     enum CodingKeys: String, CodingKey {
         case engineKindRaw, openAIConfig, targetLanguage, sourceLanguageOverride
         case ocrLanguages, gesturePreferences
         case backdropPresetRaw, customBackdropFileName, backdropFrostDensity, rainIntensity
         case palettePresetRaw, carvedMotifRaw
+        case readerBackdropPresetRaw, readerCustomBackdropFileName, readerBackdropFrostDensity, readerPalettePresetRaw
     }
 
     public init(
@@ -51,7 +56,11 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         backdropFrostDensity: Double = 0.72,
         rainIntensity: Double = 0.78,
         palettePresetRaw: String = YuewenPalettePreset.emeraldApricot.rawValue,
-        carvedMotifRaw: String = CarvedMotifKind.sunflower.rawValue
+        carvedMotifRaw: String = CarvedMotifKind.sunflower.rawValue,
+        readerBackdropPresetRaw: String = BackdropPreset.deepNordicGlass.rawValue,
+        readerCustomBackdropFileName: String? = nil,
+        readerBackdropFrostDensity: Double = 0.72,
+        readerPalettePresetRaw: String = YuewenPalettePreset.emeraldApricot.rawValue
     ) {
         self.engineKindRaw = engineKindRaw
         self.openAIConfig = openAIConfig
@@ -65,6 +74,10 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         self.rainIntensity = rainIntensity
         self.palettePresetRaw = palettePresetRaw
         self.carvedMotifRaw = carvedMotifRaw
+        self.readerBackdropPresetRaw = readerBackdropPresetRaw
+        self.readerCustomBackdropFileName = readerCustomBackdropFileName
+        self.readerBackdropFrostDensity = readerBackdropFrostDensity
+        self.readerPalettePresetRaw = readerPalettePresetRaw
     }
 
     public init(from decoder: Decoder) throws {
@@ -87,6 +100,13 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
             ?? YuewenPalettePreset.emeraldApricot.rawValue
         carvedMotifRaw = try c.decodeIfPresent(String.self, forKey: .carvedMotifRaw)
             ?? CarvedMotifKind.sunflower.rawValue
+        readerBackdropPresetRaw = try c.decodeIfPresent(String.self, forKey: .readerBackdropPresetRaw)
+            ?? backdropPresetRaw
+        readerCustomBackdropFileName = try c.decodeIfPresent(String.self, forKey: .readerCustomBackdropFileName)
+        readerBackdropFrostDensity = try c.decodeIfPresent(Double.self, forKey: .readerBackdropFrostDensity)
+            ?? backdropFrostDensity
+        readerPalettePresetRaw = try c.decodeIfPresent(String.self, forKey: .readerPalettePresetRaw)
+            ?? palettePresetRaw
     }
 }
 

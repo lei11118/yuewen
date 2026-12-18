@@ -163,6 +163,97 @@ public enum HoverLookupEngine {
             shortWordGloss: "分散间隔",
             pos: "n.",
             phonetic: "/speɪst ˈɪntərvlz/"
+        ),
+        "a lot of": GlossProfile(
+            contextMeaning: "许多，大量（修饰可数或不可数名词的高频数量搭配）",
+            dictionarySummary: "高频搭配 · 许多，大量（= lots of / numerous）",
+            shortWordGloss: "大量",
+            pos: "phr.",
+            phonetic: "/ə lɒt ʌv/"
+        ),
+        "lots of": GlossProfile(
+            contextMeaning: "大量，很多",
+            dictionarySummary: "高频搭配 · 许多，大量",
+            shortWordGloss: "大量",
+            pos: "phr.",
+            phonetic: "/lɒts ʌv/"
+        ),
+        "in order to": GlossProfile(
+            contextMeaning: "为了，以便（引出行为目的状语）",
+            dictionarySummary: "目的搭配 · ① 为了，以便（后接动词原形）",
+            shortWordGloss: "以便",
+            pos: "phr.",
+            phonetic: "/ɪn ˈɔːrdər tuː/"
+        ),
+        "with respect to": GlossProfile(
+            contextMeaning: "关于，就……而言；[数]关于（某变量求导或积分）",
+            dictionarySummary: "学术/数学 · ① 关于，就……而言 ② [数]对某变量（如 differentiate with respect to x）",
+            shortWordGloss: "关于/对…",
+            pos: "phr.",
+            phonetic: "/wɪð rɪˈspekt tuː/"
+        ),
+        "in terms of": GlossProfile(
+            contextMeaning: "就……而言，用……来表达；从……角度",
+            dictionarySummary: "学术搭配 · ① 依据，按照 ② [数]用某变量表示为",
+            shortWordGloss: "以…计",
+            pos: "phr.",
+            phonetic: "/ɪn tɜːrmz ʌv/"
+        ),
+        "rate of change": GlossProfile(
+            contextMeaning: "变化率（微积分中函数值随自变量变化的比值，核心概念）",
+            dictionarySummary: "微积分核心 · ① 平均变化率（Δy/Δx） ② 瞬时变化率（导数 dy/dx）",
+            shortWordGloss: "变化率",
+            pos: "n.phr.",
+            phonetic: "/reɪt ʌv tʃeɪndʒ/"
+        ),
+        "mean value": GlossProfile(
+            contextMeaning: "中值，平均值（如微积分中值定理 Mean Value Theorem）",
+            dictionarySummary: "数学术语 · ① 平均值 ② 中值（Mean Value）",
+            shortWordGloss: "中值",
+            pos: "n.phr.",
+            phonetic: "/miːn ˈvæljuː/"
+        ),
+        "chain rule": GlossProfile(
+            contextMeaning: "链式法则（复合函数求导的基本微积分法则）",
+            dictionarySummary: "微积分法则 · 复合函数求导链式法则 dy/dx = (dy/du)·(du/dx)",
+            shortWordGloss: "链式法则",
+            pos: "n.phr.",
+            phonetic: "/tʃeɪn ruːl/"
+        ),
+        "such as": GlossProfile(
+            contextMeaning: "例如，诸如……之类",
+            dictionarySummary: "举例搭配 · 例如，诸如（列举具体实例）",
+            shortWordGloss: "例如",
+            pos: "phr.",
+            phonetic: "/sʌtʃ æz/"
+        ),
+        "as well as": GlossProfile(
+            contextMeaning: "以及，和……一样；不仅……而且",
+            dictionarySummary: "并列搭配 · 以及，除……之外还有",
+            shortWordGloss: "以及",
+            pos: "phr.",
+            phonetic: "/æz wel æz/"
+        ),
+        "on the other hand": GlossProfile(
+            contextMeaning: "另一方面（引出对照或转折观点）",
+            dictionarySummary: "转折搭配 · 另一方面，相反地",
+            shortWordGloss: "另一方面",
+            pos: "phr.",
+            phonetic: ""
+        ),
+        "according to": GlossProfile(
+            contextMeaning: "根据，依据（某准则、定理或文献记载）",
+            dictionarySummary: "介词搭配 · ① 根据，按照 ② 据……所说",
+            shortWordGloss: "根据",
+            pos: "phr.",
+            phonetic: "/əˈkɔːrdɪŋ tuː/"
+        ),
+        "due to": GlossProfile(
+            contextMeaning: "由于，归因于",
+            dictionarySummary: "因果搭配 · ① 由于，因为 ② 应归功于",
+            shortWordGloss: "由于",
+            pos: "phr.",
+            phonetic: "/djuː tuː/"
         )
     ]
 
@@ -185,7 +276,8 @@ public enum HoverLookupEngine {
         }
 
         let hoveredToken = wordSel.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hoveredToken.count >= 2 else { return nil }
+        let lowerSingle = hoveredToken.lowercased()
+        guard hoveredToken.count >= 2 || lowerSingle == "a" || lowerSingle == "i" else { return nil }
 
         // 检查悬停点前后窗口是否命中多词搭配（先匹配含 2~3 词的已知短语或个人词典多词条目）
         let phraseCandidate = detectPhraseAtWordSelection(
@@ -279,8 +371,8 @@ public enum HoverLookupEngine {
             }
         }
 
-        // 先检测 3 词窗口，再检测 2 词窗口（优先包含左侧或右侧最近构成搭配）
-        for windowLen in stride(from: 3, through: 2, by: -1) {
+        // 先检测 4~2 词窗口（优先包含左侧或右侧最近构成搭配）
+        for windowLen in stride(from: 4, through: 2, by: -1) {
             let minStart = max(0, idx - windowLen + 1)
             let maxStart = min(wordRanges.count - windowLen, idx)
             guard minStart <= maxStart else { continue }
@@ -447,135 +539,10 @@ public enum HoverLookupEngine {
                 pos: "n./v.",
                 phonetic: "/tʃɑːrdʒ/"
             )
-        case "river":
-            return GlossProfile(
-                contextMeaning: "河流，江河（自然水系通道）",
-                dictionarySummary: "n. ① 河，江 ② 奔流的水流",
-                shortWordGloss: "河流",
-                pos: "n.",
-                phonetic: "/ˈrɪvər/"
-            )
-        case "engineer":
-            return GlossProfile(
-                contextMeaning: "工程师，工程技术人员（文中动作主语）",
-                dictionarySummary: "n. ① 工程师 ② 技师  v. 策划，设计制造",
-                shortWordGloss: "工程师",
-                pos: "n.",
-                phonetic: "/ˌendʒɪˈnɪr/"
-            )
-        case "central":
-            return GlossProfile(
-                contextMeaning: "中央的，核心调控的",
-                dictionarySummary: "adj. ① 中心的，中央的 ② 核心的，关键的",
-                shortWordGloss: "中央的",
-                pos: "adj.",
-                phonetic: "/ˈsentrəl/"
-            )
-        case "monetary":
-            return GlossProfile(
-                contextMeaning: "货币的，金融体系相关的",
-                dictionarySummary: "adj. ① 货币的，通货的 ② 金融的，财政的",
-                shortWordGloss: "货币的",
-                pos: "adj.",
-                phonetic: "/ˈmʌnɪteri/"
-            )
-        case "reserves":
-            return GlossProfile(
-                contextMeaning: "储备金，外汇或银行储备资产",
-                dictionarySummary: "n. ① 储备（复数） ② 保护区  v. 保留，预订",
-                shortWordGloss: "储备",
-                pos: "n.",
-                phonetic: "/rɪˈzɜːrvz/"
-            )
-        case "credit":
-            return GlossProfile(
-                contextMeaning: "信贷，信用额度（金融/学术信用衡量）",
-                dictionarySummary: "n. ① 信贷，赊账 ② 声誉，功劳 ③ 学分",
-                shortWordGloss: "信贷",
-                pos: "n.",
-                phonetic: "/ˈkredɪt/"
-            )
-        case "cognitive":
-            return GlossProfile(
-                contextMeaning: "认知的，思维信息加工层面的",
-                dictionarySummary: "adj. ① 认知的，认识能力的",
-                shortWordGloss: "认知的",
-                pos: "adj.",
-                phonetic: "/ˈkɒɡnətɪv/"
-            )
-        case "load":
-            return GlossProfile(
-                contextMeaning: "负荷量，承载工作负载",
-                dictionarySummary: "n. ① 负荷，负载 ② 装载量  v. 装载，加载",
-                shortWordGloss: "负荷",
-                pos: "n.",
-                phonetic: "/loʊd/"
-            )
-        case "active":
-            return GlossProfile(
-                contextMeaning: "主动的，积极参与提取的",
-                dictionarySummary: "adj. ① 积极的，主动的 ② 活跃的 ③ 有效的",
-                shortWordGloss: "主动的",
-                pos: "adj.",
-                phonetic: "/ˈæktɪv/"
-            )
-        case "retrieval":
-            return GlossProfile(
-                contextMeaning: "记忆提取，主动回溯检索",
-                dictionarySummary: "n. ① 提取，检索 ② 找回，修复",
-                shortWordGloss: "提取",
-                pos: "n.",
-                phonetic: "/rɪˈtriːvl/"
-            )
-        case "synaptic":
-            return GlossProfile(
-                contextMeaning: "突触的，神经元连接相关的",
-                dictionarySummary: "adj. ① [解][生理] 突触的",
-                shortWordGloss: "突触的",
-                pos: "adj.",
-                phonetic: "/sɪˈnæptɪk/"
-            )
-        case "pathways":
-            return GlossProfile(
-                contextMeaning: "通路，神经信号传导路径",
-                dictionarySummary: "n. ① 小径，通道 ② 生物/神经通路（复数）",
-                shortWordGloss: "通路",
-                pos: "n.",
-                phonetic: "/ˈpæθweɪz/"
-            )
-        case "polysemous":
-            return GlossProfile(
-                contextMeaning: "一词多义的（依赖语境消歧）",
-                dictionarySummary: "adj. ① 多义的，有多种解释的",
-                shortWordGloss: "多义的",
-                pos: "adj.",
-                phonetic: "/pəˈlɪsɪməs/"
-            )
-        case "reading":
-            return GlossProfile(
-                contextMeaning: "深度阅读与文献研读过程",
-                dictionarySummary: "n. ① 阅读，读物 ② 读数，解读  v. read 的现在分词",
-                shortWordGloss: "阅读",
-                pos: "n.",
-                phonetic: "/ˈriːdɪŋ/"
-            )
-        case "distributed":
-            return GlossProfile(
-                contextMeaning: "分布式的，多节点协同分配的",
-                dictionarySummary: "adj. ① 分布式的 ② 分配的  v. 分发",
-                shortWordGloss: "分布式的",
-                pos: "adj.",
-                phonetic: "/dɪˈstrɪbjuːtɪd/"
-            )
-        case "calibration":
-            return GlossProfile(
-                contextMeaning: "校准，精密参数标定",
-                dictionarySummary: "n. ① 校准，标定 ② 刻度检验",
-                shortWordGloss: "校准",
-                pos: "n.",
-                phonetic: "/ˌkælɪˈbreɪʃn/"
-            )
         default:
+            if let catalogHit = BuiltInDictionaryCatalog.lookup(word: key, contextSentence: contextSentence) {
+                return catalogHit
+            }
             let clean = rawWordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
             let isCJK = clean.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
             if isCJK {
@@ -587,13 +554,7 @@ public enum HoverLookupEngine {
                     phonetic: ""
                 )
             }
-            return GlossProfile(
-                contextMeaning: "语境释义：在当前句「\(String(contextSentence.prefix(38)))…」中语义指向 \(clean)",
-                dictionarySummary: "词典释义：\(clean)（支持点按选词「查询」接入系统翻译或 API 语境详释）",
-                shortWordGloss: String(clean.prefix(10)),
-                pos: "word",
-                phonetic: ""
-            )
+            return BuiltInDictionaryCatalog.fallbackProperOrMorphProfile(rawWord: clean, contextSentence: contextSentence)
         }
     }
 }

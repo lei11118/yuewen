@@ -28,9 +28,10 @@ public final class BookCoverService {
     public static let shared = BookCoverService()
 
     private let cache = NSCache<NSString, UIImage>()
+    private let pageCountCache = NSCache<NSString, NSNumber>()
 
     private init() {
-        cache.countLimit = 64
+        cache.countLimit = 96
     }
 
     public func cachedCover(for request: BookCoverRequest) -> UIImage? {
@@ -50,49 +51,113 @@ public final class BookCoverService {
         return image
     }
 
-    private nonisolated static func renderCoverOffMainThread(for request: BookCoverRequest) -> UIImage {
+    /// 供左侧互动书本/册子缩略预览翻页使用：支持真实加载 PDF 第 N 页或 EPUB 内页章节（索引 0 为封面，1+ 为内页）。
+    public func loadInteractivePage(for request: BookCoverRequest, pageIndex: Int) async -> (image: UIImage, totalCount: Int) {
+        let safeIdx = max(0, pageIndex)
+        let key = "\(request.cacheKey)#p\(safeIdx)" as NSString
+        if let hit = cache.object(forKey: key),
+           let cnt = pageCountCache.object(forKey: request.cacheKey as NSString)?.intValue {
+            return (hit, max(1, cnt))
+        }
+
+        let result = await Task.detached(priority: .userInitiated) { () -> (UIImage, Int) in
+            Self.renderInteractivePageOffMainThread(for: request, pageIndex: safeIdx)
+        }.value
+
+        cache.setObject(result.0, forKey: key)
+        pageCountCache.setObject(NSNumber(value: result.1), forKey: request.cacheKey as NSString)
+        if safeIdx == 0 {
+            cache.setObject(result.0, forKey: request.cacheKey as NSString)
+        }
+        return result
+    }
+
+    private nonisolated static func renderInteractivePageOffMainThread(for request: BookCoverRequest, pageIndex: Int) -> (UIImage, Int) {
         switch request {
         case .importedAsset(_, let fileURL, let format, let title, let subtitle):
             if format == .epub || fileURL.pathExtension.lowercased() == "epub" {
-                let meta = EPUBDocumentService.extractCoverMetadata(at: fileURL)
-                if let imgData = meta.coverImageData, let decoded = UIImage(data: imgData) {
-                    return decoded
+                if let book = try? EPUBDocumentService.parseBook(at: fileURL) {
+                    let count = max(2, 1 + book.chapters.count)
+                    let modIdx = pageIndex % count
+                    if modIdx == 0 {
+                        if let imgData = book.coverImageData, let decoded = UIImage(data: imgData) {
+                            return (decoded, count)
+                        }
+                        return (renderEditorialTypographicCover(title: book.title, author: book.author, badge: "EPUB"), count)
+                    } else {
+                        let ch = book.chapters[min(modIdx - 1, book.chapters.count - 1)]
+                        let excerpt = ch.paragraphs.first(where: { $0.count > 18 }) ?? ch.fullText
+                        return (renderEPUBInnerLeafPreview(bookTitle: book.title, chapterNo: ch.index + 1, chapterTitle: ch.title, excerpt: excerpt), count)
+                    }
                 }
-                return renderEditorialTypographicCover(
-                    title: meta.title ?? title,
-                    author: meta.author ?? subtitle,
-                    badge: "EPUB"
-                )
+                return (renderEditorialTypographicCover(title: title, author: subtitle, badge: "EPUB"), 1)
             } else {
-                if let pageImg = renderPDFPageOneThumbnail(url: fileURL) {
-                    return pageImg
+                if let doc = PDFDocument(url: fileURL) {
+                    let count = max(1, doc.pageCount)
+                    let clamped = min(pageIndex, count - 1)
+                    if let img = renderPDFThumbnail(doc: doc, pageIndex: clamped) {
+                        return (img, count)
+                    }
                 }
-                return renderEditorialTypographicCover(title: title, author: subtitle, badge: "PDF")
+                return (renderEditorialTypographicCover(title: title, author: subtitle, badge: "PDF"), 1)
             }
 
         case .bundledFixture(let name, let title):
             let url = Bundle.main.url(forResource: name, withExtension: "pdf", subdirectory: "Fixtures")
                 ?? Bundle.main.url(forResource: name, withExtension: "pdf")
-            if let url, let pageImg = renderPDFPageOneThumbnail(url: url) {
-                return pageImg
+            if let url, let doc = PDFDocument(url: url) {
+                let count = max(1, doc.pageCount)
+                let clamped = min(pageIndex, count - 1)
+                if let img = renderPDFThumbnail(doc: doc, pageIndex: clamped) {
+                    return (img, count)
+                }
             }
-            return renderEditorialTypographicCover(title: title, author: "学术期刊样本", badge: "PDF")
+            return (renderEditorialTypographicCover(title: title, author: "学术期刊样本", badge: "PDF"), 1)
 
         case .builtInMultiPagePDF(let title):
             let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("YuewenMultiPageAcademicSample.pdf")
-            if FileManager.default.fileExists(atPath: tmpURL.path),
-               let pageImg = renderPDFPageOneThumbnail(url: tmpURL) {
-                return pageImg
+            if FileManager.default.fileExists(atPath: tmpURL.path), let doc = PDFDocument(url: tmpURL) {
+                let count = max(1, doc.pageCount)
+                let clamped = min(pageIndex, count - 1)
+                if let img = renderPDFThumbnail(doc: doc, pageIndex: clamped) {
+                    return (img, count)
+                }
             }
-            return renderMultiPageSampleFirstPagePreview(title: title)
+            let total = 2
+            if pageIndex % 2 == 1 {
+                return (renderMultiPageSampleSecondPagePreview(title: title), total)
+            }
+            return (renderMultiPageSampleFirstPagePreview(title: title), total)
 
         case .builtInDemoEPUB(let title, let author):
-            return renderEditorialTypographicCover(title: title, author: author, badge: "EPUB")
+            let total = 3
+            let mod = pageIndex % total
+            if mod == 0 {
+                return (renderEditorialTypographicCover(title: title, author: author, badge: "EPUB"), total)
+            } else if mod == 1 {
+                return (renderEPUBInnerLeafPreview(
+                    bookTitle: title,
+                    chapterNo: 1,
+                    chapterTitle: "Why Active Retrieval Strengthens Memory",
+                    excerpt: "When learners engage in active retrieval practice rather than passive re-reading, durable synaptic pathways consolidate more reliably across spaced intervals."
+                ), total)
+            } else {
+                return (renderEPUBInnerLeafPreview(
+                    bookTitle: title,
+                    chapterNo: 2,
+                    chapterTitle: "Distributed Practice & Ink Marginalia",
+                    excerpt: "Synthesizing cross-language marginalia reinforces deep semantic retrieval across reading sessions."
+                ), total)
+            }
         }
     }
 
-    private nonisolated static func renderPDFPageOneThumbnail(url: URL) -> UIImage? {
-        guard let doc = PDFDocument(url: url), let page = doc.page(at: 0) else {
+    private nonisolated static func renderCoverOffMainThread(for request: BookCoverRequest) -> UIImage {
+        renderInteractivePageOffMainThread(for: request, pageIndex: 0).0
+    }
+
+    private nonisolated static func renderPDFThumbnail(doc: PDFDocument, pageIndex: Int) -> UIImage? {
+        guard let page = doc.page(at: pageIndex) else {
             return nil
         }
         let mediaBox = page.bounds(for: .cropBox)
@@ -106,6 +171,70 @@ public final class BookCoverService {
             UIColor(red: 0.992, green: 0.996, blue: 0.990, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: targetSize))
             thumb.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+
+    private nonisolated static func renderMultiPageSampleSecondPagePreview(title: String) -> UIImage {
+        let size = CGSize(width: 420, height: 560)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            UIColor(red: 0.988, green: 0.992, blue: 0.984, alpha: 1.0).setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+            UIColor(red: 0.863, green: 0.486, blue: 0.212, alpha: 1.0).setFill()
+            cg.fill(CGRect(x: 34, y: 38, width: 42, height: 3))
+
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 17, weight: .bold),
+                .foregroundColor: UIColor(red: 0.08, green: 0.15, blue: 0.12, alpha: 1.0)
+            ]
+            "2. Active Retrieval & Cognitive Load · Page 2".draw(in: CGRect(x: 34, y: 54, width: 352, height: 48), withAttributes: titleAttrs)
+
+            let bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont(name: "Georgia", size: 13) ?? UIFont.systemFont(ofSize: 13),
+                .foregroundColor: UIColor(red: 0.16, green: 0.22, blue: 0.19, alpha: 1.0)
+            ]
+            "Learners practicing active retrieval strengthen durable synaptic pathways over spaced intervals, significantly outperforming passive re-reading under comparable cognitive load.".draw(in: CGRect(x: 34, y: 122, width: 352, height: 300), withAttributes: bodyAttrs)
+
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 10, weight: .medium),
+                .foregroundColor: UIColor(red: 0.40, green: 0.50, blue: 0.45, alpha: 1.0)
+            ]
+            "\(title) · Page 2".draw(in: CGRect(x: 34, y: 510, width: 352, height: 24), withAttributes: labelAttrs)
+        }
+    }
+
+    private nonisolated static func renderEPUBInnerLeafPreview(
+        bookTitle: String,
+        chapterNo: Int,
+        chapterTitle: String,
+        excerpt: String
+    ) -> UIImage {
+        let size = CGSize(width: 420, height: 560)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            UIColor(red: 0.984, green: 0.953, blue: 0.894, alpha: 1.0).setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+
+            UIColor(red: 0.812, green: 0.400, blue: 0.192, alpha: 1.0).setFill()
+            cg.fill(CGRect(x: 36, y: 42, width: 32, height: 2.5))
+
+            let kAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 11, weight: .bold),
+                .foregroundColor: UIColor(red: 0.812, green: 0.400, blue: 0.192, alpha: 1.0)
+            ]
+            String(format: "CHAPTER %02d · %@", chapterNo, bookTitle).draw(in: CGRect(x: 36, y: 54, width: 348, height: 22), withAttributes: kAttrs)
+
+            let chAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont(name: "IowanOldStyle-Bold", size: 22) ?? UIFont.systemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: UIColor(red: 0.055, green: 0.137, blue: 0.102, alpha: 1.0)
+            ]
+            chapterTitle.draw(in: CGRect(x: 36, y: 86, width: 348, height: 90), withAttributes: chAttrs)
+
+            let bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont(name: "Georgia", size: 13.5) ?? UIFont.systemFont(ofSize: 13.5),
+                .foregroundColor: UIColor(red: 0.12, green: 0.18, blue: 0.15, alpha: 1.0)
+            ]
+            excerpt.draw(in: CGRect(x: 36, y: 196, width: 348, height: 300), withAttributes: bodyAttrs)
         }
     }
 

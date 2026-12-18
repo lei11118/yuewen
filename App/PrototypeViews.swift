@@ -23,20 +23,20 @@ public struct PrototypeRootView: View {
     }
 
     private var resolvedColorScheme: ColorScheme? {
-        if model.backdropPreset == .customPhoto {
-            return model.palettePreset.isDarkFirst ? .dark : .light
+        if model.activeBackdropPreset == .customPhoto {
+            return model.activePalettePreset.isDarkFirst ? .dark : .light
         }
-        return model.backdropPreset.preferredColorScheme
+        return model.activeBackdropPreset.preferredColorScheme
     }
 
     public var body: some View {
         ZStack {
             FrostedBackdropCanvas(
-                preset: model.backdropPreset,
-                palettePreset: model.palettePreset,
-                customImageURL: model.customBackdropImageURL,
-                customImageToken: model.customBackdropVersionToken,
-                frostDensity: model.backdropFrostDensity,
+                preset: model.activeBackdropPreset,
+                palettePreset: model.activePalettePreset,
+                customImageURL: model.activeCustomBackdropImageURL,
+                customImageToken: model.activeCustomBackdropVersionToken,
+                frostDensity: model.activeBackdropFrostDensity,
                 rainIntensity: model.rainIntensity,
                 isPaused: model.isReaderActive
             )
@@ -71,6 +71,7 @@ public struct PrototypeRootView: View {
                     if model.isBackdropSettingsOpen {
                         BackdropSettingsView(
                             model: model,
+                            initialScope: .home,
                             spawnAnchorRect: modalAnchorRect,
                             onOpenBackupSettings: {
                                 model.isBackdropSettingsOpen = false
@@ -269,14 +270,14 @@ public struct PrototypeRootView: View {
     @MainActor
     private func applyLaunchVerificationSceneIfNeeded() async {
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("-YUEWEN_SCENE_DARK_FROST") {
-            model.setPalettePreset(.emeraldApricot)
-        } else if args.contains("-YUEWEN_SCENE_MIST_FROST") {
-            model.setBackdropPreset(.rainMistSlate)
-        }
-
         if args.contains("-YUEWEN_SCENE_OPEN_MULTIPAGE") || args.contains("-YUEWEN_SCENE_SINGLE_HOVER") || args.contains("-YUEWEN_SCENE_PHRASE_HOVER") || args.contains("-YUEWEN_SCENE_RULER_CROSSPAGE") || args.contains("-YUEWEN_SCENE_ARC_EXTENDED") {
             await ensureMultiPageSampleLoadedForScene()
+        }
+
+        if args.contains("-YUEWEN_SCENE_DARK_FROST") {
+            model.setPalettePreset(.emeraldApricot, scope: model.isReaderActive ? .reader : .home)
+        } else if args.contains("-YUEWEN_SCENE_MIST_FROST") {
+            model.setBackdropPreset(.rainMistSlate, scope: model.isReaderActive ? .reader : .home)
         }
 
         if args.contains("-YUEWEN_SCENE_SINGLE_HOVER") {

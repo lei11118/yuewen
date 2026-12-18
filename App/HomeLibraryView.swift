@@ -198,20 +198,22 @@ public struct HomeLibraryView: View {
     @ViewBuilder
     private func responsiveColumns(in geo: GeometryProxy, tokens: YuewenPaletteTokens) -> some View {
         let isCompactWidth = geo.size.width < 780
-        // 黄金切分：左拟物账本纸页占 1/φ² ≈ 38.2%（宽屏稳锁 340...455pt 之间）
-        let rawLeftW = (geo.size.width - YuewenMath.fib55) * YuewenMath.invPhi2
-        let leftLedgerWidth = min(max(340, rawLeftW), 455)
+        // 银比收敛左侧索引标记栏（1 / (2 + √2) ≈ 29.3%，窄屏幕适配 280...346pt），大幅释放右侧硬壳笔记本主舞台
+        let rawLeftW = (geo.size.width - YuewenMath.fib34) / (2.0 + YuewenMath.paperRatio)
+        let leftLedgerWidth = min(max(280, rawLeftW), 346)
 
         if isCompactWidth {
             ScrollView {
                 VStack(spacing: YuewenMath.fib21) {
                     leftSkeuomorphicPaperLedger(tokens: tokens)
-                    rightDarkCarvedMonolith(height: 500, tokens: tokens)
+                    rightDarkCarvedMonolith(stageSize: CGSize(width: geo.size.width - 26, height: 560), tokens: tokens)
+                        .frame(height: 560)
                 }
                 .padding(YuewenMath.fib13)
             }
         } else {
-            HStack(alignment: .top, spacing: YuewenMath.fib21) {
+            let rightWidth = max(420, geo.size.width - leftLedgerWidth - YuewenMath.fib21 * 2 - YuewenMath.fib13)
+            HStack(alignment: .top, spacing: YuewenMath.fib13) {
                 leftSkeuomorphicPaperLedger(tokens: tokens)
                     .frame(width: leftLedgerWidth)
                     .frame(maxHeight: .infinity)
@@ -219,7 +221,7 @@ public struct HomeLibraryView: View {
                     .opacity(isSunflowerGlidingAway ? 0.0 : 1.0)
                     .animation(YuewenMotion.sunflowerGlide, value: isSunflowerGlidingAway)
 
-                rightDarkCarvedMonolith(height: nil, tokens: tokens)
+                rightDarkCarvedMonolith(stageSize: CGSize(width: rightWidth, height: geo.size.height - YuewenMath.fib34), tokens: tokens)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .padding(.horizontal, YuewenMath.fib21)
@@ -541,80 +543,96 @@ public struct HomeLibraryView: View {
         let cover = loadedCovers[req.cacheKey] ?? BookCoverService.shared.cachedCover(for: req)
         let isHovered = (hoveredBookKey == req.cacheKey)
         let anchorID = "book.asset.\(asset.assetID)"
+        let openBookAction: @MainActor () -> Void = {
+            launchBook(
+                descriptor: BookOpeningDescriptor(
+                    title: asset.displayName,
+                    category: asset.folderName,
+                    formatLabel: "",
+                    visualKind: visualKind,
+                    originFrame: anchorCache.rects[anchorID],
+                    coverImage: cover
+                )
+            ) {
+                model.openLibraryAsset(asset, activateReader: false)
+            }
+        }
 
         return VStack(spacing: 0) {
-            Button {
-                launchBook(
-                    descriptor: BookOpeningDescriptor(
-                        title: asset.displayName,
-                        category: asset.folderName,
-                        formatLabel: "",
-                        visualKind: visualKind,
-                        originFrame: anchorCache.rects[anchorID],
-                        coverImage: cover
-                    )
-                ) {
-                    model.openLibraryAsset(asset, activateReader: false)
-                }
-            } label: {
-                HStack(spacing: YuewenMath.fib13) {
-                    BookCover3DPreview(
-                        title: asset.displayName,
-                        kind: visualKind,
-                        accent: accent,
-                        coverImage: cover,
-                        width: 40,
-                        height: 56
-                    )
-                    .rotationEffect(.degrees(isHovered ? -2.2 : 0))
+            HStack(spacing: 10) {
+                BookCover3DPreview(
+                    title: asset.displayName,
+                    kind: visualKind,
+                    accent: accent,
+                    coverImage: cover,
+                    width: 48,
+                    height: 68,
+                    interactiveTilt: true,
+                    request: req,
+                    onTapOpen: { openBookAction() }
+                )
+                .rotationEffect(.degrees(isHovered ? -2.2 : 0))
+                .accessibilityIdentifier("book.preview.\(asset.assetID)")
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(String(format: "No.%02d", ordinal))
-                                .font(YuewenFonts.manuscriptHand(size: 11, italic: true))
-                                .foregroundStyle(YuewenTheme.PaperLedger.marginOrangeRule)
-                            Text(asset.displayName)
-                                .font(YuewenFonts.displaySerif(size: 14.5, bold: true))
-                                .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                Button {
+                    openBookAction()
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Text(String(format: "No.%02d", ordinal))
+                                    .font(YuewenFonts.manuscriptHand(size: 10.5, italic: true))
+                                    .foregroundStyle(YuewenTheme.PaperLedger.marginOrangeRule)
+                                Text(asset.displayName)
+                                    .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
+                                    .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                                    .lineLimit(1)
+                            }
+
+                            Text("\(asset.folderName) · 第 \(asset.lastReadPage + 1) 页")
+                                .font(YuewenFonts.manuscriptHand(size: 11, italic: false))
+                                .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
                                 .lineLimit(1)
-                        }
 
-                        Text("\(asset.folderName) · 批注至第 \(asset.lastReadPage + 1) 页")
-                            .font(YuewenFonts.manuscriptHand(size: 11.5, italic: false))
-                            .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
-
-                        // 手工笔迹墨线进度条（无塑料渐变条）
-                        GeometryReader { g in
-                            let fillW = max(10, g.size.width * CGFloat(min(1.0, progress)))
-                            ZStack(alignment: .leading) {
-                                Rectangle()
-                                    .fill(YuewenTheme.PaperLedger.inkPrimary.opacity(0.16))
-                                    .frame(height: 1.0)
-                                HStack(spacing: 0) {
+                            GeometryReader { g in
+                                let fillW = max(8, g.size.width * CGFloat(min(1.0, progress)))
+                                ZStack(alignment: .leading) {
                                     Rectangle()
-                                        .fill(YuewenTheme.PaperLedger.inkPrimary)
-                                        .frame(width: fillW, height: 1.8)
-                                    Rectangle()
-                                        .fill(YuewenTheme.PaperLedger.marginOrangeRule)
-                                        .frame(width: 4, height: 5)
+                                        .fill(YuewenTheme.PaperLedger.inkPrimary.opacity(0.16))
+                                        .frame(height: 1.0)
+                                    HStack(spacing: 0) {
+                                        Rectangle()
+                                            .fill(YuewenTheme.PaperLedger.inkPrimary)
+                                            .frame(width: fillW, height: 1.8)
+                                        Rectangle()
+                                            .fill(YuewenTheme.PaperLedger.marginOrangeRule)
+                                            .frame(width: 4, height: 5)
+                                    }
                                 }
                             }
+                            .frame(height: 6)
                         }
-                        .frame(height: 6)
-                    }
 
-                    Spacer(minLength: 4)
+                        Spacer(minLength: 2)
+
+                        // 右缘凸出书签索引标贴
+                        Rectangle()
+                            .fill(isEPUB ? YuewenTheme.PaperLedger.marginOrangeRule : YuewenTheme.PaperLedger.spineLeather)
+                            .frame(width: 3, height: 18)
+                    }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
                 }
-                .padding(.vertical, 10)
-                .padding(.leading, 22)
-                .padding(.trailing, 8)
-                .background(
-                    isHovered
-                        ? YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.6)
-                        : Color.clear
-                )
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .padding(.vertical, 6)
+            .padding(.leading, 20)
+            .padding(.trailing, 4)
+            .background(
+                isHovered
+                    ? YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.6)
+                    : Color.clear
+            )
             .trackYuewenAnchor(anchorID)
             .onHover { inside in
                 withAnimation(YuewenMotion.snappyTap) {
@@ -631,7 +649,7 @@ public struct HomeLibraryView: View {
             HandDrawnInkStroke(curvature: ordinal % 2 == 0 ? 0.6 : -0.6)
                 .stroke(YuewenTheme.PaperLedger.ruledInkLine, lineWidth: 0.9)
                 .frame(height: 3)
-                .padding(.leading, 22)
+                .padding(.leading, 20)
         }
     }
 
@@ -640,81 +658,97 @@ public struct HomeLibraryView: View {
         let cover = loadedCovers[req.cacheKey] ?? BookCoverService.shared.cachedCover(for: req)
         let isHovered = (hoveredBookKey == req.cacheKey)
         let anchorID = sample.accessibilityID
+        let openSampleAction: @MainActor () -> Void = {
+            launchBook(
+                descriptor: BookOpeningDescriptor(
+                    title: sample.title,
+                    category: sample.categoryLabel,
+                    formatLabel: "",
+                    visualKind: sample.visualKind,
+                    originFrame: anchorCache.rects[anchorID],
+                    coverImage: cover
+                )
+            ) {
+                switch sample.id {
+                case "multiPage":
+                    model.loadBuiltInMultiPageSamplePDF(activateReader: false)
+                case "singleColumn":
+                    model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文", activateReader: false)
+                case "twoColumn":
+                    model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版", activateReader: false)
+                default:
+                    model.loadBuiltInDemoEPUB(activateReader: false)
+                }
+            }
+        }
 
         return VStack(spacing: 0) {
-            Button {
-                launchBook(
-                    descriptor: BookOpeningDescriptor(
-                        title: sample.title,
-                        category: sample.categoryLabel,
-                        formatLabel: "",
-                        visualKind: sample.visualKind,
-                        originFrame: anchorCache.rects[anchorID],
-                        coverImage: cover
-                    )
-                ) {
-                    switch sample.id {
-                    case "multiPage":
-                        model.loadBuiltInMultiPageSamplePDF(activateReader: false)
-                    case "singleColumn":
-                        model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文", activateReader: false)
-                    case "twoColumn":
-                        model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版", activateReader: false)
-                    default:
-                        model.loadBuiltInDemoEPUB(activateReader: false)
-                    }
-                }
-            } label: {
-                HStack(spacing: YuewenMath.fib13) {
-                    BookCover3DPreview(
-                        title: sample.title,
-                        kind: sample.visualKind,
-                        accent: sample.accent,
-                        coverImage: cover,
-                        width: 40,
-                        height: 56
-                    )
-                    .rotationEffect(.degrees(isHovered ? -2.2 : 0))
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(String(format: "No.%02d", ordinal))
-                                .font(YuewenFonts.manuscriptHand(size: 11, italic: true))
-                                .foregroundStyle(YuewenTheme.PaperLedger.marginOrangeRule)
-                            Text(sample.title)
-                                .font(YuewenFonts.displaySerif(size: 14.5, bold: true))
-                                .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
-                                .lineLimit(1)
-                        }
-
-                        Text(sample.subtitle)
-                            .font(YuewenFonts.manuscriptHand(size: 11.5, italic: false))
-                            .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
-                            .lineLimit(1)
-
-                        // 手工笔锋标线（按序号呈略错位黄金长度韵律）
-                        HStack(spacing: 0) {
-                            Rectangle()
-                                .fill(YuewenTheme.PaperLedger.inkPrimary.opacity(0.62))
-                                .frame(width: ordinal % 2 == 0 ? 78 : 54, height: 1.4)
-                            Rectangle()
-                                .fill(YuewenTheme.PaperLedger.marginOrangeRule)
-                                .frame(width: 4, height: 4)
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-                }
-                .padding(.vertical, 10)
-                .padding(.leading, 22)
-                .padding(.trailing, 8)
-                .background(
-                    isHovered
-                        ? YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.6)
-                        : Color.clear
+            HStack(spacing: 10) {
+                BookCover3DPreview(
+                    title: sample.title,
+                    kind: sample.visualKind,
+                    accent: sample.accent,
+                    coverImage: cover,
+                    width: 48,
+                    height: 68,
+                    interactiveTilt: true,
+                    request: req,
+                    onTapOpen: { openSampleAction() }
                 )
+                .rotationEffect(.degrees(isHovered ? -2.2 : 0))
+                .accessibilityIdentifier("book.preview.\(sample.id)")
+
+                Button {
+                    openSampleAction()
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Text(String(format: "No.%02d", ordinal))
+                                    .font(YuewenFonts.manuscriptHand(size: 10.5, italic: true))
+                                    .foregroundStyle(YuewenTheme.PaperLedger.marginOrangeRule)
+                                Text(sample.title)
+                                    .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
+                                    .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                                    .lineLimit(1)
+                            }
+
+                            Text(sample.subtitle)
+                                .font(YuewenFonts.manuscriptHand(size: 11, italic: false))
+                                .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
+                                .lineLimit(1)
+
+                            HStack(spacing: 0) {
+                                Rectangle()
+                                    .fill(YuewenTheme.PaperLedger.inkPrimary.opacity(0.62))
+                                    .frame(width: ordinal % 2 == 0 ? 64 : 44, height: 1.4)
+                                Rectangle()
+                                    .fill(YuewenTheme.PaperLedger.marginOrangeRule)
+                                    .frame(width: 4, height: 4)
+                            }
+                        }
+
+                        Spacer(minLength: 2)
+
+                        Rectangle()
+                            .fill(sample.visualKind == .boundVolume ? YuewenTheme.PaperLedger.marginOrangeRule : YuewenTheme.PaperLedger.spineLeather)
+                            .frame(width: 3, height: 18)
+                    }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(sample.title)
+                .accessibilityIdentifier(sample.accessibilityID)
             }
-            .buttonStyle(.plain)
+            .padding(.vertical, 6)
+            .padding(.leading, 20)
+            .padding(.trailing, 4)
+            .background(
+                isHovered
+                    ? YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.6)
+                    : Color.clear
+            )
             .trackYuewenAnchor(anchorID)
             .onHover { inside in
                 withAnimation(YuewenMotion.snappyTap) {
@@ -722,130 +756,75 @@ public struct HomeLibraryView: View {
                     if inside { sunflowerPulse += 1 }
                 }
             }
-            .accessibilityLabel(sample.title)
-            .accessibilityIdentifier(sample.accessibilityID)
 
             HandDrawnInkStroke(curvature: ordinal % 2 == 0 ? -0.7 : 0.7)
                 .stroke(YuewenTheme.PaperLedger.ruledInkLine, lineWidth: 0.9)
                 .frame(height: 3)
-                .padding(.leading, 22)
+                .padding(.leading, 20)
         }
     }
 
-    // MARK: - 右侧栏：深邃墨绿暖杏建筑石板 × 每日诗签 × 3D 展柜 × 阴刻镂空植物/星盘
-
-    private struct PreviewedBookPresentation {
-        let title: String
-        let subtitle: String
-        let kind: BookVisualKind
-        let accent: Color
-        let coverImage: UIImage?
-        let openAction: @MainActor () -> Void
-    }
-
-    private func resolveFeaturedPreview() -> PreviewedBookPresentation {
-        if let hoveredKey = hoveredBookKey {
-            if let asset = model.libraryAssets.first(where: { "asset_\($0.assetID)" == hoveredKey }) {
-                let isEPUB = (asset.mediaFormat == .epub)
-                let req = BookCoverRequest.importedAsset(
-                    assetID: asset.assetID,
-                    fileURL: model.assetsDirectory.appendingPathComponent(asset.localFileName),
-                    format: asset.mediaFormat,
-                    title: asset.displayName,
-                    subtitle: asset.folderName
-                )
-                return PreviewedBookPresentation(
-                    title: asset.displayName,
-                    subtitle: asset.folderName,
-                    kind: isEPUB ? .boundVolume : .sheafOfPages,
-                    accent: isEPUB ? YuewenTheme.PaperLedger.spineOrangeBand : YuewenTheme.PaperLedger.spineLeather,
-                    coverImage: loadedCovers[req.cacheKey],
-                    openAction: { model.openLibraryAsset(asset, activateReader: false) }
-                )
-            }
-            if let sample = curatedSamples.first(where: { $0.coverRequest.cacheKey == hoveredKey }) {
-                return PreviewedBookPresentation(
-                    title: sample.title,
-                    subtitle: sample.categoryLabel,
-                    kind: sample.visualKind,
-                    accent: sample.accent,
-                    coverImage: loadedCovers[sample.coverRequest.cacheKey],
-                    openAction: {
-                        switch sample.id {
-                        case "multiPage": model.loadBuiltInMultiPageSamplePDF(activateReader: false)
-                        case "singleColumn": model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文", activateReader: false)
-                        case "twoColumn": model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版", activateReader: false)
-                        default: model.loadBuiltInDemoEPUB(activateReader: false)
-                        }
-                    }
-                )
-            }
-        }
-
-        if let firstAsset = filteredAssets.first {
-            let isEPUB = (firstAsset.mediaFormat == .epub)
-            let key = "asset_\(firstAsset.assetID)"
-            return PreviewedBookPresentation(
-                title: firstAsset.displayName,
-                subtitle: firstAsset.folderName,
-                kind: isEPUB ? .boundVolume : .sheafOfPages,
-                accent: isEPUB ? YuewenTheme.PaperLedger.spineOrangeBand : YuewenTheme.PaperLedger.spineLeather,
-                coverImage: loadedCovers[key],
-                openAction: { model.openLibraryAsset(firstAsset, activateReader: false) }
-            )
-        }
-
-        let fallback = filteredSamples.first ?? curatedSamples[0]
-        return PreviewedBookPresentation(
-            title: fallback.title,
-            subtitle: fallback.categoryLabel,
-            kind: fallback.visualKind,
-            accent: fallback.accent,
-            coverImage: loadedCovers[fallback.coverRequest.cacheKey],
-            openAction: {
-                switch fallback.id {
-                case "multiPage": model.loadBuiltInMultiPageSamplePDF(activateReader: false)
-                case "singleColumn": model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文", activateReader: false)
-                case "twoColumn": model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版", activateReader: false)
-                default: model.loadBuiltInDemoEPUB(activateReader: false)
-                }
-            }
-        )
-    }
+    // MARK: - 右侧栏：硬质笔记本精装封皮 × 每日诗签烫印 × 巨幅无接缝阴刻镂空雕版
 
     @ViewBuilder
-    private func rightDarkCarvedMonolith(height: CGFloat?, tokens: YuewenPaletteTokens) -> some View {
+    private func rightDarkCarvedMonolith(stageSize: CGSize, tokens: YuewenPaletteTokens) -> some View {
         let quote = DailyQuoteProvider.quote(for: Date(), manualStep: quoteManualStep)
         let dateSeal = DailyQuoteProvider.formattedDateSeal(for: Date())
         let isDark = (colorScheme == .dark)
-        let featured = resolveFeaturedPreview()
         let monolithShape = ArchitecturalChamferShape(
             topLeading: 2,
             topTrailing: YuewenMath.fib21,
             bottomTrailing: 2,
             bottomLeading: YuewenMath.fib13
         )
+        let plateSide: CGFloat = max(360, min(stageSize.width * 0.72, stageSize.height * 0.54))
 
         ZStack(alignment: .topLeading) {
+            // 1) 硬质笔记本封面底板（含左缘脊线压痕、缝线与四周盲压内框线）
             monolithShape
                 .fill(tokens.surfaceColor)
                 .overlay(
-                    monolithShape.strokeBorder(tokens.strongBorderColor, lineWidth: 1.1)
+                    monolithShape.strokeBorder(tokens.strongBorderColor, lineWidth: 1.25)
                 )
                 .overlay(
-                    monolithShape.inset(by: 4).strokeBorder(tokens.sparkColor.opacity(0.20), lineWidth: 0.65)
+                    monolithShape.inset(by: 7).strokeBorder(tokens.hairlineColor.opacity(0.75), lineWidth: 0.8)
                 )
 
-            // 1) 右下黄金象限：深色阴刻掏空雕版（金葵/山百合/疏寒梅/折山茶/岁寒松/黄道仪）
+            // 左侧精装硬壳书脊压痕带（串联左栏索引与右栏封面）
+            HStack(spacing: 0) {
+                ZStack {
+                    tokens.elevatedColor.opacity(0.88)
+                    VStack(spacing: 14) {
+                        ForEach(0..<18, id: \.self) { _ in
+                            Rectangle()
+                                .fill(tokens.sparkColor.opacity(0.28))
+                                .frame(width: 5, height: 1.2)
+                        }
+                    }
+                }
+                .frame(width: 11)
+                Rectangle()
+                    .fill(tokens.strongBorderColor.opacity(0.85))
+                    .frame(width: 1.2)
+                Rectangle()
+                    .fill(tokens.sparkColor.opacity(0.28))
+                    .frame(width: 1.0)
+                Spacer()
+            }
+            .clipShape(monolithShape)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            // 2) 右下角大比例无缝阴刻雕版（底板颜色与封面 100% 一致，绝不出现异色小方框）
             VStack {
                 Spacer()
                 HStack {
                     Spacer()
-                    let plateSide: CGFloat = (height != nil) ? 276 : 326
                     GoldenSunflower3DView(
                         motif: model.carvedMotif,
                         palettePreset: model.palettePreset,
                         isDarkTheme: isDark,
+                        plateSurfaceColor: tokens.surfaceColor,
                         interactionPulse: sunflowerPulse,
                         isGlidingAway: isSunflowerGlidingAway
                     ) {
@@ -859,10 +838,9 @@ public struct HomeLibraryView: View {
             }
             .clipShape(monolithShape)
 
-            // 2) 前景层：顶部功能条 + 每日金句 + 左下真实封面座与雕版意象选印签
+            // 3) 笔记本前封图文：顶栏工具键 + 黄金比例每日诗签烫印 + 雕版意象选印签阵（取消底部重复小预览）
             VStack(alignment: .leading, spacing: YuewenMath.fib21) {
                 HStack(alignment: .center, spacing: YuewenMath.fib8) {
-                    // 日期索引刻码
                     HStack(spacing: 6) {
                         Rectangle()
                             .fill(tokens.sparkColor)
@@ -875,7 +853,6 @@ public struct HomeLibraryView: View {
 
                     Spacer()
 
-                    // 锐角功能键组：光影 / 词典 / 检索（每枚皆报送自身点击锚点坐标）
                     HStack(spacing: 0) {
                         monolithUtilityBtn(
                             title: "光影",
@@ -913,10 +890,10 @@ public struct HomeLibraryView: View {
                     )
                 }
 
-                // 每日一签区（配微橙竖脊 + 换一签动态线擦）
+                // 每日诗签烫印区
                 VStack(alignment: .leading, spacing: YuewenMath.fib13) {
                     HStack(alignment: .center) {
-                        Text("DAILY PROSE · 黄金 φ 静读室")
+                        Text("HARDCOVER FOLIO · 黄金 φ × √2 静读室")
                             .font(YuewenFonts.humanistUI(size: 10, weight: .bold))
                             .tracking(1.4)
                             .foregroundStyle(tokens.sparkColor.opacity(0.88))
@@ -955,19 +932,19 @@ public struct HomeLibraryView: View {
                     HStack(alignment: .top, spacing: YuewenMath.fib13) {
                         Rectangle()
                             .fill(tokens.sparkColor)
-                            .frame(width: 3, height: 64)
+                            .frame(width: 3, height: 68)
                             .padding(.top, 4)
 
                         Text("“\(quote.quoteCN)”")
-                            .font(YuewenFonts.displaySerif(size: 25, bold: true))
-                            .lineSpacing(9)
+                            .font(YuewenFonts.displaySerif(size: 27, bold: true))
+                            .lineSpacing(10)
                             .foregroundStyle(tokens.primaryColor)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if let quoteEN = quote.quoteEN, !quoteEN.isEmpty {
                         Text(quoteEN)
-                            .font(YuewenFonts.poeticItalic(size: 14.5))
+                            .font(YuewenFonts.poeticItalic(size: 15))
                             .lineSpacing(4)
                             .foregroundStyle(tokens.secondaryColor)
                             .padding(.leading, 16)
@@ -980,7 +957,7 @@ public struct HomeLibraryView: View {
                             .frame(height: 1.0)
                             .scaleEffect(x: quoteUnderlineTrim, anchor: .leading)
                         Text("—— \(quote.author) · \(quote.source)")
-                            .font(YuewenFonts.calligraphySignature(size: 13))
+                            .font(YuewenFonts.calligraphySignature(size: 13.5))
                             .foregroundStyle(tokens.sparkColor)
                     }
                 }
@@ -992,129 +969,60 @@ public struct HomeLibraryView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("home.dailyQuote")
 
+                // 阴刻雕版意象选印签阵 + 手工硬壳铭牌（居左下方，绝不阻挡右下大雕版）
                 Spacer(minLength: YuewenMath.fib13)
 
-                // 左下独立 √2 3D 展阅台 + 雕版意象选切换带（零重叠）
-                HStack(alignment: .bottom, spacing: YuewenMath.fib21) {
-                    VStack(alignment: .leading, spacing: YuewenMath.fib8) {
-                        BookCover3DPreview(
-                            title: featured.title,
-                            kind: featured.kind,
-                            accent: featured.accent,
-                            coverImage: featured.coverImage,
-                            width: 92,
-                            height: 130,
-                            interactiveTilt: true
-                        )
-                        .trackYuewenAnchor("home.featuredBook3D")
-                        .onTapGesture {
-                            launchBook(
-                                descriptor: BookOpeningDescriptor(
-                                    title: featured.title,
-                                    category: featured.subtitle,
-                                    formatLabel: "",
-                                    visualKind: featured.kind,
-                                    originFrame: anchorCache.rects["home.featuredBook3D"],
-                                    coverImage: featured.coverImage
-                                ),
-                                loadBookData: featured.openAction
-                            )
-                        }
-                        .accessibilityIdentifier("home.featuredBook3D")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("阴刻雕版 · \(model.carvedMotif.title)")
+                        .font(YuewenFonts.humanistUI(size: 10.5, weight: .bold))
+                        .tracking(1.0)
+                        .foregroundStyle(tokens.secondaryColor)
 
-                        Text(featured.title)
-                            .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
-                            .foregroundStyle(tokens.primaryColor)
-                            .lineLimit(1)
-
-                        let resumeAnchorID = model.currentPDFURL != nil ? "home.resumeCurrentBtn" : "home.openFeaturedBtn"
-                        let currentVisual: BookVisualKind = model.currentPDFURL != nil
-                            ? (model.currentMediaFormat == .epub ? .boundVolume : .sheafOfPages)
-                            : featured.kind
-
-                        Button {
-                            if model.currentPDFURL != nil {
-                                launchBook(
-                                    descriptor: BookOpeningDescriptor(
-                                        title: model.currentDocumentTitle,
-                                        category: "",
-                                        formatLabel: "",
-                                        visualKind: currentVisual,
-                                        originFrame: anchorCache.rects[resumeAnchorID],
-                                        coverImage: featured.coverImage
-                                    )
-                                ) {}
-                            } else {
-                                launchBook(
-                                    descriptor: BookOpeningDescriptor(
-                                        title: featured.title,
-                                        category: featured.subtitle,
-                                        formatLabel: "",
-                                        visualKind: featured.kind,
-                                        originFrame: anchorCache.rects[resumeAnchorID],
-                                        coverImage: featured.coverImage
-                                    ),
-                                    loadBookData: featured.openAction
-                                )
-                            }
-                        } label: {
-                            Label(model.currentPDFURL != nil ? "继续研读" : "展卷精读", systemImage: "book.pages")
-                        }
-                        .buttonStyle(SwissButtonStyle(.primary, compact: true))
-                        .trackYuewenAnchor(resumeAnchorID)
-                        .accessibilityIdentifier(resumeAnchorID)
-                    }
-                    .frame(maxWidth: 196, alignment: .leading)
-
-                    Spacer(minLength: 8)
-
-                    // 镂空雕版意象快捷切换印签阵（3×2 精密建筑图鉴排布，安置于雕版正上方边缘，绝不拥挤或遮挡）
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Text("阴刻雕版 · \(model.carvedMotif.title)")
-                            .font(YuewenFonts.humanistUI(size: 10, weight: .bold))
-                            .tracking(0.8)
-                            .foregroundStyle(tokens.secondaryColor)
-
-                        let rows: [[CarvedMotifKind]] = [
-                            [.sunflower, .lily, .plumBlossom],
-                            [.camellia, .pineNeedles, .astrolabe]
-                        ]
-                        VStack(alignment: .trailing, spacing: 4) {
-                            ForEach(rows.indices, id: \.self) { rIdx in
-                                HStack(spacing: 4) {
-                                    ForEach(rows[rIdx]) { motif in
-                                        let active = (model.carvedMotif == motif)
-                                        let tabShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
-                                        Button {
-                                            model.setCarvedMotif(motif)
-                                            sunflowerPulse += 1
-                                        } label: {
-                                            Text(motif.title)
-                                                .font(YuewenFonts.displaySerif(size: 11, bold: active))
-                                                .foregroundStyle(active ? tokens.groundColor : tokens.primaryColor)
-                                                .padding(.horizontal, 9)
-                                                .padding(.vertical, 4.5)
-                                                .background(
-                                                    tabShape.fill(active ? tokens.sparkColor : tokens.elevatedColor.opacity(0.94))
-                                                        .overlay(tabShape.strokeBorder(active ? tokens.primaryColor : tokens.hairlineColor, lineWidth: 0.9))
-                                                )
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityIdentifier("home.motif.\(motif.rawValue)")
+                    let rows: [[CarvedMotifKind]] = [
+                        [.sunflower, .lily, .plumBlossom],
+                        [.camellia, .pineNeedles, .astrolabe]
+                    ]
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(rows.indices, id: \.self) { rIdx in
+                            HStack(spacing: 5) {
+                                ForEach(rows[rIdx]) { motif in
+                                    let active = (model.carvedMotif == motif)
+                                    let tabShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                                    Button {
+                                        model.setCarvedMotif(motif)
+                                        sunflowerPulse += 1
+                                    } label: {
+                                        Text(motif.title)
+                                            .font(YuewenFonts.displaySerif(size: 11.5, bold: active))
+                                            .foregroundStyle(active ? tokens.groundColor : tokens.primaryColor)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(
+                                                tabShape.fill(active ? tokens.sparkColor : tokens.elevatedColor.opacity(0.94))
+                                                    .overlay(tabShape.strokeBorder(active ? tokens.primaryColor : tokens.hairlineColor, lineWidth: 0.9))
+                                            )
                                     }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("home.motif.\(motif.rawValue)")
                                 }
                             }
                         }
                     }
-                    .padding(.bottom, height != nil ? 284 : 334)
+
+                    Text("← 轻扫左侧册页或掀开精装封面即可提前翻阅")
+                        .font(YuewenFonts.manuscriptHand(size: 11, italic: true))
+                        .foregroundStyle(tokens.secondaryColor.opacity(0.75))
+                        .padding(.top, 4)
                 }
+                .padding(.bottom, 6)
             }
-            .padding(YuewenMath.fib21)
+            .padding(.leading, 28)
+            .padding(.trailing, YuewenMath.fib21)
+            .padding(.vertical, YuewenMath.fib21)
             .opacity(isSunflowerGlidingAway ? 0 : 1)
             .offset(y: isSunflowerGlidingAway ? -14 : 0)
             .animation(YuewenMotion.sunflowerGlide, value: isSunflowerGlidingAway)
         }
-        .frame(height: height)
         .clipShape(monolithShape)
     }
 

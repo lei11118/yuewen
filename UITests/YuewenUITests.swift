@@ -46,10 +46,18 @@ final class YuewenUITests: XCTestCase {
         }
         attachScreenshot(named: "01_home_botanical_sunflower_3d")
 
-        // 2. 打开「双色主题 · 雕版与纸感定制」锚点飞入浮窗，测试切换主题并保留深墨绿暖杏双色
+        // 2. 打开「双色主题 · 雕版与纸感定制」锚点飞入浮窗，测试首页与文内独立背景切换并保留深墨绿暖杏双色
         let backdropBtn = app.buttons["home.backdropBtn"]
         XCTAssertTrue(backdropBtn.waitForExistence(timeout: 3.0))
         backdropBtn.tap()
+        let readerScopeBtn = app.buttons["backdrop.scope.reader"]
+        let homeScopeBtn = app.buttons["backdrop.scope.home"]
+        XCTAssertTrue(readerScopeBtn.waitForExistence(timeout: 3.0))
+        XCTAssertTrue(homeScopeBtn.waitForExistence(timeout: 3.0))
+        readerScopeBtn.tap()
+        Thread.sleep(forTimeInterval: 0.2)
+        homeScopeBtn.tap()
+        Thread.sleep(forTimeInterval: 0.2)
         XCTAssertTrue(app.buttons["backdrop.palette.obsidianVermilion"].waitForExistence(timeout: 3.0))
         app.buttons["backdrop.palette.obsidianVermilion"].tap()
         Thread.sleep(forTimeInterval: 0.25)
@@ -76,8 +84,13 @@ final class YuewenUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.5)
         }
 
-        // 3. 点击 PDF 册子 -> 从点击按钮锚点拔出散页 3D 展开 -> 进入超净无多余信息纯阅读舞台
-        XCTAssertTrue(app.descendants(matching: .any)["home.featuredBook3D"].firstMatch.waitForExistence(timeout: 5.0), "3D real-cover book preview should render")
+        // 3. 验证左侧索引区可互动小册子/书卷预览（轻滑翻页）-> 点击进入纯阅读舞台
+        let multiPagePreview = app.descendants(matching: .any)["book.preview.multiPage"].firstMatch
+        let epubPreview = app.descendants(matching: .any)["book.preview.epub"].firstMatch
+        XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 5.0), "Interactive PDF sheaf preview in left ledger should render")
+        XCTAssertTrue(epubPreview.waitForExistence(timeout: 3.0), "Interactive EPUB hardcover preview in left ledger should render")
+        multiPagePreview.swipeLeft()
+        Thread.sleep(forTimeInterval: 0.3)
         let sampleBtn = app.buttons["home.sample.multiPage"]
         XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
         sampleBtn.tap()
@@ -97,17 +110,19 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "03b_reader_corner_leaf_moved")
 
-        // 4. 点开液态胶囊：向外散发弹出各类常用工具花瓣
+        // 4. 点开液态胶囊：向外散发弹出 7 个非重叠常用工具花瓣（弧盘已迁入笔盒）
         capsule.tap()
         XCTAssertTrue(app.buttons["capsule.petal.ruler"].waitForExistence(timeout: 2.5))
         XCTAssertTrue(app.buttons["capsule.petal.ink"].waitForExistence(timeout: 2.0))
+        XCTAssertFalse(app.buttons["capsule.petal.arc"].exists, "Overlapping arc petal must be removed from capsule bloom")
         Thread.sleep(forTimeInterval: 0.5)
         attachScreenshot(named: "04_reader_capsule_bloomed")
 
-        // 5. 打开硬质->液态形变笔刷与导出浮盒（支持所有笔型 + 指绘模式 + 导出）
+        // 5. 打开硬质->液态形变笔刷与导出浮盒（支持弧盘入口 + 所有笔型 + 指绘模式 + 导出）
         app.buttons["capsule.petal.ink"].tap()
         let inkDrawer = app.descendants(matching: .any)["reader.inkDrawer"].firstMatch
         XCTAssertTrue(inkDrawer.waitForExistence(timeout: 2.5))
+        XCTAssertTrue(app.buttons["ink.openArcBtn"].waitForExistence(timeout: 1.5), "Arc palette toggle should live cleanly inside ink drawer")
         let brushBtn = app.buttons["ink.tool.brushPen"]
         if brushBtn.exists { brushBtn.tap() }
         let fingerBtn = app.buttons["ink.fingerToggle"]

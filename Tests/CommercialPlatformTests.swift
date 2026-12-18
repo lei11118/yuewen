@@ -450,5 +450,15 @@ final class CommercialPlatformTests: XCTestCase {
         let decoded = try JSONDecoder().decode(StoredBackupPreferences.self, from: legacyData)
         XCTAssertEqual(decoded.palettePresetRaw, YuewenPalettePreset.emeraldApricot.rawValue)
         XCTAssertEqual(decoded.carvedMotifRaw, CarvedMotifKind.sunflower.rawValue)
+        XCTAssertEqual(decoded.readerPalettePresetRaw, YuewenPalettePreset.emeraldApricot.rawValue)
+
+        // 4. 首页外观与文内研读背景完全独立验证
+        let dbPath = NSTemporaryDirectory() + "scope-isolation-\(UUID().uuidString).sqlite"
+        let model = PrototypeWorkspaceModel(databaseStore: UserDatabaseStore(databasePath: dbPath), shouldLoadDefaults: false)
+        model.setPalettePreset(.obsidianVermilion, scope: .reader)
+        model.setBackdropPreset(.rainMistSlate, scope: .reader)
+        XCTAssertEqual(model.palettePreset(for: .home), .emeraldApricot, "调整文内背景不得联动改动首页")
+        XCTAssertEqual(model.backdropPreset(for: .home), .deepNordicGlass)
+        XCTAssertEqual(model.backdropPreset(for: .reader), .rainMistSlate)
     }
 }

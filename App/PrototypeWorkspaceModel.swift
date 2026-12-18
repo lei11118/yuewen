@@ -99,11 +99,17 @@ public struct OpenDocumentTab: Identifiable, Hashable, Sendable {
 @Observable
 public final class PrototypeWorkspaceModel {
     // 极简两阶段流：首页（打开资料） -> 超净阅读画布
-    public var isReaderActive: Bool = false
+    public var isReaderActive: Bool = false {
+        didSet {
+            if oldValue != isReaderActive {
+                syncActiveThemePalette()
+            }
+        }
+    }
     public var openTabs: [OpenDocumentTab] = []
     public var activeTabID: String?
 
-    // 深色优先双色主题、阴刻雕版植物选择与底图配置
+    // 深色优先双色主题：首页硬壳外观与文内研读背景完全独立存储与控制
     public var backdropPreset: BackdropPreset = .deepNordicGlass
     public var palettePreset: YuewenPalettePreset = .emeraldApricot
     public var carvedMotif: CarvedMotifKind = .sunflower
@@ -111,6 +117,32 @@ public final class PrototypeWorkspaceModel {
     public var backdropFrostDensity: Double = 0.72
     public var rainIntensity: Double = 0.78
     public var customBackdropVersionToken: Int = 0
+
+    public var readerBackdropPreset: BackdropPreset = .deepNordicGlass
+    public var readerPalettePreset: YuewenPalettePreset = .emeraldApricot
+    public var readerCustomBackdropFileName: String?
+    public var readerBackdropFrostDensity: Double = 0.72
+    public var readerCustomBackdropVersionToken: Int = 0
+
+    public var activeBackdropPreset: BackdropPreset {
+        isReaderActive ? readerBackdropPreset : backdropPreset
+    }
+
+    public var activePalettePreset: YuewenPalettePreset {
+        isReaderActive ? readerPalettePreset : palettePreset
+    }
+
+    public var activeCustomBackdropImageURL: URL? {
+        customBackdropImageURL(for: isReaderActive ? .reader : .home)
+    }
+
+    public var activeCustomBackdropVersionToken: Int {
+        isReaderActive ? readerCustomBackdropVersionToken : customBackdropVersionToken
+    }
+
+    public var activeBackdropFrostDensity: Double {
+        isReaderActive ? readerBackdropFrostDensity : backdropFrostDensity
+    }
 
     // 可移动液态胶囊展开态 & 浮动交互面板开关
     public var isCapsuleExpanded: Bool = false
@@ -290,9 +322,13 @@ public final class PrototypeWorkspaceModel {
             self.customBackdropFileName = storedPrefs.customBackdropFileName
             self.backdropFrostDensity = storedPrefs.backdropFrostDensity
             self.rainIntensity = storedPrefs.rainIntensity
+            self.readerBackdropPreset = BackdropPreset(rawValue: storedPrefs.readerBackdropPresetRaw) ?? self.backdropPreset
+            self.readerPalettePreset = YuewenPalettePreset(rawValue: storedPrefs.readerPalettePresetRaw) ?? self.palettePreset
+            self.readerCustomBackdropFileName = storedPrefs.readerCustomBackdropFileName
+            self.readerBackdropFrostDensity = storedPrefs.readerBackdropFrostDensity
             self.defaultExportFolderName = AppPreferencesStore.defaultExportFolderDisplayName()
         }
-        YuewenTheme.activePalettePreset = self.palettePreset
+        syncActiveThemePalette()
 
         arcController.currentInkHex = brushHexColor
         loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
@@ -325,36 +361,96 @@ public final class PrototypeWorkspaceModel {
         assetsDirectory.deletingLastPathComponent().appendingPathComponent("Backdrops", isDirectory: true)
     }
 
-    public var customBackdropImageURL: URL? {
-        guard let fileName = customBackdropFileName, !fileName.isEmpty else { return nil }
+    public func syncActiveThemePalette() {
+        YuewenTheme.activePalettePreset = activePalettePreset
+    }
+
+    public func backdropPreset(for scope: AppearanceCustomizationScope) -> BackdropPreset {
+        scope == .reader ? readerBackdropPreset : backdropPreset
+    }
+
+    public func palettePreset(for scope: AppearanceCustomizationScope) -> YuewenPalettePreset {
+        scope == .reader ? readerPalettePreset : palettePreset
+    }
+
+    public func frostDensity(for scope: AppearanceCustomizationScope) -> Double {
+        scope == .reader ? readerBackdropFrostDensity : backdropFrostDensity
+    }
+
+    public func customBackdropFileName(for scope: AppearanceCustomizationScope) -> String? {
+        scope == .reader ? readerCustomBackdropFileName : customBackdropFileName
+    }
+
+    public func customBackdropImageURL(for scope: AppearanceCustomizationScope) -> URL? {
+        let name = scope == .reader ? readerCustomBackdropFileName : customBackdropFileName
+        guard let fileName = name, !fileName.isEmpty else { return nil }
         let url = customBackdropDirectory.appendingPathComponent(fileName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    public var customBackdropImageURL: URL? {
+        customBackdropImageURL(for: .home)
+    }
+
     public func setBackdropPreset(_ preset: BackdropPreset) {
-        backdropPreset = preset
-        if preset == .deepNordicGlass {
-            if !palettePreset.isDarkFirst {
+        setBackdropPreset(preset, scope: isReaderActive ? .reader : .home)
+    }
+
+    public func setBackdropPreset(_ preset: BackdropPreset, scope: AppearanceCustomizationScope) {
+        switch scope {
+        case .home:
+            backdropPreset = preset
+            if preset == .deepNordicGlass, !palettePreset.isDarkFirst {
                 palettePreset = .emeraldApricot
-            }
-        } else if preset != .customPhoto {
-            if palettePreset.isDarkFirst {
+            } else if preset != .deepNordicGlass, preset != .customPhoto, palettePreset.isDarkFirst {
                 palettePreset = .daylightEmerald
             }
+        case .reader:
+            readerBackdropPreset = preset
+            if preset == .deepNordicGlass, !readerPalettePreset.isDarkFirst {
+                readerPalettePreset = .emeraldApricot
+            } else if preset != .deepNordicGlass, preset != .customPhoto, readerPalettePreset.isDarkFirst {
+                readerPalettePreset = .daylightEmerald
+            }
         }
-        YuewenTheme.activePalettePreset = palettePreset
+        syncActiveThemePalette()
         persistPreferences()
     }
 
     public func setPalettePreset(_ preset: YuewenPalettePreset) {
-        palettePreset = preset
-        YuewenTheme.activePalettePreset = preset
-        if preset.isDarkFirst {
-            if backdropPreset != .customPhoto {
-                backdropPreset = .deepNordicGlass
+        setPalettePreset(preset, scope: isReaderActive ? .reader : .home)
+    }
+
+    public func setPalettePreset(_ preset: YuewenPalettePreset, scope: AppearanceCustomizationScope) {
+        switch scope {
+        case .home:
+            palettePreset = preset
+            if preset.isDarkFirst {
+                if backdropPreset != .customPhoto {
+                    backdropPreset = .deepNordicGlass
+                }
+            } else if backdropPreset == .deepNordicGlass {
+                backdropPreset = .warmParchmentFrost
             }
-        } else if backdropPreset == .deepNordicGlass {
-            backdropPreset = .warmParchmentFrost
+        case .reader:
+            readerPalettePreset = preset
+            if preset.isDarkFirst {
+                if readerBackdropPreset != .customPhoto {
+                    readerBackdropPreset = .deepNordicGlass
+                }
+            } else if readerBackdropPreset == .deepNordicGlass {
+                readerBackdropPreset = .warmParchmentFrost
+            }
+        }
+        syncActiveThemePalette()
+        persistPreferences()
+    }
+
+    public func setFrostDensity(_ density: Double, scope: AppearanceCustomizationScope) {
+        if scope == .reader {
+            readerBackdropFrostDensity = density
+        } else {
+            backdropFrostDensity = density
         }
         persistPreferences()
     }
@@ -364,31 +460,48 @@ public final class PrototypeWorkspaceModel {
         persistPreferences()
     }
 
-    public func setCustomBackdropImage(data: Data) {
+    public func setCustomBackdropImage(data: Data, scope: AppearanceCustomizationScope = .home) {
         do {
             try FileManager.default.createDirectory(at: customBackdropDirectory, withIntermediateDirectories: true)
-            let fileName = "backdrop_\(Int(Date().timeIntervalSince1970)).jpg"
+            let prefix = scope == .reader ? "reader_backdrop" : "home_backdrop"
+            let fileName = "\(prefix)_\(Int(Date().timeIntervalSince1970)).jpg"
             let dest = customBackdropDirectory.appendingPathComponent(fileName)
             try data.write(to: dest, options: .atomic)
-            customBackdropFileName = fileName
-            backdropPreset = .customPhoto
-            customBackdropVersionToken += 1
+            if scope == .reader {
+                readerCustomBackdropFileName = fileName
+                readerBackdropPreset = .customPhoto
+                readerCustomBackdropVersionToken += 1
+            } else {
+                customBackdropFileName = fileName
+                backdropPreset = .customPhoto
+                customBackdropVersionToken += 1
+            }
             persistPreferences()
         } catch {
             importErrorMessage = "自定义底图保存失败：\(error.localizedDescription)"
         }
     }
 
-    public func clearCustomBackdropImage() {
-        if let fileName = customBackdropFileName {
-            let old = customBackdropDirectory.appendingPathComponent(fileName)
-            try? FileManager.default.removeItem(at: old)
+    public func clearCustomBackdropImage(scope: AppearanceCustomizationScope = .home) {
+        if scope == .reader {
+            if let fileName = readerCustomBackdropFileName {
+                try? FileManager.default.removeItem(at: customBackdropDirectory.appendingPathComponent(fileName))
+            }
+            readerCustomBackdropFileName = nil
+            if readerBackdropPreset == .customPhoto {
+                readerBackdropPreset = readerPalettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
+            }
+            readerCustomBackdropVersionToken += 1
+        } else {
+            if let fileName = customBackdropFileName {
+                try? FileManager.default.removeItem(at: customBackdropDirectory.appendingPathComponent(fileName))
+            }
+            customBackdropFileName = nil
+            if backdropPreset == .customPhoto {
+                backdropPreset = palettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
+            }
+            customBackdropVersionToken += 1
         }
-        customBackdropFileName = nil
-        if backdropPreset == .customPhoto {
-            backdropPreset = palettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
-        }
-        customBackdropVersionToken += 1
         persistPreferences()
     }
 
@@ -1575,7 +1688,11 @@ public final class PrototypeWorkspaceModel {
             backdropFrostDensity: backdropFrostDensity,
             rainIntensity: rainIntensity,
             palettePresetRaw: palettePreset.rawValue,
-            carvedMotifRaw: carvedMotif.rawValue
+            carvedMotifRaw: carvedMotif.rawValue,
+            readerBackdropPresetRaw: readerBackdropPreset.rawValue,
+            readerCustomBackdropFileName: readerCustomBackdropFileName,
+            readerBackdropFrostDensity: readerBackdropFrostDensity,
+            readerPalettePresetRaw: readerPalettePreset.rawValue
         )
     }
 
@@ -1589,10 +1706,14 @@ public final class PrototypeWorkspaceModel {
         backdropPreset = BackdropPreset(rawValue: prefs.backdropPresetRaw) ?? .deepNordicGlass
         palettePreset = YuewenPalettePreset(rawValue: prefs.palettePresetRaw) ?? .emeraldApricot
         carvedMotif = CarvedMotifKind(rawValue: prefs.carvedMotifRaw) ?? .sunflower
-        YuewenTheme.activePalettePreset = palettePreset
         customBackdropFileName = prefs.customBackdropFileName
         backdropFrostDensity = prefs.backdropFrostDensity
         rainIntensity = prefs.rainIntensity
+        readerBackdropPreset = BackdropPreset(rawValue: prefs.readerBackdropPresetRaw) ?? backdropPreset
+        readerPalettePreset = YuewenPalettePreset(rawValue: prefs.readerPalettePresetRaw) ?? palettePreset
+        readerCustomBackdropFileName = prefs.readerCustomBackdropFileName
+        readerBackdropFrostDensity = prefs.readerBackdropFrostDensity
+        syncActiveThemePalette()
         persistPreferences()
     }
 

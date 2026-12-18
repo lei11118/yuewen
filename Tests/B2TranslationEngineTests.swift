@@ -327,5 +327,39 @@ final class B2TranslationEngineTests: XCTestCase {
         XCTAssertEqual(wordHit?.wordItems.count, 1)
         XCTAssertFalse(wordHit?.contextualTranslation.isEmpty ?? true)
         XCTAssertFalse(wordHit?.dictionaryTranslation.isEmpty ?? true)
+
+        // 3. 预设多学科离线词典与形态还原：UNIVERSITY / CONTRIBUTING / calculus 不得落回占位符
+        let uniGloss = HoverLookupEngine.dualMeanings(for: "UNIVERSITY", contextSentence: "UNIVERSITY OF WISCONSIN")
+        XCTAssertTrue(uniGloss.dictionarySummary.contains("大学"), "UNIVERSITY 必须命中内置词典大学释义")
+        XCTAssertFalse(uniGloss.contextMeaning.contains("语义指向"))
+
+        let contribGloss = HoverLookupEngine.dualMeanings(for: "CONTRIBUTING", contextSentence: "SENIOR CONTRIBUTING AUTHOR")
+        XCTAssertTrue(contribGloss.dictionarySummary.contains("参编") || contribGloss.dictionarySummary.contains("贡献"))
+
+        let calcGloss = HoverLookupEngine.dualMeanings(for: "calculus", contextSentence: "Calculus Volume 1")
+        XCTAssertTrue(calcGloss.dictionarySummary.contains("微积分"))
+
+        // 4. 词组 "a lot of"（含单字母词 "a"）：逐词各有独立词典释义且整体返回语境搭配
+        let phraseText = "There is a lot of calculus evidence here."
+        let pTokens = ["There", "is", "a", "lot", "of", "calculus", "evidence", "here"]
+        var pRuns: [OriginalTextRun] = []
+        var pMaps: [NormalizedMappingEntry] = []
+        var pLoc = 0
+        var px: CGFloat = 40
+        for t in pTokens {
+            let len = (t as NSString).length
+            let u = UTF16Range(location: pLoc, length: len)
+            pRuns.append(OriginalTextRun(pageIndex: 0, text: t, bounds: PDFPageRect(CGRect(x: px, y: 200, width: CGFloat(len) * 9, height: 18)), readingRange: u))
+            pMaps.append(NormalizedMappingEntry(normalizedRange: u, readingRange: u, isHyphenJoin: false))
+            pLoc += len + 1
+            px += CGFloat(len) * 9 + 6
+        }
+        let pLayer = PageTextLayer(pageIndex: 0, sourceKind: .nativePDF, originalRuns: pRuns, readingText: phraseText, normalizedText: phraseText, mappingEntries: pMaps)
+        let aMid = PDFPagePoint(x: pRuns[2].bounds.cgRect.midX, y: pRuns[2].bounds.cgRect.midY)
+        let aLotOfHit = HoverLookupEngine.resolveHover(at: aMid, in: pLayer, documentFingerprint: "a-lot-of")
+        XCTAssertEqual(aLotOfHit?.kind, .phrase)
+        XCTAssertEqual(aLotOfHit?.spokenText.lowercased(), "a lot of")
+        XCTAssertEqual(aLotOfHit?.wordItems.count, 3)
+        XCTAssertEqual(aLotOfHit?.wordItems.map(\.word), ["a", "lot", "of"])
     }
 }

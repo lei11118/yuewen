@@ -47,29 +47,32 @@ public struct HoverTranslationPopupsView: View {
 
     @ViewBuilder
     private func singleWordLayout(safeW: CGFloat, safeH: CGFloat) -> some View {
-        let contextWidth = adaptiveWidth(for: lookup.contextualTranslation, minW: 162, maxW: 292)
-        let dictWidth = adaptiveWidth(for: lookup.dictionaryTranslation, minW: 176, maxW: 312)
-        let stackWidth = max(contextWidth, dictWidth)
+        let contextWidth = adaptiveWidth(for: lookup.contextualTranslation, minW: 144, maxW: 288)
+        let dictWidth = adaptiveWidth(for: lookup.dictionaryTranslation, minW: 158, maxW: 304)
+        let stackWidth = min(safeW - 24, max(contextWidth, dictWidth))
 
-        let rawAnchorX = primaryScreenRect.midX
-        let leftX = max(14, min(safeW - stackWidth - 14, rawAnchorX - stackWidth * 0.5))
-        let canPlaceAbove = primaryScreenRect.minY > 142
+        let leftX = alignedAnchorLeft(
+            targetRect: primaryScreenRect,
+            boxWidth: stackWidth,
+            safeWidth: safeW
+        )
+        let canPlaceAbove = primaryScreenRect.minY > 152
 
         VStack(alignment: .leading, spacing: 6) {
-            // 上方小窗：语境翻译
+            // 上方自适应小窗：语境翻译
             contextPopupCard(maxWidth: stackWidth)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.contextPopup")
 
-            // 下方小窗：词典翻译
+            // 下方自适应小窗：词典翻译
             dictionaryPopupCard(maxWidth: stackWidth)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.dictionaryPopup")
         }
-        .frame(width: stackWidth)
+        .frame(width: stackWidth, alignment: .leading)
         .frame(
-            height: canPlaceAbove ? max(80, primaryScreenRect.minY - 8) : max(80, safeH - primaryScreenRect.maxY - 8),
-            alignment: canPlaceAbove ? .bottom : .top
+            height: canPlaceAbove ? max(84, primaryScreenRect.minY - 8) : max(84, safeH - primaryScreenRect.maxY - 8),
+            alignment: canPlaceAbove ? .bottomLeading : .topLeading
         )
         .offset(x: leftX, y: canPlaceAbove ? 0 : primaryScreenRect.maxY + 8)
         .transition(.asymmetric(
@@ -78,7 +81,7 @@ public struct HoverTranslationPopupsView: View {
         ))
     }
 
-    // MARK: - 词组多窗协同（逐词小窗 + 统领大窗）
+    // MARK: - 词组多窗协同（上方总体的词境翻译 + 下方每个词一个词典翻译且与词对齐）
 
     @ViewBuilder
     private func phraseLayout(safeW: CGFloat, safeH: CGFloat) -> some View {
@@ -88,111 +91,122 @@ public struct HoverTranslationPopupsView: View {
         }
         let minTopY = phraseScreenRects.map(\.rect.minY).min() ?? primaryScreenRect.minY
         let maxBotY = phraseScreenRects.map(\.rect.maxY).max() ?? primaryScreenRect.maxY
-        let centerSpanX = phraseScreenRects.map(\.rect.midX).reduce(0, +) / CGFloat(max(1, phraseScreenRects.count))
+        let unionWordRect = phraseScreenRects.map(\.rect).reduce(CGRect.null) { $0.union($1) }
+        let spanAnchor = unionWordRect.isNull ? primaryScreenRect : unionWordRect
 
-        let canPlaceAbove = minTopY > 218
-        let miniRowY = canPlaceAbove ? (minTopY - 26) : min(safeH - 168, maxBotY + 28)
-        let largeCardWidth = adaptiveWidth(
-            for: lookup.contextualTranslation + lookup.dictionaryTranslation,
-            minW: 264,
-            maxW: min(392, safeW - 36)
-        )
-        let clampedLargeLeftX = max(16, min(safeW - largeCardWidth - 16, centerSpanX - largeCardWidth * 0.5))
-
+        let canPlaceAbove = minTopY > 206
         let resolvedMiniPopups = resolveHorizontalPositions(items: phraseScreenRects, safeW: safeW)
+        let miniRowMidY = canPlaceAbove ? (minTopY - 30) : min(safeH - 148, maxBotY + 30)
+        let miniSpanLeft = resolvedMiniPopups.map { $0.centerX - $0.width * 0.5 }.min() ?? spanAnchor.minX
+        let miniSpanRight = resolvedMiniPopups.map { $0.centerX + $0.width * 0.5 }.max() ?? spanAnchor.maxX
+        let miniUnionRect = CGRect(x: miniSpanLeft, y: minTopY, width: max(80, miniSpanRight - miniSpanLeft), height: max(12, spanAnchor.height))
+
+        let largeCardWidth = adaptiveWidth(
+            for: lookup.contextualTranslation + " " + lookup.spokenText,
+            minW: max(224, min(320, miniUnionRect.width + 24)),
+            maxW: min(392, safeW - 28)
+        )
+        let clampedLargeLeftX = alignedAnchorLeft(
+            targetRect: miniUnionRect,
+            boxWidth: largeCardWidth,
+            safeWidth: safeW
+        )
 
         ZStack(alignment: .topLeading) {
-            // 1. 每个组成词正上方的轻量独立小窗（2-Pass 水平防碰撞推开，绝不重叠）
+            // 1. 每个组成词正上/下方对应的「词典翻译」独立小窗（严格与原词水平对齐，绝不重叠）
             ForEach(Array(resolvedMiniPopups.enumerated()), id: \.element.item.id) { idx, entry in
-                    VStack(spacing: 1.5) {
-                        Text(entry.item.word)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                            .lineLimit(1)
-                        Text(entry.item.shortGloss)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .frame(minWidth: entry.width)
-                    .background(
-                        LiquidPuddleSurface(
-                            cornerRadius: YuewenMath.fib8,
-                            accentTint: YuewenTheme.Colors.sunflowerGold,
-                            seed: UInt64(9001 + idx),
-                            clarity: .adaptive
-                        )
-                    )
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("hover.miniWord.\(idx)")
-                    .position(x: entry.centerX, y: miniRowY)
+                VStack(alignment: .center, spacing: 2) {
+                    Text(entry.item.word)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(YuewenTheme.Colors.swissOchre)
+                        .lineLimit(1)
+                    Text(entry.item.shortGloss)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .lineLimit(1)
                 }
-
-                // 2. 所有逐词小窗上方同时弹出的自适应双轨统领大窗（绝不与下排逐词小窗重叠）
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 8) {
-                        Text(lookup.spokenText)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        if let phonetic = lookup.phonetic, !phonetic.isEmpty {
-                            Text(phonetic)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        }
-                        Spacer(minLength: 6)
-                        speakButtonPill
-                    }
-
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        Text("语境翻译")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                        Text(lookup.contextualTranslation)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    SwissRule()
-
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        Text("词典翻译")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(YuewenTheme.Colors.swissOchre)
-                        Text(lookup.dictionaryTranslation)
-                            .font(.footnote)
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 10)
-                .frame(width: largeCardWidth, alignment: .leading)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .frame(minWidth: entry.width)
                 .background(
                     LiquidPuddleSurface(
-                        cornerRadius: 16,
-                        accentTint: YuewenTheme.Colors.swissCobalt,
-                        seed: 0x7068_7261_7365,
+                        cornerRadius: YuewenMath.fib8,
+                        accentTint: YuewenTheme.Colors.sunflowerGold,
+                        seed: UInt64(9001 + idx),
                         clarity: .adaptive
                     )
                 )
-                .onTapGesture {
-                    onOpenSelectionDetail()
-                }
                 .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("hover.phraseSummaryPopup")
-                .frame(
-                    height: canPlaceAbove ? max(80, miniRowY - 28) : max(80, safeH - (miniRowY + 28)),
-                    alignment: canPlaceAbove ? .bottom : .top
+                .accessibilityIdentifier("hover.miniWord.\(idx)")
+                .position(x: entry.centerX, y: miniRowMidY)
+            }
+
+            // 2. 统领在逐词词典小窗之上的「总体的词境翻译」大窗（聚焦整句语境释义，不重复堆砌词典）
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(lookup.spokenText)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .lineLimit(1)
+                    if let phonetic = lookup.phonetic, !phonetic.isEmpty {
+                        Text(phonetic)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    speakButtonPill
+                }
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text("总体的词境翻译")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                    Text(lookup.contextualTranslation)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .frame(width: largeCardWidth, alignment: .leading)
+            .background(
+                LiquidPuddleSurface(
+                    cornerRadius: 16,
+                    accentTint: YuewenTheme.Colors.swissCobalt,
+                    seed: 0x7068_7261_7365,
+                    clarity: .adaptive
                 )
-                .offset(x: clampedLargeLeftX, y: canPlaceAbove ? 0 : miniRowY + 28)
+            )
+            .onTapGesture {
+                onOpenSelectionDetail()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("hover.phraseSummaryPopup")
+            .frame(
+                height: canPlaceAbove ? max(84, miniRowMidY - 30) : max(84, safeH - (miniRowMidY + 30)),
+                alignment: canPlaceAbove ? .bottomLeading : .topLeading
+            )
+            .offset(x: clampedLargeLeftX, y: canPlaceAbove ? 0 : miniRowMidY + 30)
         }
         .transition(.asymmetric(
             insertion: .opacity.combined(with: .scale(scale: 0.94)).combined(with: .offset(y: 6)),
             removal: .opacity
         ))
+    }
+
+    private func alignedAnchorLeft(targetRect: CGRect, boxWidth: CGFloat, safeWidth: CGFloat) -> CGFloat {
+        let minEdge: CGFloat = 12
+        let maxEdge = max(minEdge, safeWidth - boxWidth - 12)
+        // 短词优先居中对齐词身，长窗适度贴近词首并整体留边不越界
+        let centered = targetRect.midX - boxWidth * 0.5
+        let clampedCentered = max(minEdge, min(maxEdge, centered))
+        let delta = abs(clampedCentered + boxWidth * 0.5 - targetRect.midX)
+        if delta > boxWidth * 0.35 {
+            return max(minEdge, min(maxEdge, targetRect.minX - 6))
+        }
+        return clampedCentered
     }
 
     // MARK: - 单词双层自适应窗体卡片
@@ -307,7 +321,7 @@ public struct HoverTranslationPopupsView: View {
         xs.reserveCapacity(sorted.count)
 
         for pair in sorted {
-            let w = adaptiveWidth(for: pair.item.shortGloss + pair.item.word, minW: 72, maxW: 124)
+            let w = adaptiveWidth(for: pair.item.shortGloss + pair.item.word, minW: 52, maxW: 118)
             widths.append(w)
             xs.append(max(10 + w * 0.5, min(safeW - 10 - w * 0.5, pair.rect.midX)))
         }

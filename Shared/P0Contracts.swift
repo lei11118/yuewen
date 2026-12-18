@@ -269,3 +269,18 @@ public enum CarvedMotifKind: String, CaseIterable, Codable, Identifiable, Sendab
         }
     }
 }
+
+/// 外观背景设置作用域：将「首页硬壳」与「文档内部阅读桌境」彻底解耦独立保存。
+public enum AppearanceCustomizationScope: String, CaseIterable, Identifiable, Sendable {
+    case home = "home"
+    case reader = "reader"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .home: return "首页硬壳封面"
+        case .reader: return "文内研读背景"
+        }
+    }
+}

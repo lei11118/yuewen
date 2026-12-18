@@ -30,6 +30,7 @@ public struct GoldenSunflower3DView: View {
     public let motif: CarvedMotifKind
     public let palettePreset: YuewenPalettePreset
     public let isDarkTheme: Bool
+    public let plateSurfaceColor: Color?
     public let interactionPulse: Int
     public let isGlidingAway: Bool
     public var onTapFlower: (() -> Void)? = nil
@@ -44,6 +45,7 @@ public struct GoldenSunflower3DView: View {
         motif: CarvedMotifKind = .sunflower,
         palettePreset: YuewenPalettePreset = .emeraldApricot,
         isDarkTheme: Bool = true,
+        plateSurfaceColor: Color? = nil,
         interactionPulse: Int,
         isGlidingAway: Bool,
         onTapFlower: (() -> Void)? = nil
@@ -51,6 +53,7 @@ public struct GoldenSunflower3DView: View {
         self.motif = motif
         self.palettePreset = palettePreset
         self.isDarkTheme = isDarkTheme
+        self.plateSurfaceColor = plateSurfaceColor
         self.interactionPulse = interactionPulse
         self.isGlidingAway = isGlidingAway
         self.onTapFlower = onTapFlower
@@ -66,6 +69,7 @@ public struct GoldenSunflower3DView: View {
                 motif: displayedMotif,
                 palettePreset: palettePreset,
                 isDarkTheme: isDarkTheme,
+                plateSurfaceColor: plateSurfaceColor,
                 lightPhase: shiftPhase,
                 rotationDegrees: tiltAngle + (isGlidingAway ? 14.0 : 0.0),
                 shutterProgress: shutterProgress
@@ -135,6 +139,7 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
     let motif: CarvedMotifKind
     let palettePreset: YuewenPalettePreset
     let isDarkTheme: Bool
+    let plateSurfaceColor: Color?
     var lightPhase: Double
     var rotationDegrees: Double
     var shutterProgress: CGFloat
@@ -150,26 +155,27 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
 
     var body: some View {
         let tokens = YuewenPaletteTokens.resolve(palettePreset)
+        let effectiveDark = isDarkTheme && palettePreset.isDarkFirst
 
         Canvas { ctx, size in
             guard size.width > 20, size.height > 20 else { return }
-            let center = CGPoint(x: size.width - 12, y: size.height - 12)
-            let maxRadius = min(size.width, size.height) * 0.90
+            let center = CGPoint(x: size.width - 8, y: size.height - 8)
+            let maxRadius = min(size.width, size.height) * 0.94
             let rotRad = rotationDegrees * .pi / 180.0
 
-            // Step 1: 底层流转箔光板（内缩 2pt 藏于深色雕版之下，彻底消除画布方框亚像素边缘缝隙）
+            // Step 1: 底层流转箔光板（内缩藏于底板下方，严格避免任何亚像素方框边缝）
             let beamOffsetX = CGFloat(sin(lightPhase * .pi * 2.0)) * size.width * 0.28
             let beamOffsetY = CGFloat(cos(lightPhase * .pi * 1.4)) * size.height * 0.24
-            let warmApricotGlow = isDarkTheme
+            let warmApricotGlow = effectiveDark
                 ? Color(red: 0.988, green: 0.875, blue: 0.722)
-                : tokens.primaryColor
-            let amberSparkGlow = tokens.sparkColor
-            let deepEmeraldGlow = isDarkTheme
-                ? Color(red: 0.259, green: 0.808, blue: 0.569)
                 : tokens.accentColor
+            let amberSparkGlow = tokens.sparkColor
+            let deepEmeraldGlow = effectiveDark
+                ? Color(red: 0.259, green: 0.808, blue: 0.569)
+                : tokens.primaryColor
 
             let foilRect = CGRect(origin: .zero, size: size)
-            let insetFoilRect = CGRect(x: 4, y: 4, width: max(1, size.width - 4), height: max(1, size.height - 4))
+            let insetFoilRect = CGRect(x: 6, y: 6, width: max(1, size.width - 6), height: max(1, size.height - 6))
             ctx.fill(
                 Path(insetFoilRect),
                 with: .linearGradient(
@@ -183,7 +189,7 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 )
             )
 
-            // 箔光层上的精细斜向波纹高光，加强光线流动层次
+            // 箔光层上的精细斜向波纹高光
             let sheenCenter = CGPoint(
                 x: size.width * (0.58 + 0.22 * sin(lightPhase * .pi * 2.0)),
                 y: size.height * (0.62 + 0.18 * cos(lightPhase * .pi * 2.0))
@@ -192,7 +198,7 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 Path(ellipseIn: CGRect(x: sheenCenter.x - maxRadius * 0.6, y: sheenCenter.y - maxRadius * 0.6, width: maxRadius * 1.2, height: maxRadius * 1.2)),
                 with: .radialGradient(
                     Gradient(colors: [
-                        Color.white.opacity(0.65),
+                        (effectiveDark ? Color.white : amberSparkGlow).opacity(0.65),
                         amberSparkGlow.opacity(0.32),
                         Color.clear
                     ]),
@@ -202,7 +208,7 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 )
             )
 
-            // Step 2: 盖板暗色雕版层 + 真正阴刻掏空孔道 (.destinationOut)
+            // Step 2: 同色无接缝硬壳盖板 + 阴刻掏空孔道 (.destinationOut)
             let carvePaths = buildMotifPaths(
                 motif: motif,
                 center: center,
@@ -210,11 +216,11 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 rotRad: rotRad
             )
 
-            let plateColor = isDarkTheme ? tokens.surfaceColor : tokens.primaryColor.opacity(0.95)
+            let plateColor = plateSurfaceColor ?? tokens.surfaceColor
             ctx.drawLayer { layer in
                 layer.fill(Path(foilRect), with: .color(plateColor))
 
-                // 使用 destinationOut 在深色板上物理“扣出”镂空形状，透出下方流光
+                // 使用 destinationOut 从笔记本封面上物理“刻穿”镂空轮廓，透出下方流光箔层
                 layer.blendMode = .destinationOut
                 for item in carvePaths.cutouts {
                     if let width = item.strokeWidth {
@@ -228,7 +234,7 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                     }
                 }
 
-                // 快门切换光闸闭合遮罩（意象切换时机械光闸顺畅合拢/开启）
+                // 快门切换光闸闭合遮罩
                 if shutterProgress > 0.01 {
                     let shutterBand = CGRect(
                         x: center.x - maxRadius * 1.15 * shutterProgress,
@@ -241,11 +247,11 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 }
             }
 
-            // Step 3: 雕刻阴刻孔缘斜切錾刻高光（给镂空孔道注入硬朗石雕厚度感）
-            let chiselRimColor = isDarkTheme
+            // Step 3: 阴刻孔缘斜切錾刻高光
+            let chiselRimColor = effectiveDark
                 ? tokens.primaryColor.opacity(0.36)
                 : tokens.sparkColor.opacity(0.45)
-            let shadowRimColor = Color.black.opacity(isDarkTheme ? 0.52 : 0.25)
+            let shadowRimColor = Color.black.opacity(effectiveDark ? 0.52 : 0.22)
 
             for (idx, item) in carvePaths.cutouts.enumerated() where item.drawBevel {
                 if let w = item.strokeWidth {
@@ -687,8 +693,16 @@ public struct BookCover3DPreview: View {
     public let width: CGFloat
     public let height: CGFloat
     public var interactiveTilt: Bool = false
+    public var request: BookCoverRequest? = nil
+    public var onTapOpen: (() -> Void)? = nil
 
     @State private var dragTiltDeg: Double = 0
+    @State private var dragTranslation: CGFloat = 0
+    @State private var activePreviewPageIndex: Int = 0
+    @State private var totalPages: Int = 1
+    @State private var pagedImages: [Int: UIImage] = [:]
+    @State private var isHingedOpen: Bool = false
+    @State private var leafFlipPhase: CGFloat = 0
 
     public init(
         title: String,
@@ -697,7 +711,9 @@ public struct BookCover3DPreview: View {
         coverImage: UIImage?,
         width: CGFloat = 104,
         height: CGFloat = 147,
-        interactiveTilt: Bool = false
+        interactiveTilt: Bool = false,
+        request: BookCoverRequest? = nil,
+        onTapOpen: (() -> Void)? = nil
     ) {
         self.title = title
         self.kind = kind
@@ -706,6 +722,20 @@ public struct BookCover3DPreview: View {
         self.width = width
         self.height = height
         self.interactiveTilt = interactiveTilt
+        self.request = request
+        self.onTapOpen = onTapOpen
+    }
+
+    private var displayedTopImage: UIImage? {
+        if kind == .sheafOfPages {
+            return pagedImages[activePreviewPageIndex] ?? coverImage
+        }
+        return coverImage
+    }
+
+    private var displayedInnerBookLeafImage: UIImage? {
+        let leafIdx = max(1, activePreviewPageIndex == 0 ? 1 : activePreviewPageIndex)
+        return pagedImages[leafIdx] ?? coverImage
     }
 
     public var body: some View {
@@ -716,19 +746,92 @@ public struct BookCover3DPreview: View {
 
         if interactiveTilt {
             graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerChamfer: cornerChamfer, baseAngle: baseAngle)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onTapOpen?()
+                }
                 .gesture(
-                    DragGesture(minimumDistance: 2)
+                    DragGesture(minimumDistance: 6)
                         .onChanged { val in
-                            dragTiltDeg = max(-22, min(18, Double(val.translation.width) * 0.25))
+                            dragTranslation = val.translation.width
+                            if kind == .sheafOfPages {
+                                dragTiltDeg = max(-24, min(20, Double(val.translation.width) * 0.35))
+                                leafFlipPhase = min(1.0, abs(val.translation.width) / 48.0)
+                            } else {
+                                // 精装书卷向右/左拨动封面：顺滑沿左侧书脊铰链掀开硬壳封盖露出版心内页
+                                let openAmount = max(-68.0, min(8.0, Double(val.translation.width) * 0.95 - (isHingedOpen ? 56.0 : 0.0)))
+                                dragTiltDeg = openAmount
+                                if abs(val.translation.width) > 12, pagedImages[1] == nil {
+                                    loadPreviewPage(index: 1)
+                                }
+                            }
                         }
-                        .onEnded { _ in
-                            withAnimation(YuewenMotion.fluidMorph) {
-                                dragTiltDeg = 0
+                        .onEnded { val in
+                            let dx = val.translation.width
+                            let feedback = UISelectionFeedbackGenerator()
+                            feedback.prepare()
+
+                            if kind == .sheafOfPages {
+                                if abs(dx) > 16 {
+                                    let delta = dx < 0 ? 1 : -1
+                                    let nextIdx = max(0, activePreviewPageIndex + delta)
+                                    feedback.selectionChanged()
+                                    withAnimation(YuewenMotion.fluidMorph) {
+                                        activePreviewPageIndex = nextIdx
+                                    }
+                                    loadPreviewPage(index: nextIdx)
+                                }
+                                withAnimation(YuewenMotion.fluidMorph) {
+                                    dragTiltDeg = 0
+                                    dragTranslation = 0
+                                    leafFlipPhase = 0
+                                }
+                            } else {
+                                if abs(dx) > 18 {
+                                    feedback.selectionChanged()
+                                    if dx < -18 {
+                                        if isHingedOpen {
+                                            let nextCh = max(1, activePreviewPageIndex + 1)
+                                            activePreviewPageIndex = nextCh
+                                            loadPreviewPage(index: nextCh)
+                                        } else {
+                                            isHingedOpen = true
+                                            activePreviewPageIndex = max(1, activePreviewPageIndex)
+                                            loadPreviewPage(index: activePreviewPageIndex)
+                                        }
+                                    } else {
+                                        isHingedOpen = false
+                                    }
+                                }
+                                withAnimation(YuewenMotion.bookOpenCurve) {
+                                    dragTiltDeg = isHingedOpen ? -56.0 : 0.0
+                                    dragTranslation = 0
+                                }
                             }
                         }
                 )
+                .task(id: request?.cacheKey ?? title) {
+                    if kind == .boundVolume, let req = request {
+                        let firstLeaf = await BookCoverService.shared.loadInteractivePage(for: req, pageIndex: 1)
+                        totalPages = firstLeaf.totalCount
+                        pagedImages[1] = firstLeaf.image
+                    }
+                }
         } else {
             graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerChamfer: cornerChamfer, baseAngle: baseAngle)
+        }
+    }
+
+    private func loadPreviewPage(index: Int) {
+        guard let req = request else { return }
+        Task { @MainActor in
+            let res = await BookCoverService.shared.loadInteractivePage(for: req, pageIndex: index)
+            totalPages = res.totalCount
+            let bounded = index % max(1, res.totalCount)
+            pagedImages[bounded] = res.image
+            if bounded != index {
+                activePreviewPageIndex = bounded
+            }
         }
     }
 
@@ -741,7 +844,7 @@ public struct BookCover3DPreview: View {
     ) -> some View {
         switch kind {
         case .sheafOfPages:
-            // PDF 拟物化形态：尖角叠摞道林纸页 + 铜橙/墨绿铁丝书夹 + 手写线迹页边
+            // PDF 拟物化形态：可左右滑动切页的一沓叠摞道林纸页 + 铜橙/墨绿铁丝书夹 + 翻页手写页码角标
             ZStack(alignment: .topLeading) {
                 ArchitecturalChamferShape(topLeading: 0, topTrailing: cornerChamfer, bottomTrailing: 0, bottomLeading: 1)
                     .fill(YuewenTheme.PaperLedger.paperDeepEdge)
@@ -764,9 +867,9 @@ public struct BookCover3DPreview: View {
                     .offset(x: isMini ? 1.4 : 2.8, y: isMini ? 1.0 : 2.0)
 
                 ZStack(alignment: .topLeading) {
-                    coverPageContent(width: width, height: height, chamfer: cornerChamfer, isMini: isMini)
+                    coverPageContent(image: displayedTopImage, width: width, height: height, chamfer: cornerChamfer, isMini: isMini)
 
-                    // 金属折叠文件夹（棱角方正，带有橙铜脊线）
+                    // 金属折叠文件夹
                     HStack(spacing: 0) {
                         Rectangle()
                             .fill(YuewenTheme.PaperLedger.spineLeather)
@@ -777,35 +880,77 @@ public struct BookCover3DPreview: View {
                     }
                     .overlay(Rectangle().strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.75), lineWidth: 0.7))
                     .offset(x: isMini ? 5 : 10, y: isMini ? -2 : -3.5)
+
+                    if interactiveTilt && activePreviewPageIndex > 0 {
+                        Text("p.\(activePreviewPageIndex + 1)")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.PaperLedger.paperBase)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1.5)
+                            .background(YuewenTheme.PaperLedger.marginOrangeRule)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            .padding(3)
+                    }
                 }
+                .offset(x: dragTranslation * 0.14)
                 .rotation3DEffect(
-                    .degrees(baseAngle * 0.60),
-                    axis: (x: 0.05, y: 1, z: 0),
-                    anchor: .center,
-                    perspective: 0.52
+                    .degrees(interactiveTilt ? (-4.0 + dragTiltDeg * 0.85) : baseAngle * 0.60),
+                    axis: (x: 0.04, y: 1, z: 0),
+                    anchor: .leading,
+                    perspective: 0.50
                 )
             }
             .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 8), alignment: .topLeading)
 
         case .boundVolume:
-            // EPUB 拟物化形态：锋利切角硬壳精装本（墨绿织物书脊 + 朱橙竹节脊线 + 奶油厚书口）
+            // EPUB 拟物化形态：锋利切角硬壳精装本（滑动时可真实掀开封面偷窥奶油扉页与章节内容，伴随书签丝带摆动）
             let spineW: CGFloat = isMini ? 7 : 13
             let volShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: cornerChamfer, bottomTrailing: 0, bottomLeading: 1)
+            let lidAngle = interactiveTilt ? (-5.0 + min(0, dragTiltDeg)) : baseAngle
+
             ZStack(alignment: .leading) {
+                // 后封底硬壳板
                 volShape
-                    .fill(YuewenTheme.PaperLedger.spineLeather.opacity(0.85))
+                    .fill(YuewenTheme.PaperLedger.spineLeather.opacity(0.90))
                     .overlay(volShape.strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.8), lineWidth: 0.9))
                     .frame(width: width, height: height)
                     .offset(x: pageThickness, y: isMini ? 2.5 : 4.5)
 
-                // 厚切白纸口（带细微书页堆叠层线）
-                volShape
-                    .fill(YuewenTheme.PaperLedger.paperBase)
-                    .overlay(volShape.strokeBorder(YuewenTheme.PaperLedger.inkSecondary.opacity(0.65), lineWidth: 0.85))
-                    .frame(width: width, height: height - 2)
-                    .offset(x: pageThickness * 0.55, y: isMini ? 1.2 : 2.2)
+                // 厚切奶油内页（在掀开封面时直接显现真实章节扉页内容）
+                ZStack(alignment: .bottomTrailing) {
+                    coverPageContent(
+                        image: isHingedOpen || dragTiltDeg < -12 ? displayedInnerBookLeafImage : nil,
+                        width: max(12, width - 4),
+                        height: height - 2,
+                        chamfer: cornerChamfer,
+                        isMini: isMini
+                    )
 
-                // 精装书封正面 + 左侧书脊
+                    if isHingedOpen {
+                        Text("Ch.\(max(1, activePreviewPageIndex))")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.PaperLedger.paperBase)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1.5)
+                            .background(YuewenTheme.PaperLedger.spineLeather)
+                            .padding(3)
+                    }
+                }
+                .background(YuewenTheme.PaperLedger.paperBase)
+                .clipShape(volShape)
+                .overlay(volShape.strokeBorder(YuewenTheme.PaperLedger.inkSecondary.opacity(0.65), lineWidth: 0.85))
+                .offset(x: pageThickness * 0.45, y: isMini ? 1.2 : 2.2)
+
+                // 精装书签名义丝带尾（随掀盖微微晃动）
+                if interactiveTilt {
+                    Rectangle()
+                        .fill(YuewenTheme.PaperLedger.marginOrangeRule)
+                        .frame(width: 4, height: isHingedOpen ? 10 : 7)
+                        .offset(x: width * 0.46, y: height * 0.5 + 3)
+                        .rotationEffect(.degrees(isHingedOpen ? -14 : 0))
+                }
+
+                // 精装前封面 + 左侧书脊（可沿书脊掀开偷窥内页！）
                 HStack(spacing: 0) {
                     ZStack {
                         YuewenTheme.PaperLedger.spineLeather
@@ -819,16 +964,16 @@ public struct BookCover3DPreview: View {
                     .frame(width: spineW)
                     .overlay(Rectangle().fill(YuewenTheme.PaperLedger.paperBase.opacity(0.35)).frame(width: 1), alignment: .trailing)
 
-                    coverPageContent(width: max(12, width - spineW), height: height, chamfer: 0, isMini: isMini)
+                    coverPageContent(image: coverImage, width: max(12, width - spineW), height: height, chamfer: 0, isMini: isMini)
                 }
                 .frame(width: width, height: height)
                 .clipShape(volShape)
                 .overlay(volShape.strokeBorder(YuewenTheme.PaperLedger.inkPrimary, lineWidth: isMini ? 0.95 : 1.15))
                 .rotation3DEffect(
-                    .degrees(baseAngle),
+                    .degrees(lidAngle),
                     axis: (x: 0.04, y: 1, z: 0),
                     anchor: .leading,
-                    perspective: 0.48
+                    perspective: 0.46
                 )
             }
             .frame(width: width + pageThickness + 4, height: height + (isMini ? 4 : 8), alignment: .topLeading)
@@ -836,10 +981,10 @@ public struct BookCover3DPreview: View {
     }
 
     @ViewBuilder
-    private func coverPageContent(width: CGFloat, height: CGFloat, chamfer: CGFloat, isMini: Bool) -> some View {
+    private func coverPageContent(image: UIImage?, width: CGFloat, height: CGFloat, chamfer: CGFloat, isMini: Bool) -> some View {
         let content = ZStack(alignment: .topLeading) {
-            if let coverImage {
-                Image(uiImage: coverImage)
+            if let image {
+                Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
                     .frame(width: width, height: height)

@@ -295,14 +295,14 @@ public struct FluidReaderStageView: View {
             y: max(minEdgeY, min(viewport.height - minEdgeY, saved.y + capsuleDragTranslation.height))
         )
 
-        // 根据胶囊相对视口边缘的象限，向上方及中心内侧错层扇形展开 8 个工具瓣，避免与展开后的底部条栏重叠
+        // 根据胶囊所在屏幕象限朝内侧扇形展开 7 枚无碰撞棱角切片（移除跨X的重叠旧按钮，绝不互叠且高于底栏）
         let isNearRight = livePos.x > viewport.width * 0.52
         let isNearBottom = livePos.y > viewport.height * 0.48
         let centerDeg: Double = {
             if isNearBottom {
-                return isNearRight ? -130.0 : -50.0
+                return isNearRight ? -132.0 : -48.0
             } else {
-                return isNearRight ? 130.0 : 50.0
+                return isNearRight ? 132.0 : 48.0
             }
         }()
 
@@ -312,10 +312,6 @@ public struct FluidReaderStageView: View {
                 withAnimation(YuewenMotion.sunflowerGlide) {
                     model.returnHome()
                 }
-            }),
-            ("openFile", "打开资料", "folder.badge.plus", false, {
-                model.isCapsuleExpanded = false
-                onTapOpenDocumentPicker()
             }),
             ("ruler", "直尺", "ruler", model.rulerState.isVisible, {
                 withAnimation(YuewenMotion.fluidMorph) {
@@ -328,10 +324,9 @@ public struct FluidReaderStageView: View {
                     model.isInkDrawerOpen.toggle()
                 }
             }),
-            ("arc", "工具弧盘", "circle.dashed", model.arcController.machine.isPresented, {
+            ("openFile", "打开资料", "folder.badge.plus", false, {
                 model.isCapsuleExpanded = false
-                let center = CGPoint(x: max(180, viewport.width * 0.56), y: max(220, viewport.height * 0.54))
-                model.arcController.open(at: center, within: CGRect(origin: .zero, size: viewport))
+                onTapOpenDocumentPicker()
             }),
             ("search", "检索", "magnifyingglass", model.isSearchSheetOpen, {
                 model.isCapsuleExpanded = false
@@ -414,17 +409,22 @@ public struct FluidReaderStageView: View {
                         bottomLeading: YuewenMath.fib5
                     )
                     ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
-                        let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5
-                        let offsetAngleDeg = centerDeg + t * 98.0
-                        let ringBase: Double = (idx % 2 == 0) ? 94.0 : 154.0
-                        let rx = ringBase * 1.44
-                        let ry = ringBase * 0.96
+                        // 内圈 3 枚 [0,1,2]（半径 108pt，步进 44°）；外圈 4 枚 [3,4,5,6]（半径 186pt，步进 36°），保证零重合且完全避开底部状态胶囊
+                        let isInnerRing = idx < 3
+                        let ringRadius: Double = isInnerRing ? 108.0 : 186.0
+                        let offsetAngleDeg: Double = {
+                            if isInnerRing {
+                                return centerDeg + Double(idx - 1) * 44.0
+                            } else {
+                                return centerDeg + (Double(idx - 3) - 1.5) * 36.0
+                            }
+                        }()
                         let rad = offsetAngleDeg * .pi / 180.0
-                        let verticalBias: CGFloat = isNearBottom ? -44 : 44
-                        let rawX = livePos.x + cos(rad) * rx
-                        let rawY = (livePos.y + verticalBias) + sin(rad) * ry
-                        let px = max(46, min(viewport.width - 46, rawX))
-                        let py = max(42, min(viewport.height - 42, rawY))
+                        let verticalBias: CGFloat = isNearBottom ? -58 : 58
+                        let rawX = livePos.x + cos(rad) * (ringRadius * 1.18)
+                        let rawY = (livePos.y + verticalBias) + sin(rad) * ringRadius
+                        let px = max(44, min(viewport.width - 44, rawX))
+                        let py = max(42, min(viewport.height - (isNearBottom ? 76 : 42), rawY))
 
                         Button(action: spec.action) {
                             VStack(spacing: 3) {
@@ -661,6 +661,17 @@ public struct FluidReaderStageView: View {
                         .font(.system(size: 10.5, weight: .bold))
                 }
                 .foregroundStyle(model.geometryAssistEnabled ? YuewenTheme.Colors.swissCobalt : YuewenTheme.Colors.secondaryText)
+
+                Button {
+                    model.isInkDrawerOpen = false
+                    let center = CGPoint(x: max(200, viewport.width * 0.54), y: max(220, viewport.height * 0.52))
+                    model.arcController.open(at: center, within: CGRect(origin: .zero, size: viewport))
+                } label: {
+                    Label("弧盘", systemImage: "circle.dashed")
+                        .font(.system(size: 10.5, weight: .bold))
+                }
+                .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
+                .accessibilityIdentifier("ink.openArcBtn")
 
                 Button {
                     if let url = model.exportMergedAnnotatedPDF() {

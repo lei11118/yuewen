@@ -9,9 +9,11 @@ public struct BackdropSettingsView: View {
     public let onClose: () -> Void
 
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var scope: AppearanceCustomizationScope
 
     public init(
         model: PrototypeWorkspaceModel,
+        initialScope: AppearanceCustomizationScope? = nil,
         spawnAnchorRect: CGRect? = nil,
         onOpenBackupSettings: @escaping () -> Void,
         onClose: @escaping () -> Void
@@ -20,6 +22,7 @@ public struct BackdropSettingsView: View {
         self.spawnAnchorRect = spawnAnchorRect
         self.onOpenBackupSettings = onOpenBackupSettings
         self.onClose = onClose
+        self._scope = State(initialValue: initialScope ?? (model.isReaderActive ? .reader : .home))
     }
 
     public var body: some View {
@@ -39,10 +42,40 @@ public struct BackdropSettingsView: View {
         ) {
             ScrollView {
                 VStack(alignment: .leading, spacing: YuewenMath.fib13) {
+                    // 0. 首页外观 vs 文内背景 独立作用域切换栏
+                    HStack(spacing: 6) {
+                        ForEach(AppearanceCustomizationScope.allCases) { item in
+                            let active = (scope == item)
+                            let tabShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+                            Button {
+                                withAnimation(YuewenMotion.snappyTap) {
+                                    scope = item
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Rectangle()
+                                        .fill(active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold)
+                                        .frame(width: 5, height: 11)
+                                    Text(item.title)
+                                        .font(YuewenFonts.displaySerif(size: 12.5, bold: active))
+                                        .foregroundStyle(active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(
+                                    tabShape.fill(active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil)
+                                        .overlay(tabShape.strokeBorder(active ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.strongBorder, lineWidth: 1.0))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("backdrop.scope.\(item.rawValue)")
+                        }
+                    }
+
                     // 1. 严选双色视觉配色方案（深色优先：默认 墨绿 · 暖杏白）
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("严选双色配色（深色优先）")
+                            Text(scope == .home ? "首页硬壳双色配色（深色优先）" : "文内阅读桌面双色配色")
                                 .font(YuewenFonts.displaySerif(size: 14, bold: true))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                             Spacer()
@@ -58,27 +91,29 @@ public struct BackdropSettingsView: View {
                         }
                     }
 
-                    SwissRule()
+                    if scope == .home {
+                        SwissRule()
 
-                    // 2. 右下角阴刻雕版意象选印
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("深色板阴刻镂空意象")
-                            .font(YuewenFonts.displaySerif(size: 14, bold: true))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        // 2. 右下角阴刻雕版意象选印（专属首页硬壳封面）
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("硬壳封面阴刻镂空意象")
+                                .font(YuewenFonts.displaySerif(size: 14, bold: true))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
 
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 8)], spacing: 8) {
-                            ForEach(CarvedMotifKind.allCases) { motif in
-                                motifTile(motif)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 8)], spacing: 8) {
+                                ForEach(CarvedMotifKind.allCases) { motif in
+                                    motifTile(motif)
+                                }
                             }
                         }
                     }
 
                     SwissRule()
 
-                    // 3. 底布材质与自选照片
+                    // 3. 底布材质与自选照片（首页与文内独立保存）
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("桌板底布与自选映衬")
+                            Text(scope == .home ? "首页底布与自选映衬" : "文内读桌底布与自选映衬")
                                 .font(YuewenFonts.displaySerif(size: 14, bold: true))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                             Spacer()
@@ -100,14 +135,14 @@ public struct BackdropSettingsView: View {
                             }
                         }
 
-                        if model.customBackdropFileName != nil {
+                        if model.customBackdropFileName(for: scope) != nil {
                             HStack {
-                                Text("已应用本地自定义照片底图")
+                                Text(scope == .home ? "已应用首页本地自定义照片" : "已应用文内本地自定义照片")
                                     .font(.system(size: 11))
                                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 Spacer()
                                 Button("移除自定义图片", role: .destructive) {
-                                    model.clearCustomBackdropImage()
+                                    model.clearCustomBackdropImage(scope: scope)
                                 }
                                 .font(.system(size: 11, weight: .semibold))
                             }
@@ -117,20 +152,24 @@ public struct BackdropSettingsView: View {
                     SwissRule()
 
                     VStack(alignment: .leading, spacing: 6) {
+                        let curDensity = model.frostDensity(for: scope)
                         HStack {
-                            Text("纸张纤纹浓度")
+                            Text(scope == .home ? "首页纸纤浓淡" : "文内桌境纸纤浓淡")
                                 .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
                                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                             Spacer()
-                            Text("\(Int(model.backdropFrostDensity * 100))%")
+                            Text("\(Int(curDensity * 100))%")
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
                         }
-                        Slider(value: $model.backdropFrostDensity, in: 0.25...1.0)
-                            .tint(YuewenTheme.Colors.botanicalEmerald)
-                            .onChange(of: model.backdropFrostDensity) { _, _ in
-                                model.persistPreferences()
-                            }
+                        Slider(
+                            value: Binding(
+                                get: { model.frostDensity(for: scope) },
+                                set: { model.setFrostDensity($0, scope: scope) }
+                            ),
+                            in: 0.25...1.0
+                        )
+                        .tint(YuewenTheme.Colors.botanicalEmerald)
                     }
 
                     SwissRule()
@@ -151,10 +190,11 @@ public struct BackdropSettingsView: View {
             }
             .onChange(of: selectedPhotoItem) { _, newItem in
                 guard let newItem else { return }
+                let targetScope = scope
                 Task {
                     if let data = try? await newItem.loadTransferable(type: Data.self) {
                         await MainActor.run {
-                            model.setCustomBackdropImage(data: data)
+                            model.setCustomBackdropImage(data: data, scope: targetScope)
                         }
                     }
                 }
@@ -163,13 +203,13 @@ public struct BackdropSettingsView: View {
     }
 
     private func paletteTile(_ palette: YuewenPalettePreset) -> some View {
-        let selected = model.palettePreset == palette
+        let selected = model.palettePreset(for: scope) == palette
         let tokens = YuewenPaletteTokens.resolve(palette)
         let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
 
         return Button {
             withAnimation(YuewenMotion.fluidMorph) {
-                model.setPalettePreset(palette)
+                model.setPalettePreset(palette, scope: scope)
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
@@ -229,7 +269,7 @@ public struct BackdropSettingsView: View {
     }
 
     private func presetTile(_ preset: BackdropPreset) -> some View {
-        let selected = model.backdropPreset == preset
+        let selected = model.backdropPreset(for: scope) == preset
         let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
         let swatchColors: [Color] = switch preset {
         case .deepNordicGlass:
@@ -246,7 +286,7 @@ public struct BackdropSettingsView: View {
 
         return Button {
             withAnimation(YuewenMotion.fluidMorph) {
-                model.setBackdropPreset(preset)
+                model.setBackdropPreset(preset, scope: scope)
             }
         } label: {
             VStack(spacing: 5) {
