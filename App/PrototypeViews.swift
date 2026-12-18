@@ -167,6 +167,18 @@ public struct PrototypeRootView: View {
                 .transition(.opacity)
             }
         }
+        .overlay(alignment: .topLeading) {
+            if ProcessInfo.processInfo.arguments.contains("-YUEWEN_SCENE_SHOWCASE_HARNESS") {
+                HStack(spacing: 4) {
+                    showcaseTriggerButton(id: "test.scene.phraseHover", scene: "PHRASE_HOVER")
+                    showcaseTriggerButton(id: "test.scene.arcExtended", scene: "ARC_EXTENDED")
+                    showcaseTriggerButton(id: "test.scene.rulerCrosspage", scene: "RULER_CROSSPAGE")
+                    showcaseTriggerButton(id: "test.scene.cleanup", scene: "CLEANUP")
+                }
+                .padding(.top, 26)
+                .padding(.leading, 12)
+            }
+        }
         .preferredColorScheme(resolvedColorScheme)
         .sheet(isPresented: $showingImporter) {
             SystemDocumentPicker(
@@ -234,6 +246,22 @@ public struct PrototypeRootView: View {
         }
     }
 
+    @ViewBuilder
+    private func showcaseTriggerButton(id: String, scene: String) -> some View {
+        Button {
+            Task { @MainActor in
+                await applyVerificationScene(scene)
+            }
+        } label: {
+            Color.black.opacity(0.015)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(id)
+        .accessibilityIdentifier(id)
+    }
+
     @MainActor
     private func applyLaunchVerificationSceneIfNeeded() async {
         let args = ProcessInfo.processInfo.arguments
@@ -244,29 +272,57 @@ public struct PrototypeRootView: View {
         }
 
         if args.contains("-YUEWEN_SCENE_OPEN_MULTIPAGE") || args.contains("-YUEWEN_SCENE_SINGLE_HOVER") || args.contains("-YUEWEN_SCENE_PHRASE_HOVER") || args.contains("-YUEWEN_SCENE_RULER_CROSSPAGE") || args.contains("-YUEWEN_SCENE_ARC_EXTENDED") {
-            model.loadBuiltInMultiPageSamplePDF()
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            await model.loadPageLayer(pageIndex: 0)
-            await model.loadPageLayer(pageIndex: 1)
+            await ensureMultiPageSampleLoadedForScene()
         }
 
-        if args.contains("-YUEWEN_SCENE_SINGLE_HOVER"),
-           let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
-           let targetRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("engineer") })
-            ?? layer.originalRuns.first(where: { $0.text.lowercased().contains("dusk") }) {
-            let pt = PDFPagePoint(x: targetRun.bounds.cgRect.midX, y: targetRun.bounds.cgRect.midY)
-            model.updateHoverLookup(pageIndex: 0, pagePoint: pt)
-        } else if args.contains("-YUEWEN_SCENE_PHRASE_HOVER"),
-                  let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
-                  let riverRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("river") }) {
-            let pt = PDFPagePoint(x: riverRun.bounds.cgRect.midX, y: riverRun.bounds.cgRect.midY)
-            model.updateHoverLookup(pageIndex: 0, pagePoint: pt)
+        if args.contains("-YUEWEN_SCENE_SINGLE_HOVER") {
+            await applyVerificationScene("SINGLE_HOVER")
+        } else if args.contains("-YUEWEN_SCENE_PHRASE_HOVER") {
+            await applyVerificationScene("PHRASE_HOVER")
         } else if args.contains("-YUEWEN_SCENE_RULER_CROSSPAGE") {
+            await applyVerificationScene("RULER_CROSSPAGE")
+        } else if args.contains("-YUEWEN_SCENE_ARC_EXTENDED") {
+            await applyVerificationScene("ARC_EXTENDED")
+        }
+    }
+
+    @MainActor
+    private func ensureMultiPageSampleLoadedForScene() async {
+        if !model.isReaderActive {
+            model.loadBuiltInMultiPageSamplePDF()
+            try? await Task.sleep(nanoseconds: 220_000_000)
+        }
+        await model.loadPageLayer(pageIndex: 0)
+        await model.loadPageLayer(pageIndex: 1)
+    }
+
+    @MainActor
+    private func applyVerificationScene(_ scene: String) async {
+        await ensureMultiPageSampleLoadedForScene()
+        model.clearHoverLookup()
+        model.rulerState.isVisible = false
+        model.arcController.close()
+
+        switch scene {
+        case "SINGLE_HOVER":
+            if let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
+               let targetRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("engineer") })
+                ?? layer.originalRuns.first(where: { $0.text.lowercased().contains("dusk") }) {
+                let pt = PDFPagePoint(x: targetRun.bounds.cgRect.midX, y: targetRun.bounds.cgRect.midY)
+                model.updateHoverLookup(pageIndex: 0, pagePoint: pt)
+            }
+        case "PHRASE_HOVER":
+            if let layer = await model.pageLayerIfCachedOrLoad(pageIndex: 0),
+               let riverRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("river") }) {
+                let pt = PDFPagePoint(x: riverRun.bounds.cgRect.midX, y: riverRun.bounds.cgRect.midY)
+                model.updateHoverLookup(pageIndex: 0, pagePoint: pt)
+            }
+        case "RULER_CROSSPAGE":
+            model.setBackdropPreset(.rainMistSlate)
             model.rulerState.isVisible = true
             model.rulerState.center = CGPoint(x: 500, y: 460)
             model.rulerState.angleRadians = -18.0 * .pi / 180.0
             model.rulerState.twoFingerMidpoint = CGPoint(x: 500, y: 410)
-            // 提交沿 -18° 光学直尺边缘磁吸书写的钢笔直线 + 跨第1/2页连贯矢量笔迹组
             let rulerStroke = StrokeRecord(
                 pageIndex: 0,
                 brush: .fountainPen,
@@ -297,15 +353,20 @@ public struct PrototypeRootView: View {
                     force: 0.55 + 0.30 * cos(CGFloat(i) * 0.3)
                 )
             }
-            model.commitCrossPageStrokeGroup([rulerStroke,
+            model.commitCrossPageStrokeGroup([
+                rulerStroke,
                 StrokeRecord(pageIndex: 0, brush: .fountainPen, baseWidth: 3.0, hexColor: "#1E5494", alpha: 1.0, samples: s0, groupID: gid),
                 StrokeRecord(pageIndex: 1, brush: .fountainPen, baseWidth: 3.0, hexColor: "#1E5494", alpha: 1.0, samples: s1, groupID: gid)
             ])
-        } else if args.contains("-YUEWEN_SCENE_ARC_EXTENDED") {
+        case "ARC_EXTENDED":
+            model.setBackdropPreset(.deepNordicGlass)
+            model.setPalettePreset(.emeraldApricot)
             let b = model.arcController.containerBounds
             model.arcController.open(at: CGPoint(x: b.midX + 60, y: b.midY + 40), within: b)
             model.arcController.toggleEdgeExpansion()
             model.arcController.expandCounterClockwiseWing()
+        default:
+            break
         }
     }
 
