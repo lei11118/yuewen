@@ -1187,13 +1187,17 @@ public struct HomeLibraryView: View {
                 }
             }
 
-            Text("← 轻扫左栏册页或掀开精装封面提前翻阅 · 轻点诗签拓印")
-                .font(YuewenFonts.manuscriptHand(size: 10.5, italic: true))
-                .foregroundStyle(tokens.secondaryColor.opacity(0.74))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(tokens.surfaceColor.opacity(0.72))
+            Text("← 轻扫左栏册页/封面翻阅 · 轻点诗签拓印")
+                .font(YuewenFonts.manuscriptHand(size: 10, italic: true))
+                .foregroundStyle(tokens.secondaryColor.opacity(0.84))
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            ArchitecturalChamferShape(uniform: 6)
+                .fill(tokens.surfaceColor.opacity(0.86))
+                .overlay(ArchitecturalChamferShape(uniform: 6).strokeBorder(tokens.hairlineColor.opacity(0.35), lineWidth: 0.6))
+        )
     }
 
     @MainActor

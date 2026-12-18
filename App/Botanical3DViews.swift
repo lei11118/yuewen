@@ -929,12 +929,10 @@ public struct BookCover3DPreview: View {
         if interactiveTilt {
             graphicObjectBody(isMini: isMini, pageThickness: pageThickness, cornerChamfer: cornerChamfer, baseAngle: baseAngle)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    onTapOpen?()
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 6)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0)
                         .onChanged { val in
+                            guard hypot(val.translation.width, val.translation.height) >= 4 else { return }
                             dragTranslation = val.translation.width
                             if kind == .sheafOfPages {
                                 dragTiltDeg = max(-24, min(20, Double(val.translation.width) * 0.35))
@@ -950,11 +948,20 @@ public struct BookCover3DPreview: View {
                         }
                         .onEnded { val in
                             let dx = val.translation.width
+                            let dy = val.translation.height
+                            if hypot(dx, dy) < 8 {
+                                dragTiltDeg = isHingedOpen ? -56.0 : 0.0
+                                dragTranslation = 0
+                                leafFlipPhase = 0
+                                onTapOpen?()
+                                return
+                            }
+
                             let feedback = UISelectionFeedbackGenerator()
                             feedback.prepare()
 
                             if kind == .sheafOfPages {
-                                if abs(dx) > 16 {
+                                if abs(dx) > 10 {
                                     let delta = dx < 0 ? 1 : -1
                                     let nextIdx = max(0, activePreviewPageIndex + delta)
                                     feedback.selectionChanged()
@@ -970,9 +977,9 @@ public struct BookCover3DPreview: View {
                                     leafFlipPhase = 0
                                 }
                             } else {
-                                if abs(dx) > 18 {
+                                if abs(dx) > 12 {
                                     feedback.selectionChanged()
-                                    if dx < -18 {
+                                    if dx < -12 {
                                         if isHingedOpen {
                                             let nextCh = max(1, activePreviewPageIndex + 1)
                                             activePreviewPageIndex = nextCh
