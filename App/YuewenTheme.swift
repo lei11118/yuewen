@@ -395,9 +395,9 @@ public struct SwissButtonStyle: ButtonStyle {
                 switch variant {
                 case .primary, .cobalt:
                     shape
-                        .fill(YuewenTheme.Colors.botanicalEmerald)
+                        .fill(Color(red: 0.082, green: 0.310, blue: 0.216))
                         .overlay(
-                            shape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.55), lineWidth: 1.0)
+                            shape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.62), lineWidth: 1.0)
                         )
                 case .signal:
                     shape

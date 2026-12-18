@@ -156,7 +156,7 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
             let maxRadius = min(size.width, size.height) * 0.90
             let rotRad = rotationDegrees * .pi / 180.0
 
-            // Step 1: 底层流转箔光板（透过上方深色雕版的镂空窗口透出鲜活双色渐光）
+            // Step 1: 底层流转箔光板（内缩 2pt 藏于深色雕版之下，彻底消除画布方框亚像素边缘缝隙）
             let beamOffsetX = CGFloat(sin(lightPhase * .pi * 2.0)) * size.width * 0.28
             let beamOffsetY = CGFloat(cos(lightPhase * .pi * 1.4)) * size.height * 0.24
             let warmApricotGlow = isDarkTheme
@@ -168,8 +168,9 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 : tokens.accentColor
 
             let foilRect = CGRect(origin: .zero, size: size)
+            let insetFoilRect = CGRect(x: 4, y: 4, width: max(1, size.width - 4), height: max(1, size.height - 4))
             ctx.fill(
-                Path(foilRect),
+                Path(insetFoilRect),
                 with: .linearGradient(
                     Gradient(stops: [
                         .init(color: deepEmeraldGlow, location: 0.0),

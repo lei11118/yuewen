@@ -445,7 +445,12 @@ final class CommercialPlatformTests: XCTestCase {
         let legacyJSON = """
         {
           "engineKindRaw": "systemAppleTranslation",
-          "openAIConfig": { "baseURLString": "https://api.openai.com/v1", "model": "gpt-4o-mini" },
+          "openAIConfig": {
+            "baseURLString": "https://api.openai.com/v1",
+            "modelName": "gpt-4o-mini",
+            "providerPresetName": "OpenAI Compatible",
+            "temperature": 0.1
+          },
           "targetLanguage": "zh-Hans",
           "sourceLanguageOverride": "auto",
           "ocrLanguages": ["en-US", "zh-Hans"],

@@ -72,7 +72,15 @@ public struct EPUBReaderView: View {
                                     )
                                     : UIFont.systemFont(ofSize: model.epubFontSize)
 
-                                ForEach(Array(ch.paragraphs.enumerated()), id: \.offset) { _, para in
+                                let filteredParas = ch.paragraphs.enumerated().compactMap { idx, p -> String? in
+                                    let trimmed = p.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if idx < 2 && trimmed.caseInsensitiveCompare(ch.title.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame {
+                                        return nil
+                                    }
+                                    return p
+                                }
+
+                                ForEach(Array(filteredParas.enumerated()), id: \.offset) { _, para in
                                     SelectableEditorialTextView(
                                         text: para,
                                         font: uiFont,
@@ -101,7 +109,7 @@ public struct EPUBReaderView: View {
                                     )
                                 }
 
-                                Spacer(minLength: 16)
+                                Spacer(minLength: 28)
 
                                 // 印书书脚：纤细底线 + 上下章切换 + 轻点呼出目录/字号调节
                                 VStack(spacing: 12) {
@@ -190,7 +198,7 @@ public struct EPUBReaderView: View {
                             }
                             .padding(.horizontal, isWide ? 56 : 26)
                             .padding(.vertical, 42)
-                            .frame(maxWidth: 740, alignment: .leading)
+                            .frame(maxWidth: 740, minHeight: min(max(560, geo.size.height - 92), 920), alignment: .topLeading)
                             .background {
                                 // 精装开卷拟物化实体框架：硬壳墨绿包边 + 左侧装订竖脊橙线 + 切页层叠厚纸页
                                 let sheetShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 2, bottomLeading: 1)

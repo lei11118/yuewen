@@ -300,9 +300,9 @@ public struct RigidToLiquidMorphSurface: View {
         let isDark = (colorScheme == .dark)
         let surfaceFillOpacity: Double = switch clarity {
         case .adaptive:
-            isDark ? (0.94 - Double(m) * 0.06) : (0.95 - Double(m) * 0.05)
+            isDark ? (0.97 - Double(m) * 0.02) : (0.97 - Double(m) * 0.02)
         case .clearWater:
-            isDark ? 0.74 : 0.78
+            isDark ? 0.78 : 0.80
         }
 
         shape

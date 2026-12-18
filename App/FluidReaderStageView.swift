@@ -295,14 +295,14 @@ public struct FluidReaderStageView: View {
             y: max(minEdgeY, min(viewport.height - minEdgeY, saved.y + capsuleDragTranslation.height))
         )
 
-        // 根据胶囊相对视口边缘的象限，自动决定工具花瓣向中心内侧扇形散发，绝不飞出屏幕边界
+        // 根据胶囊相对视口边缘的象限，向上方及中心内侧错层扇形展开 8 个工具瓣，避免与展开后的底部条栏重叠
         let isNearRight = livePos.x > viewport.width * 0.52
         let isNearBottom = livePos.y > viewport.height * 0.48
         let centerDeg: Double = {
             if isNearBottom {
-                return isNearRight ? -104.0 : -76.0
+                return isNearRight ? -130.0 : -50.0
             } else {
-                return isNearRight ? 104.0 : 76.0
+                return isNearRight ? 130.0 : 50.0
             }
         }()
 
@@ -415,13 +415,14 @@ public struct FluidReaderStageView: View {
                     )
                     ForEach(Array(petalSpecs.enumerated()), id: \.element.id) { idx, spec in
                         let t = Double(idx) / Double(max(1, petalSpecs.count - 1)) - 0.5
-                        let offsetAngleDeg = centerDeg + t * 140.0
-                        let ringBase: Double = (idx % 2 == 0) ? 94.0 : 148.0
+                        let offsetAngleDeg = centerDeg + t * 98.0
+                        let ringBase: Double = (idx % 2 == 0) ? 94.0 : 154.0
                         let rx = ringBase * 1.44
                         let ry = ringBase * 0.96
                         let rad = offsetAngleDeg * .pi / 180.0
+                        let verticalBias: CGFloat = isNearBottom ? -44 : 44
                         let rawX = livePos.x + cos(rad) * rx
-                        let rawY = livePos.y + sin(rad) * ry
+                        let rawY = (livePos.y + verticalBias) + sin(rad) * ry
                         let px = max(46, min(viewport.width - 46, rawX))
                         let py = max(42, min(viewport.height - 42, rawY))
 
