@@ -164,7 +164,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(appSingle.descendants(matching: .any)["hover.dictionaryPopup"].firstMatch.exists)
         Thread.sleep(forTimeInterval: 0.5)
         attachScreenshot(from: appSingle, named: "07_hover_single_word_dual_popups")
-        appSingle.terminate()
+        Thread.sleep(forTimeInterval: 0.3)
 
         // 场景 B：Pencil 悬停识别词组（river bank）-> 逐词上方小窗 + 统领大窗
         let appPhrase = XCUIApplication()
@@ -175,7 +175,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(appPhrase.descendants(matching: .any)["hover.miniWord.1"].firstMatch.exists)
         Thread.sleep(forTimeInterval: 0.5)
         attachScreenshot(from: appPhrase, named: "08_hover_phrase_multi_popups")
-        appPhrase.terminate()
+        Thread.sleep(forTimeInterval: 0.3)
 
         // 场景 C：自研无限光学折射直尺 + 实时角度水滴 + 跨页连续矢量笔迹
         let appRuler = XCUIApplication()
@@ -185,7 +185,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(appRuler.descendants(matching: .any)["ruler.angleBadge"].firstMatch.exists)
         Thread.sleep(forTimeInterval: 0.6)
         attachScreenshot(from: appRuler, named: "09_physical_ruler_refraction_crosspage")
-        appRuler.terminate()
+        Thread.sleep(forTimeInterval: 0.3)
 
         // 场景 D：双层同心零阴影工具弧盘展开（外层通用、内层标记，边缘悬浮伸长）
         let appArc = XCUIApplication()
@@ -196,7 +196,6 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(appArc.buttons["arc.slot.eraser"].exists)
         Thread.sleep(forTimeInterval: 0.5)
         attachScreenshot(from: appArc, named: "10_arc_palette_dual_layer_dark_frost")
-        appArc.terminate()
     }
 
     private func attachScreenshot(from app: XCUIApplication? = nil, named name: String) {
