@@ -453,8 +453,13 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertEqual(decoded.readerPalettePresetRaw, YuewenPalettePreset.emeraldApricot.rawValue)
 
         // 4. 首页外观与文内研读背景完全独立验证
-        let dbPath = NSTemporaryDirectory() + "scope-isolation-\(UUID().uuidString).sqlite"
-        let model = PrototypeWorkspaceModel(databaseStore: UserDatabaseStore(databasePath: dbPath), shouldLoadDefaults: false)
+        let dir = try makeTempDir()
+        let dbURL = dir.appendingPathComponent("scope-isolation.sqlite")
+        let model = PrototypeWorkspaceModel(
+            databaseStore: UserDatabaseStore(databaseURL: dbURL),
+            assetsDirectory: dir,
+            shouldLoadDefaults: false
+        )
         model.setPalettePreset(.obsidianVermilion, scope: .reader)
         model.setBackdropPreset(.rainMistSlate, scope: .reader)
         XCTAssertEqual(model.palettePreset(for: .home), .emeraldApricot, "调整文内背景不得联动改动首页")
