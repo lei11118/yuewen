@@ -22,10 +22,135 @@ public extension View {
 
 // MARK: - 极简深色镂空雕版植物 & 数理意象（在深色板上扣出透光剪影 · 移步换光变色）
 
-/// 首页右下角 1/4 深色雕版镂空透光画板：
-/// - 在深色矿石底板上以真正阴刻掏空（`destinationOut`）切削出锐利植物与数理几何镂空，底部衬以流转变化的光带箔层；
+/// 首页右侧硬壳精装封面上的数理构图与对数黄金螺线（φ = 1.618 · √2）刻线背景：
+/// 跨越整个右封板绘制，永不被局部画框裁断；点击或滑动花盘时触发金色高光沿螺线流动。
+public struct FolioMathematicalBlueprintCanvas: View, @MainActor Animatable {
+    public let palettePreset: YuewenPalettePreset
+    public let flowerSide: CGFloat
+    public var lightPhase: Double
+    public var spiralTraceProgress: CGFloat
+
+    public init(
+        palettePreset: YuewenPalettePreset,
+        flowerSide: CGFloat,
+        lightPhase: Double,
+        spiralTraceProgress: CGFloat
+    ) {
+        self.palettePreset = palettePreset
+        self.flowerSide = flowerSide
+        self.lightPhase = lightPhase
+        self.spiralTraceProgress = spiralTraceProgress
+    }
+
+    public var animatableData: AnimatablePair<Double, CGFloat> {
+        get { AnimatablePair(lightPhase, spiralTraceProgress) }
+        set {
+            lightPhase = newValue.first
+            spiralTraceProgress = newValue.second
+        }
+    }
+
+    public var body: some View {
+        let tokens = YuewenPaletteTokens.resolve(palettePreset)
+        let goldLine = tokens.sparkColor
+        let hairlineGold = tokens.secondaryColor
+
+        Canvas { ctx, size in
+            guard size.width > 120, size.height > 120 else { return }
+            let center = CGPoint(x: size.width - 14, y: size.height - 14)
+            let maxR = flowerSide * 0.92
+            let brassAlpha = palettePreset.isDarkFirst ? 0.34 : 0.30
+
+            // 1) 同心数理分规弧线（扩展至整个精装封面）
+            let arcRadii: [(CGFloat, Double, [CGFloat]?)] = [
+                (maxR * 0.56, 0.24, nil),
+                (maxR * YuewenMath.invPhi * 1.18, 0.32, [4, 6]),
+                (maxR * 0.96, 0.26, nil),
+                (maxR * 1.24, 0.20, [3, 7]),
+                (maxR * YuewenMath.paperRatio * 1.02, 0.16, nil)
+            ]
+            for (r, alphaWeight, dash) in arcRadii {
+                var p = Path()
+                p.addArc(center: center, radius: r, startAngle: .degrees(168), endAngle: .degrees(274), clockwise: false)
+                let style = dash.map { StrokeStyle(lineWidth: 0.75, dash: $0) } ?? StrokeStyle(lineWidth: 0.75)
+                ctx.stroke(p, with: .color(hairlineGold.opacity(brassAlpha * alphaWeight * 2.5)), style: style)
+            }
+
+            // 2) √2 与 φ 切线射线（精密工程刻线感）
+            let tangentAnglesDeg: [Double] = [196, 217.5, 236, 255]
+            for (idx, deg) in tangentAnglesDeg.enumerated() {
+                let rad = deg * .pi / 180.0
+                let len = maxR * (idx == 2 ? 1.48 : 1.28)
+                var ray = Path()
+                ray.move(to: CGPoint(x: center.x + CGFloat(cos(rad)) * maxR * 0.22, y: center.y + CGFloat(sin(rad)) * maxR * 0.22))
+                ray.addLine(to: CGPoint(x: center.x + CGFloat(cos(rad)) * len, y: center.y + CGFloat(sin(rad)) * len))
+                ctx.stroke(ray, with: .color(goldLine.opacity(idx == 1 ? brassAlpha * 0.85 : brassAlpha * 0.55)), lineWidth: 0.75)
+            }
+
+            // 3) 真实对数黄金螺线 r(θ) = a * φ^(2θ/π)，从花心向外优雅旋展
+            var spiral = Path()
+            let spiralTurns = 2.65 * Double.pi
+            let baseA = Double(maxR * 0.082)
+            let bCoef = log(Double(YuewenMath.phi)) / (.pi * 0.5)
+            let steps = 96
+            for i in 0...steps {
+                let frac = Double(i) / Double(steps)
+                let theta = frac * spiralTurns
+                let r = baseA * exp(bCoef * theta)
+                let worldAngle = .pi * 0.92 + theta * 0.72 + lightPhase * 0.06
+                let pt = CGPoint(
+                    x: center.x + CGFloat(cos(worldAngle) * r),
+                    y: center.y + CGFloat(sin(worldAngle) * r)
+                )
+                if i == 0 {
+                    spiral.move(to: pt)
+                } else {
+                    spiral.addLine(to: pt)
+                }
+            }
+            ctx.stroke(spiral, with: .color(goldLine.opacity(brassAlpha * 0.92)), style: StrokeStyle(lineWidth: 0.85, lineCap: .round))
+
+            if spiralTraceProgress > 0.02 {
+                let head = min(1.0, spiralTraceProgress)
+                let tail = max(0.0, head - 0.34)
+                let glowSeg = spiral.trimmedPath(from: tail, to: head)
+                ctx.stroke(
+                    glowSeg,
+                    with: .color(tokens.primaryColor.opacity(0.68 * Double(sin(Double(head) * .pi)))),
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
+                )
+            }
+
+            // 4) 精密排版数理刻标：φ = 1.618 与 √2
+            let phiPt = CGPoint(
+                x: max(54, center.x - maxR * 0.84),
+                y: max(46, center.y - maxR * 0.74)
+            )
+            let phiLabel = Text("φ = 1.618")
+                .font(.system(size: 11, weight: .medium, design: .serif))
+                .foregroundColor(hairlineGold.opacity(0.68))
+            ctx.draw(phiLabel, at: phiPt, anchor: .center)
+
+            let sqrt2Pt = CGPoint(
+                x: min(size.width - 24, center.x - maxR * 0.14),
+                y: max(42, center.y - maxR * 1.12)
+            )
+            if sqrt2Pt.y > 110 {
+                let sqrt2Label = Text("√2")
+                    .font(.system(size: 11, weight: .semibold, design: .serif))
+                    .foregroundColor(hairlineGold.opacity(0.66))
+                ctx.draw(sqrt2Label, at: sqrt2Pt, anchor: .center)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 首页右下角大比例折棱黄铜阴刻雕版：
+/// - 每片花瓣均拆分为「向阳折面 + 背阴紫铜折面 + 锐利中心叶脉棱脊」，无需泥泞光晕即可呈现强立体雕琢质感；
 /// - 统一视觉语言支持 6 种意象：`金葵` / `山百合` / `疏寒梅` / `折山茶` / `岁寒松` / `黄道仪`；
-/// - 切换意象触发机械快门光闸转场（`shutterIris`），拖拽、悬停、换签或开书退场实时触发光带色相漂移。
+/// - 支持拖拽、Pencil 连续悬停微光扫掠、机械快门转场以及点击触发黄金螺线光迹。
 public struct GoldenSunflower3DView: View {
     public let motif: CarvedMotifKind
     public let palettePreset: YuewenPalettePreset
@@ -62,7 +187,7 @@ public struct GoldenSunflower3DView: View {
 
     public var body: some View {
         let shiftPhase = isGlidingAway ? lightPhase + 0.72 : lightPhase
-        let tiltAngle = Double(tiltOffset.width - tiltOffset.height) * 0.045 + extraRotationDeg
+        let tiltAngle = Double(tiltOffset.width - tiltOffset.height) * 0.038 + extraRotationDeg
 
         ZStack {
             CarvedPlateMotifCanvas(
@@ -71,12 +196,17 @@ public struct GoldenSunflower3DView: View {
                 isDarkTheme: isDarkTheme,
                 plateSurfaceColor: plateSurfaceColor,
                 lightPhase: shiftPhase,
-                rotationDegrees: tiltAngle + (isGlidingAway ? 14.0 : 0.0),
+                rotationDegrees: tiltAngle + (isGlidingAway ? 12.0 : 0.0),
                 shutterProgress: shutterProgress
             )
             .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            if case .active(let loc) = phase {
+                lightPhase = Double(loc.x * 0.0022 + loc.y * 0.0018)
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { val in
@@ -90,10 +220,10 @@ public struct GoldenSunflower3DView: View {
                     withAnimation(YuewenMotion.sunflowerGlide) {
                         tiltOffset = .zero
                         if isTap {
-                            extraRotationDeg += 11.0
-                            lightPhase += 0.42
+                            extraRotationDeg += 9.0
+                            lightPhase += 0.38
                         } else {
-                            lightPhase += 0.25
+                            lightPhase += 0.22
                         }
                     }
                     if isTap {
@@ -103,8 +233,8 @@ public struct GoldenSunflower3DView: View {
         )
         .onChange(of: interactionPulse) { _, newVal in
             withAnimation(YuewenMotion.sunflowerGlide) {
-                extraRotationDeg += (newVal % 2 == 0) ? 9.0 : -6.0
-                lightPhase += 0.34
+                extraRotationDeg += (newVal % 2 == 0) ? 7.0 : -5.0
+                lightPhase += 0.30
             }
         }
         .onChange(of: motif) { _, newMotif in
@@ -123,8 +253,8 @@ public struct GoldenSunflower3DView: View {
             }
         }
         .offset(
-            x: isGlidingAway ? 220 : tiltOffset.width * 0.12,
-            y: isGlidingAway ? 160 : tiltOffset.height * 0.12
+            x: isGlidingAway ? 220 : tiltOffset.width * 0.10,
+            y: isGlidingAway ? 160 : tiltOffset.height * 0.10
         )
         .rotationEffect(.degrees(isGlidingAway ? 14 : 0), anchor: .bottomTrailing)
         .scaleEffect(isGlidingAway ? 0.88 : 1.0, anchor: .bottomTrailing)
@@ -153,294 +283,328 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
         }
     }
 
+    private struct FacetedElement {
+        let leftFacet: Path
+        let rightFacet: Path
+        let outerPath: Path
+        let ribPath: Path
+        let axisAngle: Double
+        let tierDepth: CGFloat
+    }
+
+    private struct StrokeFilament {
+        let path: Path
+        let width: CGFloat
+        let brightness: CGFloat
+    }
+
+    private struct MotifReliefGeometry {
+        let facets: [FacetedElement]
+        let filaments: [StrokeFilament]
+        let coreRadius: CGFloat?
+        let seedDiamonds: [Path]
+    }
+
     var body: some View {
         let tokens = YuewenPaletteTokens.resolve(palettePreset)
         let effectiveDark = isDarkTheme && palettePreset.isDarkFirst
 
         Canvas { ctx, size in
             guard size.width > 20, size.height > 20 else { return }
-            let center = CGPoint(x: size.width - 8, y: size.height - 8)
-            let maxRadius = min(size.width, size.height) * 0.94
+            let center = CGPoint(x: size.width - 14, y: size.height - 14)
+            let maxRadius = min(size.width, size.height) * 0.96
             let rotRad = rotationDegrees * .pi / 180.0
+            let plateColor = plateSurfaceColor ?? tokens.surfaceColor
 
-            // Step 1: 底层流转箔光板（内缩藏于底板下方，严格避免任何亚像素方框边缝）
-            let beamOffsetX = CGFloat(sin(lightPhase * .pi * 2.0)) * size.width * 0.28
-            let beamOffsetY = CGFloat(cos(lightPhase * .pi * 1.4)) * size.height * 0.24
-            let warmApricotGlow = effectiveDark
-                ? Color(red: 0.988, green: 0.875, blue: 0.722)
-                : tokens.accentColor
-            let amberSparkGlow = tokens.sparkColor
-            let deepEmeraldGlow = effectiveDark
-                ? Color(red: 0.259, green: 0.808, blue: 0.569)
-                : tokens.primaryColor
-
-            let foilRect = CGRect(origin: .zero, size: size)
-            let insetFoilRect = CGRect(x: 6, y: 6, width: max(1, size.width - 6), height: max(1, size.height - 6))
-            ctx.fill(
-                Path(insetFoilRect),
-                with: .linearGradient(
-                    Gradient(stops: [
-                        .init(color: deepEmeraldGlow, location: 0.0),
-                        .init(color: warmApricotGlow, location: 0.52),
-                        .init(color: amberSparkGlow, location: 1.0)
-                    ]),
-                    startPoint: CGPoint(x: beamOffsetX, y: size.height * 0.2 + beamOffsetY),
-                    endPoint: CGPoint(x: size.width - beamOffsetX * 0.6, y: size.height)
-                )
-            )
-
-            // 箔光层上的精细斜向波纹高光
-            let sheenCenter = CGPoint(
-                x: size.width * (0.58 + 0.22 * sin(lightPhase * .pi * 2.0)),
-                y: size.height * (0.62 + 0.18 * cos(lightPhase * .pi * 2.0))
-            )
-            ctx.fill(
-                Path(ellipseIn: CGRect(x: sheenCenter.x - maxRadius * 0.6, y: sheenCenter.y - maxRadius * 0.6, width: maxRadius * 1.2, height: maxRadius * 1.2)),
-                with: .radialGradient(
-                    Gradient(colors: [
-                        (effectiveDark ? Color.white : amberSparkGlow).opacity(0.65),
-                        amberSparkGlow.opacity(0.32),
-                        Color.clear
-                    ]),
-                    center: sheenCenter,
-                    startRadius: 4,
-                    endRadius: maxRadius * 0.75
-                )
-            )
-
-            // Step 2: 同色无接缝硬壳盖板 + 阴刻掏空孔道 (.destinationOut)
-            let carvePaths = buildMotifPaths(
+            let relief = buildMotifRelief(
                 motif: motif,
                 center: center,
                 maxRadius: maxRadius,
                 rotRad: rotRad
             )
 
-            let plateColor = plateSurfaceColor ?? tokens.surfaceColor
-            ctx.drawLayer { layer in
-                layer.fill(Path(foilRect), with: .color(plateColor))
+            // 1) 对数光向角与金属折面双色端值（完全匹配五套双色主题，零暗色方框穿帮）
+            let sunAngle = lightPhase * .pi * 2.0 + 0.58
+            let brightRGB: (Double, Double, Double) = effectiveDark
+                ? (
+                    min(1.0, tokens.primary.0 * 0.65 + tokens.spark.0 * 0.35),
+                    min(1.0, tokens.primary.1 * 0.58 + tokens.spark.1 * 0.42),
+                    min(1.0, tokens.primary.2 * 0.50 + tokens.spark.2 * 0.32)
+                )
+                : (
+                    min(1.0, tokens.spark.0 * 0.80 + 0.20),
+                    min(1.0, tokens.spark.1 * 0.72 + 0.16),
+                    min(1.0, tokens.spark.2 * 0.65 + 0.10)
+                )
+            let midBronzeRGB: (Double, Double, Double) = effectiveDark
+                ? (
+                    tokens.spark.0 * 0.86,
+                    tokens.spark.1 * 0.78,
+                    tokens.spark.2 * 0.68
+                )
+                : (
+                    tokens.accent.0 * 0.85,
+                    tokens.accent.1 * 0.82,
+                    tokens.accent.2 * 0.78
+                )
+            let shadowCopperRGB: (Double, Double, Double) = effectiveDark
+                ? (
+                    tokens.spark.0 * 0.44 + tokens.surface.0 * 0.56,
+                    tokens.spark.1 * 0.38 + tokens.surface.1 * 0.62,
+                    tokens.spark.2 * 0.30 + tokens.surface.2 * 0.68
+                )
+                : (
+                    tokens.primary.0 * 0.82 + tokens.surface.0 * 0.18,
+                    tokens.primary.1 * 0.82 + tokens.surface.1 * 0.18,
+                    tokens.primary.2 * 0.82 + tokens.surface.2 * 0.18
+                )
 
-                // 使用 destinationOut 从笔记本封面上物理“刻穿”镂空轮廓，透出下方流光箔层
-                layer.blendMode = .destinationOut
-                for item in carvePaths.cutouts {
-                    if let width = item.strokeWidth {
-                        layer.stroke(
-                            item.path,
-                            with: .color(.white),
-                            style: StrokeStyle(lineWidth: width, lineCap: .square, lineJoin: .miter)
-                        )
-                    } else {
-                        layer.fill(item.path, with: .color(.white))
-                    }
-                }
-
-                // 快门切换光闸闭合遮罩
-                if shutterProgress > 0.01 {
-                    let shutterBand = CGRect(
-                        x: center.x - maxRadius * 1.15 * shutterProgress,
-                        y: center.y - maxRadius * 1.15 * shutterProgress,
-                        width: maxRadius * 1.25 * shutterProgress,
-                        height: maxRadius * 1.25 * shutterProgress
-                    )
-                    layer.blendMode = .normal
-                    layer.fill(Path(shutterBand), with: .color(plateColor.opacity(Double(shutterProgress))))
-                }
+            // 2) 绘制细线茎脉、天文星轨及花蕊环框
+            for filament in relief.filaments {
+                let grooveColor = Color.black.opacity(effectiveDark ? 0.50 : 0.16)
+                ctx.stroke(
+                    filament.path,
+                    with: .color(grooveColor),
+                    style: StrokeStyle(lineWidth: filament.width + 1.6, lineCap: .square, lineJoin: .miter)
+                )
+                let col = lerpRGB(midBronzeRGB, brightRGB, t: filament.brightness)
+                ctx.stroke(
+                    filament.path,
+                    with: .color(col.opacity(effectiveDark ? 0.82 : 0.78)),
+                    style: StrokeStyle(lineWidth: filament.width, lineCap: .square, lineJoin: .miter)
+                )
             }
 
-            // Step 3: 阴刻孔缘斜切錾刻高光
-            let chiselRimColor = effectiveDark
-                ? tokens.primaryColor.opacity(0.36)
-                : tokens.sparkColor.opacity(0.45)
-            let shadowRimColor = Color.black.opacity(effectiveDark ? 0.52 : 0.22)
+            // 3) 逐层渲染折棱多面片花瓣（每瓣均含阴刻凹槽阴影 + 左向右背两面金属渐层 + 锐利中心脊线）
+            for facet in relief.facets {
+                // 背层阴刻投影沟壑，衬出封面浮雕厚度
+                ctx.stroke(
+                    facet.outerPath,
+                    with: .color(Color.black.opacity(effectiveDark ? 0.58 : 0.18)),
+                    lineWidth: 2.0
+                )
 
-            for (idx, item) in carvePaths.cutouts.enumerated() where item.drawBevel {
-                if let w = item.strokeWidth {
+                let dir = cos(facet.axisAngle - sunAngle)
+                let leftT = max(0.08, min(1.0, Double(facet.tierDepth) * (0.64 + 0.34 * dir)))
+                let rightT = max(0.04, min(0.88, Double(facet.tierDepth) * (0.34 - 0.20 * dir)))
+
+                let leftFill = lerpRGB(shadowCopperRGB, brightRGB, t: CGFloat(leftT))
+                let rightFill = lerpRGB(shadowCopperRGB, midBronzeRGB, t: CGFloat(rightT + 0.18))
+
+                ctx.fill(facet.leftFacet, with: .color(leftFill))
+                ctx.fill(facet.rightFacet, with: .color(rightFill))
+
+                // 中轴折棱高光线 + 轮廓精錾微边
+                let ribAlpha = 0.22 + 0.38 * Double(facet.tierDepth)
+                ctx.stroke(
+                    facet.ribPath,
+                    with: .color((effectiveDark ? Color(red: 1.0, green: 0.94, blue: 0.82) : tokens.surfaceColor).opacity(ribAlpha)),
+                    style: StrokeStyle(lineWidth: 0.75, lineCap: .butt)
+                )
+                ctx.stroke(
+                    facet.outerPath,
+                    with: .color(lerpRGB(midBronzeRGB, brightRGB, t: facet.tierDepth).opacity(0.42)),
+                    lineWidth: 0.65
+                )
+            }
+
+            // 4) 深邃丝绒中心花盘与斐波那契 137.5° 金籽点阵
+            if let coreR = relief.coreRadius {
+                let coreRect = CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2)
+                let coreFill = effectiveDark
+                    ? lerpRGB((0.02, 0.06, 0.045), tokens.surface, t: 0.65)
+                    : lerpRGB(tokens.surface, tokens.elevated, t: 0.6)
+                ctx.fill(Path(ellipseIn: coreRect), with: .color(coreFill))
+
+                for ringFrac in [CGFloat(0.96), CGFloat(1.04)] {
+                    var halo = Path()
+                    halo.addArc(center: center, radius: coreR * ringFrac, startAngle: .degrees(174), endAngle: .degrees(276), clockwise: false)
                     ctx.stroke(
-                        item.path,
-                        with: .color(chiselRimColor),
-                        style: StrokeStyle(lineWidth: max(0.8, w * 0.18), lineCap: .square, lineJoin: .miter)
+                        halo,
+                        with: .color(lerpRGB(midBronzeRGB, brightRGB, t: 0.85).opacity(0.75)),
+                        lineWidth: ringFrac < 1 ? 1.4 : 0.75
                     )
-                } else {
-                    ctx.stroke(
-                        item.path,
-                        with: .color(idx % 2 == 0 ? chiselRimColor : shadowRimColor),
-                        lineWidth: 0.9
-                    )
+                }
+
+                let seedCol = lerpRGB(midBronzeRGB, brightRGB, t: 0.92)
+                for diamond in relief.seedDiamonds {
+                    ctx.fill(diamond, with: .color(seedCol.opacity(0.88)))
                 }
             }
 
-            // Step 4: 数理比例精密刻度角线（所有 6 款意象统一保留建筑制图定位标线）
-            let gridRadii: [CGFloat] = [
-                maxRadius * YuewenMath.invPhi2,
-                maxRadius * YuewenMath.invPhi,
-                maxRadius * 0.94
-            ]
-            for (rIdx, r) in gridRadii.enumerated() {
-                var guide = Path()
-                guide.addArc(center: center, radius: r, startAngle: .degrees(178), endAngle: .degrees(272), clockwise: false)
-                let tickColor = tokens.strongBorderColor.opacity(rIdx == 1 ? 0.48 : 0.26)
-                let style = rIdx == 0
-                    ? StrokeStyle(lineWidth: 0.85, dash: [YuewenMath.fib5, YuewenMath.fib8])
-                    : StrokeStyle(lineWidth: 0.75)
-                ctx.stroke(guide, with: .color(tickColor), style: style)
+            // 5) 机械虹膜快门转场遮罩（切花型时平顺合拢再揭开）
+            if shutterProgress > 0.01 {
+                let coverMask = CGRect(
+                    x: center.x - maxRadius * 1.15 * shutterProgress,
+                    y: center.y - maxRadius * 1.15 * shutterProgress,
+                    width: maxRadius * 1.25 * shutterProgress,
+                    height: maxRadius * 1.25 * shutterProgress
+                )
+                ctx.fill(Path(coverMask), with: .color(plateColor.opacity(Double(shutterProgress) * 0.92)))
             }
         }
     }
 
-    // MARK: - 六款统一阴刻雕版几何生成器
-
-    private struct CarveElement {
-        let path: Path
-        let strokeWidth: CGFloat?
-        let drawBevel: Bool
-
-        init(fill path: Path, bevel: Bool = true) {
-            self.path = path
-            self.strokeWidth = nil
-            self.drawBevel = bevel
-        }
-
-        init(stroke path: Path, width: CGFloat, bevel: Bool = true) {
-            self.path = path
-            self.strokeWidth = width
-            self.drawBevel = bevel
-        }
+    private func lerpRGB(
+        _ a: (Double, Double, Double),
+        _ b: (Double, Double, Double),
+        t: CGFloat
+    ) -> Color {
+        let clamped = max(0, min(1, Double(t)))
+        return Color(
+            red: a.0 + (b.0 - a.0) * clamped,
+            green: a.1 + (b.1 - a.1) * clamped,
+            blue: a.2 + (b.2 - a.2) * clamped
+        )
     }
 
-    private struct MotifCarveSet {
-        let cutouts: [CarveElement]
-    }
+    // MARK: - 六款统一折棱黄铜阴刻几何生成器
 
-    private func buildMotifPaths(
+    private func buildMotifRelief(
         motif: CarvedMotifKind,
         center: CGPoint,
         maxRadius: CGFloat,
         rotRad: Double
-    ) -> MotifCarveSet {
-        var elements: [CarveElement] = []
+    ) -> MotifReliefGeometry {
+        var facets: [FacetedElement] = []
+        var filaments: [StrokeFilament] = []
+        var coreR: CGFloat? = nil
+        var seeds: [Path] = []
 
         switch motif {
         case .sunflower:
-            // 重塑棱角金葵：1) 外环剑棱护瓣 2) 内环黄金角尖锐花瓣 3) 镂空环盘与斐波那契 137.5° 籽粒孔阵
-            let outerCount = 18
-            for i in 0..<outerCount {
-                let theta = Double(i) * (2.0 * .pi / Double(outerCount)) + rotRad * 0.55
-                guard cos(theta) < 0.26 && sin(theta) < 0.26 else { continue }
-                let petal = angularDiamondPetal(
+            // 三重折棱金葵：1) 远景铜晖长剑背瓣 2) 中层折面主花冠 3) 前景亮金内层剑瓣 + 斐波那契 137.5° 金籽圆盘
+            let backCount = 16
+            for i in 0..<backCount {
+                let theta = Double(i) * (2.0 * .pi / Double(backCount)) + 0.19 + rotRad * 0.45
+                guard cos(theta) < 0.28 && sin(theta) < 0.28 else { continue }
+                facets.append(makeSplitDiamondPetal(
                     center: center,
                     angleRad: theta,
-                    innerR: maxRadius * 0.30,
-                    length: maxRadius * 0.64,
-                    halfWidth: maxRadius * 0.068
-                )
-                elements.append(.init(fill: petal))
+                    innerR: maxRadius * 0.24,
+                    length: maxRadius * 0.69,
+                    halfWidth: maxRadius * 0.058,
+                    shoulderFrac: 0.34,
+                    tierDepth: 0.36
+                ))
             }
 
-            let innerCount = 24
-            for i in 0..<innerCount {
-                let theta = Double(i) * (2.0 * .pi / Double(innerCount)) + 0.13 + rotRad
-                guard cos(theta) < 0.26 && sin(theta) < 0.26 else { continue }
-                let scale = 1.0 + 0.06 * sin(Double(i) * YuewenMath.phi)
-                let petal = angularDiamondPetal(
+            let midCount = 18
+            for i in 0..<midCount {
+                let theta = Double(i) * (2.0 * .pi / Double(midCount)) + rotRad * 0.65
+                guard cos(theta) < 0.28 && sin(theta) < 0.28 else { continue }
+                let lengthPulse = 1.0 + 0.05 * sin(Double(i) * YuewenMath.phi)
+                facets.append(makeSplitDiamondPetal(
                     center: center,
                     angleRad: theta,
-                    innerR: maxRadius * 0.25,
-                    length: maxRadius * 0.44 * scale,
-                    halfWidth: maxRadius * 0.044
-                )
-                elements.append(.init(fill: petal))
+                    innerR: maxRadius * 0.22,
+                    length: maxRadius * 0.56 * lengthPulse,
+                    halfWidth: maxRadius * 0.064,
+                    shoulderFrac: 0.38,
+                    tierDepth: 0.72
+                ))
             }
 
-            // 花盘分界镂空细环
-            var halo = Path()
-            let haloR = maxRadius * 0.23
-            halo.addArc(center: center, radius: haloR, startAngle: .degrees(175), endAngle: .degrees(275), clockwise: false)
-            elements.append(.init(stroke: halo, width: 2.2))
+            let crownCount = 14
+            for i in 0..<crownCount {
+                let theta = Double(i) * (2.0 * .pi / Double(crownCount)) + 0.12 + rotRad * 0.85
+                guard cos(theta) < 0.28 && sin(theta) < 0.28 else { continue }
+                facets.append(makeSplitDiamondPetal(
+                    center: center,
+                    angleRad: theta,
+                    innerR: maxRadius * 0.20,
+                    length: maxRadius * 0.41,
+                    halfWidth: maxRadius * 0.046,
+                    shoulderFrac: 0.42,
+                    tierDepth: 1.0
+                ))
+            }
 
-            // 黄金角籽粒镂空钻孔
-            for idx in 1...76 {
-                let norm = sqrt(Double(idx) / 76.0)
-                let r = norm * Double(maxRadius * 0.20)
+            let diskRadius = maxRadius * 0.215
+            coreR = diskRadius
+            for idx in 1...89 {
+                let norm = sqrt(Double(idx) / 89.0)
+                let r = norm * Double(diskRadius * 0.88)
                 let a = Double(idx) * YuewenMath.goldenAngleRad + rotRad * 0.4
                 let x = center.x + CGFloat(cos(a) * r)
                 let y = center.y + CGFloat(sin(a) * r)
-                guard cos(a) < 0.32 && sin(a) < 0.32 else { continue }
-                let d = CGFloat(2.6 + norm * 3.0)
-                let seedRect = CGRect(x: x - d * 0.5, y: y - d * 0.5, width: d, height: d)
-                let diamond = diamondPath(in: seedRect)
-                elements.append(.init(fill: diamond, bevel: false))
+                guard cos(a) < 0.34 && sin(a) < 0.34 else { continue }
+                let d = CGFloat(2.4 + norm * 2.8)
+                seeds.append(diamondPath(in: CGRect(x: x - d * 0.5, y: y - d * 0.5, width: d, height: d)))
             }
 
         case .lily:
-            // 幽谷山百合：三片大幅舒展剑叶 + 两朵错落建筑折棱六瓣百合镂空 + 细长花丝柱头
-            let primaryOrigin = CGPoint(x: center.x - maxRadius * 0.42, y: center.y - maxRadius * 0.36)
-            let secondaryOrigin = CGPoint(x: center.x - maxRadius * 0.16, y: center.y - maxRadius * 0.60)
+            // 幽谷山百合：三片大幅剑叶（深绿/铜金背棱）+ 主花 6 瓣折棱星冠 + 副苞 5 瓣 + 细直花茎
+            let primaryOrigin = CGPoint(x: center.x - maxRadius * 0.43, y: center.y - maxRadius * 0.37)
+            let secondaryOrigin = CGPoint(x: center.x - maxRadius * 0.17, y: center.y - maxRadius * 0.62)
 
-            // 剑叶群（从角落扇形扫出）
-            let leafAngles: [(Double, CGFloat, CGFloat)] = [
-                (3.42, maxRadius * 0.90, maxRadius * 0.056),
-                (3.78, maxRadius * 0.84, maxRadius * 0.048),
+            let leafSpecs: [(Double, CGFloat, CGFloat)] = [
+                (3.40, maxRadius * 0.92, maxRadius * 0.056),
+                (3.78, maxRadius * 0.85, maxRadius * 0.048),
                 (4.42, maxRadius * 0.78, maxRadius * 0.052)
             ]
-            for (ang, len, hw) in leafAngles {
-                elements.append(.init(fill: angularDiamondPetal(
-                    center: CGPoint(x: center.x - 8, y: center.y - 8),
+            for (ang, len, hw) in leafSpecs {
+                facets.append(makeSplitDiamondPetal(
+                    center: CGPoint(x: center.x - 6, y: center.y - 6),
                     angleRad: ang + rotRad * 0.25,
-                    innerR: maxRadius * 0.08,
+                    innerR: maxRadius * 0.06,
                     length: len,
-                    halfWidth: hw
-                )))
+                    halfWidth: hw,
+                    shoulderFrac: 0.42,
+                    tierDepth: 0.45
+                ))
             }
 
-            // 茎脉通道
             var stem1 = Path()
-            stem1.move(to: CGPoint(x: center.x - 6, y: center.y - 6))
+            stem1.move(to: center)
             stem1.addLine(to: primaryOrigin)
-            elements.append(.init(stroke: stem1, width: 3.4))
+            filaments.append(StrokeFilament(path: stem1, width: 3.0, brightness: 0.65))
 
             var stem2 = Path()
-            stem2.move(to: CGPoint(x: center.x - 6, y: center.y - 6))
+            stem2.move(to: center)
             stem2.addLine(to: secondaryOrigin)
-            elements.append(.init(stroke: stem2, width: 2.6))
+            filaments.append(StrokeFilament(path: stem2, width: 2.2, brightness: 0.55))
 
-            // 主百合 6 枚折棱星瓣
             for k in 0..<6 {
                 let a = Double(k) * (.pi / 3.0) + 0.35 + rotRad * 0.6
                 let isOuter = k % 2 == 0
-                elements.append(.init(fill: angularDiamondPetal(
+                facets.append(makeSplitDiamondPetal(
                     center: primaryOrigin,
                     angleRad: a,
-                    innerR: maxRadius * 0.04,
-                    length: maxRadius * (isOuter ? 0.32 : 0.27),
-                    halfWidth: maxRadius * (isOuter ? 0.068 : 0.055)
-                )))
+                    innerR: maxRadius * 0.035,
+                    length: maxRadius * (isOuter ? 0.33 : 0.27),
+                    halfWidth: maxRadius * (isOuter ? 0.068 : 0.054),
+                    shoulderFrac: 0.36,
+                    tierDepth: isOuter ? 0.72 : 1.0
+                ))
             }
-            elements.append(.init(fill: diamondPath(in: CGRect(x: primaryOrigin.x - 7, y: primaryOrigin.y - 7, width: 14, height: 14))))
+            seeds.append(diamondPath(in: CGRect(x: primaryOrigin.x - 7, y: primaryOrigin.y - 7, width: 14, height: 14)))
 
-            // 副苞花 5 瓣
             for k in 0..<5 {
                 let a = Double(k) * (2.0 * .pi / 5.0) - 0.5 + rotRad * 0.4
-                elements.append(.init(fill: angularDiamondPetal(
+                facets.append(makeSplitDiamondPetal(
                     center: secondaryOrigin,
                     angleRad: a,
                     innerR: maxRadius * 0.025,
                     length: maxRadius * 0.19,
-                    halfWidth: maxRadius * 0.045
-                )))
+                    halfWidth: maxRadius * 0.045,
+                    shoulderFrac: 0.38,
+                    tierDepth: 0.85
+                ))
             }
 
         case .plumBlossom:
-            // 疏枝寒梅：折角刚劲主枝干 + 错落三朵宋漆阴刻五瓣梅花 + 星芒花蕊
+            // 疏枝寒梅：折角刚劲主枝 + 三朵宋漆折面五瓣梅 + 金蕊
             let branchPts: [[CGPoint]] = [
                 [
                     CGPoint(x: center.x - 4, y: center.y - 4),
                     CGPoint(x: center.x - maxRadius * 0.28, y: center.y - maxRadius * 0.22),
                     CGPoint(x: center.x - maxRadius * 0.48, y: center.y - maxRadius * 0.50),
-                    CGPoint(x: center.x - maxRadius * 0.80, y: center.y - maxRadius * 0.68)
+                    CGPoint(x: center.x - maxRadius * 0.82, y: center.y - maxRadius * 0.68)
                 ],
                 [
                     CGPoint(x: center.x - maxRadius * 0.28, y: center.y - maxRadius * 0.22),
-                    CGPoint(x: center.x - maxRadius * 0.72, y: center.y - maxRadius * 0.18),
+                    CGPoint(x: center.x - maxRadius * 0.74, y: center.y - maxRadius * 0.18),
                     CGPoint(x: center.x - maxRadius * 0.90, y: center.y - maxRadius * 0.30)
                 ],
                 [
@@ -452,106 +616,106 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 var bp = Path()
                 bp.move(to: poly[0])
                 for pt in poly.dropFirst() { bp.addLine(to: pt) }
-                elements.append(.init(stroke: bp, width: idx == 0 ? 5.2 : 3.2))
+                filaments.append(StrokeFilament(path: bp, width: idx == 0 ? 4.4 : 2.8, brightness: 0.45))
             }
 
-            let blossoms: [(CGPoint, CGFloat, Double)] = [
-                (CGPoint(x: center.x - maxRadius * 0.52, y: center.y - maxRadius * 0.54), maxRadius * 0.18, 0.22),
-                (CGPoint(x: center.x - maxRadius * 0.76, y: center.y - maxRadius * 0.26), maxRadius * 0.14, 0.85),
-                (CGPoint(x: center.x - maxRadius * 0.28, y: center.y - maxRadius * 0.78), maxRadius * 0.125, -0.3)
+            let blossoms: [(CGPoint, CGFloat, Double, CGFloat)] = [
+                (CGPoint(x: center.x - maxRadius * 0.52, y: center.y - maxRadius * 0.54), maxRadius * 0.19, 0.22, 1.0),
+                (CGPoint(x: center.x - maxRadius * 0.76, y: center.y - maxRadius * 0.26), maxRadius * 0.145, 0.85, 0.78),
+                (CGPoint(x: center.x - maxRadius * 0.28, y: center.y - maxRadius * 0.78), maxRadius * 0.13, -0.3, 0.68)
             ]
-            for (bCenter, bRadius, bPhase) in blossoms {
+            for (bCenter, bRadius, bPhase, tier) in blossoms {
                 for p in 0..<5 {
                     let a = Double(p) * (2.0 * .pi / 5.0) + bPhase + rotRad * 0.5
-                    let petal = notchedPlumPetal(
+                    facets.append(makeSplitNotchedPetal(
                         center: bCenter,
                         angleRad: a,
-                        innerR: bRadius * 0.22,
+                        innerR: bRadius * 0.18,
                         length: bRadius * 0.88,
-                        halfWidth: bRadius * 0.42
-                    )
-                    elements.append(.init(fill: petal))
+                        halfWidth: bRadius * 0.44,
+                        tierDepth: tier
+                    ))
                 }
-                elements.append(.init(fill: diamondPath(in: CGRect(x: bCenter.x - 5, y: bCenter.y - 5, width: 10, height: 10))))
+                seeds.append(diamondPath(in: CGRect(x: bCenter.x - 4.5, y: bCenter.y - 4.5, width: 9, height: 9)))
             }
 
         case .camellia:
-            // 重瓣山茶：三阶黄金错位建筑多边形层叠莲座镂空
-            let tiers: [(count: Int, rIn: CGFloat, len: CGFloat, hw: CGFloat, shift: Double)] = [
-                (8, maxRadius * 0.46, maxRadius * 0.36, maxRadius * 0.16, 0.0),
-                (10, maxRadius * 0.26, maxRadius * 0.32, maxRadius * 0.12, 0.31),
-                (12, maxRadius * 0.11, maxRadius * 0.22, maxRadius * 0.075, 0.17)
+            // 重瓣折山茶：三阶黄金错位建筑多边形折棱莲座
+            let tiers: [(count: Int, rIn: CGFloat, len: CGFloat, hw: CGFloat, shift: Double, depth: CGFloat)] = [
+                (10, maxRadius * 0.44, maxRadius * 0.40, maxRadius * 0.15, 0.0, 0.42),
+                (12, maxRadius * 0.24, maxRadius * 0.34, maxRadius * 0.115, 0.28, 0.74),
+                (12, maxRadius * 0.10, maxRadius * 0.23, maxRadius * 0.074, 0.14, 1.0)
             ]
             for tier in tiers {
                 for i in 0..<tier.count {
                     let theta = Double(i) * (2.0 * .pi / Double(tier.count)) + tier.shift + rotRad * 0.65
                     guard cos(theta) < 0.28 && sin(theta) < 0.28 else { continue }
-                    let p = chamferedCamelliaPetal(
+                    facets.append(makeSplitCamelliaPetal(
                         center: center,
                         angleRad: theta,
                         innerR: tier.rIn,
                         length: tier.len,
-                        halfWidth: tier.hw
-                    )
-                    elements.append(.init(fill: p))
+                        halfWidth: tier.hw,
+                        tierDepth: tier.depth
+                    ))
                 }
             }
-            elements.append(.init(fill: Path(ellipseIn: CGRect(x: center.x - maxRadius * 0.08, y: center.y - maxRadius * 0.08, width: maxRadius * 0.16, height: maxRadius * 0.16))))
+            coreR = maxRadius * 0.11
+            seeds.append(diamondPath(in: CGRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18)))
 
         case .pineNeedles:
-            // 岁寒松针簇：三组扇形激光般细锐松针射线 + 角落斐波那契松果棱格
-            let tufts: [(CGPoint, Double, CGFloat, Int)] = [
-                (CGPoint(x: center.x - maxRadius * 0.18, y: center.y - maxRadius * 0.18), 3.75, maxRadius * 0.72, 13),
-                (CGPoint(x: center.x - maxRadius * 0.30, y: center.y - maxRadius * 0.48), 4.08, maxRadius * 0.56, 11),
-                (CGPoint(x: center.x - maxRadius * 0.54, y: center.y - maxRadius * 0.22), 3.38, maxRadius * 0.54, 11)
+            // 岁寒松针：放射松针细束 + 折面棱格松球麟甲
+            let tufts: [(CGPoint, Double, CGFloat, Int, CGFloat)] = [
+                (CGPoint(x: center.x - maxRadius * 0.18, y: center.y - maxRadius * 0.18), 3.75, maxRadius * 0.74, 13, 0.88),
+                (CGPoint(x: center.x - maxRadius * 0.32, y: center.y - maxRadius * 0.50), 4.08, maxRadius * 0.58, 11, 0.68),
+                (CGPoint(x: center.x - maxRadius * 0.54, y: center.y - maxRadius * 0.22), 3.38, maxRadius * 0.56, 11, 0.58)
             ]
-            for (origin, midAngle, len, count) in tufts {
+            for (origin, midAngle, len, count, bright) in tufts {
                 var stem = Path()
                 stem.move(to: center)
                 stem.addLine(to: origin)
-                elements.append(.init(stroke: stem, width: 3.0))
+                filaments.append(StrokeFilament(path: stem, width: 2.8, brightness: 0.45))
 
                 for i in 0..<count {
                     let frac = Double(i) / Double(max(1, count - 1)) - 0.5
                     let ang = midAngle + frac * 0.92 + rotRad * 0.3
-                    var needle = Path()
-                    let p0 = origin
-                    let p1 = CGPoint(
-                        x: origin.x + CGFloat(cos(ang)) * len,
-                        y: origin.y + CGFloat(sin(ang)) * len
-                    )
-                    needle.move(to: p0)
-                    needle.addLine(to: p1)
-                    elements.append(.init(stroke: needle, width: 2.2))
+                    facets.append(makeSplitDiamondPetal(
+                        center: origin,
+                        angleRad: ang,
+                        innerR: 0,
+                        length: len,
+                        halfWidth: 4.5,
+                        shoulderFrac: 0.22,
+                        tierDepth: bright
+                    ))
                 }
             }
 
-            // 角落松鳞几何阵列
-            for idx in 1...28 {
-                let norm = sqrt(Double(idx) / 28.0)
-                let r = norm * Double(maxRadius * 0.22)
+            coreR = maxRadius * 0.20
+            for idx in 1...34 {
+                let norm = sqrt(Double(idx) / 34.0)
+                let r = norm * Double(maxRadius * 0.18)
                 let a = Double(idx) * YuewenMath.goldenAngleRad + rotRad * 0.35
-                guard cos(a) < 0.30 && sin(a) < 0.30 else { continue }
+                guard cos(a) < 0.32 && sin(a) < 0.32 else { continue }
                 let pt = CGPoint(x: center.x + CGFloat(cos(a) * r), y: center.y + CGFloat(sin(a) * r))
-                let s: CGFloat = 6.5
-                elements.append(.init(fill: diamondPath(in: CGRect(x: pt.x - s * 0.5, y: pt.y - s * 0.5, width: s, height: s))))
+                let s: CGFloat = 5.5
+                seeds.append(diamondPath(in: CGRect(x: pt.x - s * 0.5, y: pt.y - s * 0.5, width: s, height: s)))
             }
 
         case .astrolabe:
-            // 黄道浑仪（天文星盘阴刻）：黄金比同心刻环 + 分度镂空长槽 + 倾斜黄道轨道环 + 星针指针
-            let ringFracs: [(CGFloat, CGFloat)] = [
-                (0.24, 5.0),
-                (YuewenMath.invPhi2, 4.0),
-                (YuewenMath.invPhi, 6.5),
-                (0.84, 3.8)
+            // 黄道浑仪：黄金比同心分度金属环 + 24 度游标刻度 + 折面天体指针
+            let ringFracs: [(CGFloat, CGFloat, CGFloat)] = [
+                (0.24, 4.2, 0.85),
+                (YuewenMath.invPhi2, 3.2, 0.65),
+                (YuewenMath.invPhi, 5.4, 0.95),
+                (0.84, 3.2, 0.55)
             ]
-            for (frac, w) in ringFracs {
+            for (frac, w, bright) in ringFracs {
                 var ring = Path()
-                ring.addArc(center: center, radius: maxRadius * frac, startAngle: .degrees(176), endAngle: .degrees(274), clockwise: false)
-                elements.append(.init(stroke: ring, width: w))
+                ring.addArc(center: center, radius: maxRadius * frac, startAngle: .degrees(174), endAngle: .degrees(276), clockwise: false)
+                filaments.append(StrokeFilament(path: ring, width: w, brightness: bright))
             }
 
-            // 径向分度刻度槽
             for tickIdx in 0..<24 {
                 let theta = Double(tickIdx) * (.pi * 0.5 / 24.0) + .pi + rotRad * 0.45
                 let isMajor = (tickIdx % 3 == 0)
@@ -560,88 +724,104 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 var ray = Path()
                 ray.move(to: CGPoint(x: center.x + CGFloat(cos(theta)) * r0, y: center.y + CGFloat(sin(theta)) * r0))
                 ray.addLine(to: CGPoint(x: center.x + CGFloat(cos(theta)) * r1, y: center.y + CGFloat(sin(theta)) * r1))
-                elements.append(.init(stroke: ray, width: isMajor ? 2.8 : 1.4))
+                filaments.append(StrokeFilament(path: ray, width: isMajor ? 2.4 : 1.2, brightness: isMajor ? 0.88 : 0.42))
             }
 
-            // 星针指针（沿 137.5° 黄金角）
             let needleAngle = .pi + YuewenMath.goldenAngleRad * 0.52 + rotRad
-            elements.append(.init(fill: angularDiamondPetal(
+            facets.append(makeSplitDiamondPetal(
                 center: center,
                 angleRad: needleAngle,
                 innerR: maxRadius * 0.14,
-                length: maxRadius * 0.76,
-                halfWidth: maxRadius * 0.036
-            )))
-            elements.append(.init(fill: diamondPath(in: CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32))))
+                length: maxRadius * 0.78,
+                halfWidth: maxRadius * 0.042,
+                shoulderFrac: 0.30,
+                tierDepth: 1.0
+            ))
+            coreR = maxRadius * 0.14
+            seeds.append(diamondPath(in: CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28)))
         }
 
-        return MotifCarveSet(cutouts: elements)
+        return MotifReliefGeometry(facets: facets, filaments: filaments, coreRadius: coreR, seedDiamonds: seeds)
     }
 
-    private func angularDiamondPetal(
+    private func makeSplitDiamondPetal(
         center: CGPoint,
         angleRad: Double,
         innerR: CGFloat,
         length: CGFloat,
-        halfWidth: CGFloat
-    ) -> Path {
+        halfWidth: CGFloat,
+        shoulderFrac: CGFloat,
+        tierDepth: CGFloat
+    ) -> FacetedElement {
         let cosT = CGFloat(cos(angleRad))
         let sinT = CGFloat(sin(angleRad))
         let perpX = -sinT
         let perpY = cosT
 
         let base = CGPoint(x: center.x + cosT * innerR, y: center.y + sinT * innerR)
-        let shoulderDist = innerR + length * 0.36
+        let shoulderDist = innerR + length * shoulderFrac
         let shoulderL = CGPoint(x: center.x + cosT * shoulderDist + perpX * halfWidth, y: center.y + sinT * shoulderDist + perpY * halfWidth)
         let shoulderR = CGPoint(x: center.x + cosT * shoulderDist - perpX * halfWidth, y: center.y + sinT * shoulderDist - perpY * halfWidth)
         let tip = CGPoint(x: center.x + cosT * (innerR + length), y: center.y + sinT * (innerR + length))
 
-        var p = Path()
-        p.move(to: base)
-        p.addLine(to: shoulderL)
-        p.addLine(to: tip)
-        p.addLine(to: shoulderR)
-        p.closeSubpath()
-        return p
+        var left = Path()
+        left.move(to: base); left.addLine(to: shoulderL); left.addLine(to: tip); left.closeSubpath()
+
+        var right = Path()
+        right.move(to: base); right.addLine(to: tip); right.addLine(to: shoulderR); right.closeSubpath()
+
+        var outer = Path()
+        outer.move(to: base); outer.addLine(to: shoulderL); outer.addLine(to: tip); outer.addLine(to: shoulderR); outer.closeSubpath()
+
+        var rib = Path()
+        rib.move(to: base); rib.addLine(to: tip)
+
+        return FacetedElement(leftFacet: left, rightFacet: right, outerPath: outer, ribPath: rib, axisAngle: angleRad, tierDepth: tierDepth)
     }
 
-    private func notchedPlumPetal(
+    private func makeSplitNotchedPetal(
         center: CGPoint,
         angleRad: Double,
         innerR: CGFloat,
         length: CGFloat,
-        halfWidth: CGFloat
-    ) -> Path {
+        halfWidth: CGFloat,
+        tierDepth: CGFloat
+    ) -> FacetedElement {
         let cosT = CGFloat(cos(angleRad))
         let sinT = CGFloat(sin(angleRad))
         let perpX = -sinT
         let perpY = cosT
 
         let base = CGPoint(x: center.x + cosT * innerR, y: center.y + sinT * innerR)
-        let left = CGPoint(x: center.x + cosT * (innerR + length * 0.62) + perpX * halfWidth, y: center.y + sinT * (innerR + length * 0.62) + perpY * halfWidth)
+        let leftPt = CGPoint(x: center.x + cosT * (innerR + length * 0.62) + perpX * halfWidth, y: center.y + sinT * (innerR + length * 0.62) + perpY * halfWidth)
         let topLeft = CGPoint(x: center.x + cosT * (innerR + length) + perpX * halfWidth * 0.45, y: center.y + sinT * (innerR + length) + perpY * halfWidth * 0.45)
         let notch = CGPoint(x: center.x + cosT * (innerR + length * 0.84), y: center.y + sinT * (innerR + length * 0.84))
         let topRight = CGPoint(x: center.x + cosT * (innerR + length) - perpX * halfWidth * 0.45, y: center.y + sinT * (innerR + length) - perpY * halfWidth * 0.45)
-        let right = CGPoint(x: center.x + cosT * (innerR + length * 0.62) - perpX * halfWidth, y: center.y + sinT * (innerR + length * 0.62) - perpY * halfWidth)
+        let rightPt = CGPoint(x: center.x + cosT * (innerR + length * 0.62) - perpX * halfWidth, y: center.y + sinT * (innerR + length * 0.62) - perpY * halfWidth)
 
-        var p = Path()
-        p.move(to: base)
-        p.addLine(to: left)
-        p.addLine(to: topLeft)
-        p.addLine(to: notch)
-        p.addLine(to: topRight)
-        p.addLine(to: right)
-        p.closeSubpath()
-        return p
+        var left = Path()
+        left.move(to: base); left.addLine(to: leftPt); left.addLine(to: topLeft); left.addLine(to: notch); left.closeSubpath()
+
+        var right = Path()
+        right.move(to: base); right.addLine(to: notch); right.addLine(to: topRight); right.addLine(to: rightPt); right.closeSubpath()
+
+        var outer = Path()
+        outer.move(to: base); outer.addLine(to: leftPt); outer.addLine(to: topLeft); outer.addLine(to: notch); outer.addLine(to: topRight); outer.addLine(to: rightPt); outer.closeSubpath()
+
+        var rib = Path()
+        rib.move(to: base); rib.addLine(to: notch)
+
+        return FacetedElement(leftFacet: left, rightFacet: right, outerPath: outer, ribPath: rib, axisAngle: angleRad, tierDepth: tierDepth)
     }
 
-    private func chamferedCamelliaPetal(
+    private func makeSplitCamelliaPetal(
         center: CGPoint,
         angleRad: Double,
         innerR: CGFloat,
         length: CGFloat,
-        halfWidth: CGFloat
-    ) -> Path {
+        halfWidth: CGFloat,
+        tierDepth: CGFloat
+    ) -> FacetedElement {
         let cosT = CGFloat(cos(angleRad))
         let sinT = CGFloat(sin(angleRad))
         let perpX = -sinT
@@ -656,15 +836,19 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
         let pR2 = CGPoint(x: center.x + cosT * w2 - perpX * halfWidth * 0.58, y: center.y + sinT * w2 - perpY * halfWidth * 0.58)
         let pR1 = CGPoint(x: center.x + cosT * w1 - perpX * halfWidth, y: center.y + sinT * w1 - perpY * halfWidth)
 
-        var p = Path()
-        p.move(to: base)
-        p.addLine(to: pL1)
-        p.addLine(to: pL2)
-        p.addLine(to: tip)
-        p.addLine(to: pR2)
-        p.addLine(to: pR1)
-        p.closeSubpath()
-        return p
+        var left = Path()
+        left.move(to: base); left.addLine(to: pL1); left.addLine(to: pL2); left.addLine(to: tip); left.closeSubpath()
+
+        var right = Path()
+        right.move(to: base); right.addLine(to: tip); right.addLine(to: pR2); right.addLine(to: pR1); right.closeSubpath()
+
+        var outer = Path()
+        outer.move(to: base); outer.addLine(to: pL1); outer.addLine(to: pL2); outer.addLine(to: tip); outer.addLine(to: pR2); outer.addLine(to: pR1); outer.closeSubpath()
+
+        var rib = Path()
+        rib.move(to: base); rib.addLine(to: tip)
+
+        return FacetedElement(leftFacet: left, rightFacet: right, outerPath: outer, ribPath: rib, axisAngle: angleRad, tierDepth: tierDepth)
     }
 
     private func diamondPath(in rect: CGRect) -> Path {
@@ -695,6 +879,7 @@ public struct BookCover3DPreview: View {
     public var interactiveTilt: Bool = false
     public var request: BookCoverRequest? = nil
     public var onTapOpen: (() -> Void)? = nil
+    public var onPreviewPageChanged: ((_ previewPageOneBased: Int, _ totalCount: Int) -> Void)? = nil
 
     @State private var dragTiltDeg: Double = 0
     @State private var dragTranslation: CGFloat = 0
@@ -713,7 +898,8 @@ public struct BookCover3DPreview: View {
         height: CGFloat = 147,
         interactiveTilt: Bool = false,
         request: BookCoverRequest? = nil,
-        onTapOpen: (() -> Void)? = nil
+        onTapOpen: (() -> Void)? = nil,
+        onPreviewPageChanged: ((_ previewPageOneBased: Int, _ totalCount: Int) -> Void)? = nil
     ) {
         self.title = title
         self.kind = kind
@@ -724,6 +910,7 @@ public struct BookCover3DPreview: View {
         self.interactiveTilt = interactiveTilt
         self.request = request
         self.onTapOpen = onTapOpen
+        self.onPreviewPageChanged = onPreviewPageChanged
     }
 
     private var displayedTopImage: UIImage? {
@@ -779,6 +966,7 @@ public struct BookCover3DPreview: View {
                                     withAnimation(YuewenMotion.fluidMorph) {
                                         activePreviewPageIndex = nextIdx
                                     }
+                                    onPreviewPageChanged?(nextIdx + 1, max(1, totalPages))
                                     loadPreviewPage(index: nextIdx)
                                 }
                                 withAnimation(YuewenMotion.fluidMorph) {
@@ -799,8 +987,10 @@ public struct BookCover3DPreview: View {
                                             activePreviewPageIndex = max(1, activePreviewPageIndex)
                                             loadPreviewPage(index: activePreviewPageIndex)
                                         }
+                                        onPreviewPageChanged?(activePreviewPageIndex + 1, max(1, totalPages))
                                     } else {
                                         isHingedOpen = false
+                                        onPreviewPageChanged?(1, max(1, totalPages))
                                     }
                                 }
                                 withAnimation(YuewenMotion.bookOpenCurve) {
@@ -811,10 +1001,17 @@ public struct BookCover3DPreview: View {
                         }
                 )
                 .task(id: request?.cacheKey ?? title) {
-                    if kind == .boundVolume, let req = request {
-                        let firstLeaf = await BookCoverService.shared.loadInteractivePage(for: req, pageIndex: 1)
-                        totalPages = firstLeaf.totalCount
-                        pagedImages[1] = firstLeaf.image
+                    if let req = request {
+                        if let cachedCount = BookCoverService.shared.cachedPageCount(for: req) {
+                            totalPages = max(1, cachedCount)
+                            onPreviewPageChanged?(activePreviewPageIndex + 1, totalPages)
+                        }
+                        if kind == .boundVolume {
+                            let firstLeaf = await BookCoverService.shared.loadInteractivePage(for: req, pageIndex: 1)
+                            totalPages = max(1, firstLeaf.totalCount)
+                            pagedImages[1] = firstLeaf.image
+                            onPreviewPageChanged?(activePreviewPageIndex + 1, totalPages)
+                        }
                     }
                 }
         } else {
@@ -826,12 +1023,13 @@ public struct BookCover3DPreview: View {
         guard let req = request else { return }
         Task { @MainActor in
             let res = await BookCoverService.shared.loadInteractivePage(for: req, pageIndex: index)
-            totalPages = res.totalCount
+            totalPages = max(1, res.totalCount)
             let bounded = index % max(1, res.totalCount)
             pagedImages[bounded] = res.image
             if bounded != index {
                 activePreviewPageIndex = bounded
             }
+            onPreviewPageChanged?(bounded + 1, totalPages)
         }
     }
 

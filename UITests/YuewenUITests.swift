@@ -44,7 +44,15 @@ final class YuewenUITests: XCTestCase {
             refreshQuote.tap()
             Thread.sleep(forTimeInterval: 0.45)
         }
+        XCTAssertTrue(app.descendants(matching: .any)["home.ribbonResumeBtn"].firstMatch.exists, "Interactive pull-to-resume silk ribbon must exist")
         attachScreenshot(named: "01_home_botanical_sunflower_3d")
+
+        // 1b. 验证横屏黄金手账对开构图（与精装硬壳质感一致），随后复原竖屏继续后续流程
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Thread.sleep(forTimeInterval: 0.75)
+        attachScreenshot(named: "01b_home_landscape_folio")
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 0.65)
 
         // 2. 打开「双色主题 · 雕版与纸感定制」锚点飞入浮窗，测试首页与文内独立背景切换并保留深墨绿暖杏双色
         let backdropBtn = app.buttons["home.backdropBtn"]

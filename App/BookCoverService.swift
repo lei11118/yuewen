@@ -38,17 +38,22 @@ public final class BookCoverService {
         cache.object(forKey: request.cacheKey as NSString)
     }
 
+    public func cachedPageCount(for request: BookCoverRequest) -> Int? {
+        pageCountCache.object(forKey: request.cacheKey as NSString)?.intValue
+    }
+
     public func loadCover(for request: BookCoverRequest) async -> UIImage {
         if let hit = cache.object(forKey: request.cacheKey as NSString) {
             return hit
         }
 
-        let image = await Task.detached(priority: .userInitiated) { () -> UIImage in
-            Self.renderCoverOffMainThread(for: request)
+        let result = await Task.detached(priority: .userInitiated) { () -> (UIImage, Int) in
+            Self.renderInteractivePageOffMainThread(for: request, pageIndex: 0)
         }.value
 
-        cache.setObject(image, forKey: request.cacheKey as NSString)
-        return image
+        cache.setObject(result.0, forKey: request.cacheKey as NSString)
+        pageCountCache.setObject(NSNumber(value: result.1), forKey: request.cacheKey as NSString)
+        return result.0
     }
 
     /// 供左侧互动书本/册子缩略预览翻页使用：支持真实加载 PDF 第 N 页或 EPUB 内页章节（索引 0 为封面，1+ 为内页）。
@@ -150,10 +155,6 @@ public final class BookCoverService {
                 ), total)
             }
         }
-    }
-
-    private nonisolated static func renderCoverOffMainThread(for request: BookCoverRequest) -> UIImage {
-        renderInteractivePageOffMainThread(for: request, pageIndex: 0).0
     }
 
     private nonisolated static func renderPDFThumbnail(doc: PDFDocument, pageIndex: Int) -> UIImage? {
