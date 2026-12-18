@@ -63,23 +63,21 @@ final class YuewenUITests: XCTestCase {
 
         // 2b. 先验证精装书卷（EPUB）翻开后精装实体阅读感
         let epubBtn = app.buttons["home.sample.epub"]
-        if epubBtn.waitForExistence(timeout: 2.5) {
+        if epubBtn.waitForExistence(timeout: 3.0) {
             epubBtn.tap()
             let capsuleEPUB = app.descendants(matching: .any)["reader.capsule"].firstMatch
-            if capsuleEPUB.waitForExistence(timeout: 6.0) {
-                Thread.sleep(forTimeInterval: 0.45)
-                attachScreenshot(named: "03c_epub_bound_hardcover_reader")
-                capsuleEPUB.tap()
-                let returnHome = app.buttons["capsule.petal.home"]
-                if returnHome.waitForExistence(timeout: 2.0) {
-                    returnHome.tap()
-                    Thread.sleep(forTimeInterval: 0.45)
-                }
-            }
+            XCTAssertTrue(capsuleEPUB.waitForExistence(timeout: 10.0), "EPUB bound hardcover reader should settle cleanly")
+            Thread.sleep(forTimeInterval: 0.45)
+            attachScreenshot(named: "03c_epub_bound_hardcover_reader")
+            capsuleEPUB.tap()
+            let returnHome = app.buttons["capsule.petal.home"]
+            XCTAssertTrue(returnHome.waitForExistence(timeout: 3.0))
+            returnHome.tap()
+            Thread.sleep(forTimeInterval: 0.5)
         }
 
         // 3. 点击 PDF 册子 -> 从点击按钮锚点拔出散页 3D 展开 -> 进入超净无多余信息纯阅读舞台
-        XCTAssertTrue(app.descendants(matching: .any)["home.featuredBook3D"].firstMatch.exists, "3D real-cover book preview should render")
+        XCTAssertTrue(app.descendants(matching: .any)["home.featuredBook3D"].firstMatch.waitForExistence(timeout: 5.0), "3D real-cover book preview should render")
         let sampleBtn = app.buttons["home.sample.multiPage"]
         XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
         sampleBtn.tap()

@@ -166,17 +166,21 @@ public struct PrototypeRootView: View {
                 .zIndex(80)
                 .transition(.opacity)
             }
-        }
-        .overlay(alignment: .topLeading) {
+
             if ProcessInfo.processInfo.arguments.contains("-YUEWEN_SCENE_SHOWCASE_HARNESS") {
-                HStack(spacing: 4) {
-                    showcaseTriggerButton(id: "test.scene.phraseHover", scene: "PHRASE_HOVER")
-                    showcaseTriggerButton(id: "test.scene.arcExtended", scene: "ARC_EXTENDED")
-                    showcaseTriggerButton(id: "test.scene.rulerCrosspage", scene: "RULER_CROSSPAGE")
-                    showcaseTriggerButton(id: "test.scene.cleanup", scene: "CLEANUP")
+                VStack {
+                    HStack(spacing: 4) {
+                        showcaseTriggerButton(id: "test.scene.phraseHover", scene: "PHRASE_HOVER")
+                        showcaseTriggerButton(id: "test.scene.arcExtended", scene: "ARC_EXTENDED")
+                        showcaseTriggerButton(id: "test.scene.rulerCrosspage", scene: "RULER_CROSSPAGE")
+                        showcaseTriggerButton(id: "test.scene.cleanup", scene: "CLEANUP")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 26)
+                    .padding(.leading, 8)
+                    Spacer(minLength: 0)
                 }
-                .padding(.top, 26)
-                .padding(.leading, 12)
+                .zIndex(120)
             }
         }
         .preferredColorScheme(resolvedColorScheme)
@@ -253,8 +257,8 @@ public struct PrototypeRootView: View {
                 await applyVerificationScene(scene)
             }
         } label: {
-            Color.black.opacity(0.015)
-                .frame(width: 16, height: 16)
+            YuewenTheme.Colors.deskBackground
+                .frame(width: 22, height: 22)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
