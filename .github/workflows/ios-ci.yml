@@ -172,7 +172,7 @@ jobs:
           xcodebuild build-for-testing \
             -project YuewenPrototype.xcodeproj \
             -scheme YuewenPrototype \
-            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO || BUILD_RC=$?
           BUILD_RC=${BUILD_RC:-0}
@@ -189,7 +189,7 @@ jobs:
             xcodebuild test-without-building \
               -project YuewenPrototype.xcodeproj \
               -scheme YuewenPrototype \
-              -destination "platform=iOS Simulator,id=$SIM_UDID" \
+              -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
               -derivedDataPath build/DerivedData \
               -destination-timeout 120 \
               -resultBundlePath build/TestResults.xcresult \
@@ -199,7 +199,7 @@ jobs:
             xcodebuild test-without-building \
               -project YuewenPrototype.xcodeproj \
               -scheme YuewenPrototype \
-              -destination "platform=iOS Simulator,id=$SIM_UDID" \
+              -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
               -derivedDataPath build/DerivedData \
               -destination-timeout 120 \
               -resultBundlePath build/TestResults.xcresult \

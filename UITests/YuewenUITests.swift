@@ -198,8 +198,8 @@ final class YuewenUITests: XCTestCase {
         attachScreenshot(from: appArc, named: "10_arc_palette_dual_layer_dark_frost")
     }
 
-    private func attachScreenshot(from app: XCUIApplication? = nil, named name: String) {
-        let img = (app ?? XCUIApplication()).screenshot()
+    private func attachScreenshot(from _: XCUIApplication? = nil, named name: String) {
+        let img = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: img)
         attachment.name = name
         attachment.lifetime = .keepAlways
