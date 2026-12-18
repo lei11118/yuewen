@@ -202,11 +202,6 @@ public struct GoldenSunflower3DView: View {
             .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
-        .onContinuousHover { phase in
-            if case .active(let loc) = phase {
-                lightPhase = Double(loc.x * 0.0022 + loc.y * 0.0018)
-            }
-        }
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { val in
@@ -323,17 +318,17 @@ private struct CarvedPlateMotifCanvas: View, @MainActor Animatable {
                 rotRad: rotRad
             )
 
-            // 1) 对数光向角与金属折面双色端值（完全匹配五套双色主题，零暗色方框穿帮）
-            let sunAngle = lightPhase * .pi * 2.0 + 0.58
+            // 1) 主光向锚定左上上方（~210° 黄金受光角），保证静止时前景花瓣向阳面呈亮香槟杏金、背光面呈沉稳古铜
+            let sunAngle = 3.65 + (lightPhase - 0.22) * .pi * 2.0
             let brightRGB: (Double, Double, Double) = effectiveDark
                 ? (
-                    min(1.0, tokens.primary.0 * 0.65 + tokens.spark.0 * 0.35),
-                    min(1.0, tokens.primary.1 * 0.58 + tokens.spark.1 * 0.42),
-                    min(1.0, tokens.primary.2 * 0.50 + tokens.spark.2 * 0.32)
+                    min(1.0, tokens.primary.0 * 0.88 + tokens.spark.0 * 0.12),
+                    min(1.0, tokens.primary.1 * 0.84 + tokens.spark.1 * 0.16),
+                    min(1.0, tokens.primary.2 * 0.78 + tokens.spark.2 * 0.22)
                 )
                 : (
-                    min(1.0, tokens.spark.0 * 0.80 + 0.20),
-                    min(1.0, tokens.spark.1 * 0.72 + 0.16),
+                    min(1.0, tokens.spark.0 * 0.84 + 0.16),
+                    min(1.0, tokens.spark.1 * 0.76 + 0.14),
                     min(1.0, tokens.spark.2 * 0.65 + 0.10)
                 )
             let midBronzeRGB: (Double, Double, Double) = effectiveDark

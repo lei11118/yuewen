@@ -13,7 +13,7 @@ final class YuewenUITests: XCTestCase {
         // 1. V8.0 反差统一首页：左拟物黄白手写纸页账本 × 右深墨绿暖杏阴刻镂空雕版
         let openDocsBtn = app.buttons["home.openDocumentsBtn"]
         XCTAssertTrue(openDocsBtn.waitForExistence(timeout: 8.0), "Home '收录' button must exist")
-        Thread.sleep(forTimeInterval: 0.45)
+        Thread.sleep(forTimeInterval: 0.85)
         XCTAssertTrue(app.buttons["home.accountSettingsBtn"].waitForExistence(timeout: 4.0), "Top-left ex-libris account entry must exist")
         XCTAssertTrue(app.descendants(matching: .any)["home.sunflower3D"].firstMatch.waitForExistence(timeout: 4.0), "Carved motif plate must render on right canvas")
         XCTAssertTrue(app.descendants(matching: .any)["home.dailyQuote"].firstMatch.exists, "Daily refreshed literary quote must be visible")

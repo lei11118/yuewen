@@ -457,9 +457,9 @@ public struct HomeLibraryView: View {
                             )
                             .lineLimit(1)
                     }
-                    .frame(maxWidth: useEqualFill ? .infinity : nil)
+                    .frame(maxWidth: useEqualFill ? .infinity : nil, minHeight: 28)
                     .padding(.horizontal, useEqualFill ? 4 : 9)
-                    .padding(.vertical, 5.5)
+                    .padding(.vertical, 3)
                     .background(
                         Group {
                             if isSelected {
@@ -471,6 +471,7 @@ public struct HomeLibraryView: View {
                             }
                         }
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.category.\(category.id)")
@@ -1042,11 +1043,6 @@ public struct HomeLibraryView: View {
             .offset(y: isSunflowerGlidingAway ? -14 : 0)
             .animation(YuewenMotion.sunflowerGlide, value: isSunflowerGlidingAway)
         }
-        .onContinuousHover { phase in
-            if case .active(let loc) = phase {
-                boardLightPhase = Double(loc.x * 0.0014 + loc.y * 0.0011)
-            }
-        }
     }
 
     private func blindTooledCoverBorders(tokens: YuewenPaletteTokens) -> some View {
@@ -1191,9 +1187,12 @@ public struct HomeLibraryView: View {
                 }
             }
 
-            Text("← 轻扫左侧册页或掀开精装封面即可提前翻阅 · 轻点诗签可拓印")
+            Text("← 轻扫左栏册页或掀开精装封面提前翻阅 · 轻点诗签拓印")
                 .font(YuewenFonts.manuscriptHand(size: 10.5, italic: true))
-                .foregroundStyle(tokens.secondaryColor.opacity(0.68))
+                .foregroundStyle(tokens.secondaryColor.opacity(0.74))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(tokens.surfaceColor.opacity(0.72))
         }
     }
 
@@ -1213,6 +1212,9 @@ public struct HomeLibraryView: View {
     @MainActor
     private func triggerSpiralBeamOnly() {
         sunflowerPulse += 1
+        withAnimation(YuewenMotion.sunflowerGlide) {
+            boardLightPhase += 0.14
+        }
         spiralTraceProgress = 0.02
         withAnimation(.easeInOut(duration: 0.85)) {
             spiralTraceProgress = 1.0
