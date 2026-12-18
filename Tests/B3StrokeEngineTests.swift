@@ -186,6 +186,22 @@ final class B3StrokeEngineTests: XCTestCase {
         let wFlat = StrokeGeometryBuilder.effectiveWidth(brush: .highlighter, baseWidth: 2.4, force: 0.5, speed: 100, altitude: 1.0, roll: 0.0)
         let wRolled = StrokeGeometryBuilder.effectiveWidth(brush: .highlighter, baseWidth: 2.4, force: 0.5, speed: 100, altitude: 1.0, roll: .pi / 2)
         XCTAssertNotEqual(wFlat, wRolled, accuracy: 0.05)
+
+        // 验证停笔前后矢量宽度连续无突发收缩（Writing == Stopped）
+        let tailPred = [TransientPredictedSample(point: PDFPagePoint(x: 152, y: 245), force: 0.8)]
+        let denseWriting = StrokeGeometryBuilder.buildDenseCurveNodes(
+            samples: samples,
+            predictedTail: tailPred,
+            brush: .neutralPen,
+            baseWidth: 2.4,
+            pointConverter: { $0.cgPoint }
+        )
+        XCTAssertGreaterThan(denseWriting.count, dense.count)
+        XCTAssertEqual(dense.last!.halfWidth, dense[dense.count - 2].halfWidth, accuracy: 0.25, "抬笔清空预测点后末端线宽不得突兀细缩")
+
+        // 验证荧光笔色板默认暖黄与自定义选色兼容
+        XCTAssertEqual(PencilCanvasView.resolvedStrokeHex(tool: .highlighter, brushHexColor: "#1B232E"), "#FACC15")
+        XCTAssertEqual(PencilCanvasView.resolvedStrokeHex(tool: .highlighter, brushHexColor: "#0E5A3E"), "#0E5A3E")
     }
 
     func testArcPaletteGeometryInitialFourToolsAndEdgeOnlyHoverExtensionToFullCircle() {

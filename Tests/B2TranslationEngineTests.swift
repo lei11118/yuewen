@@ -361,5 +361,10 @@ final class B2TranslationEngineTests: XCTestCase {
         XCTAssertEqual(aLotOfHit?.spokenText.lowercased(), "a lot of")
         XCTAssertEqual(aLotOfHit?.wordItems.count, 3)
         XCTAssertEqual(aLotOfHit?.wordItems.map(\.word), ["a", "lot", "of"])
+        XCTAssertTrue(aLotOfHit?.wordItems.allSatisfy { ($0.partOfSpeech ?? "").isEmpty == false } ?? false)
+
+        // 5. 严格退出校验：笔尖移出词面至空白边距（>5pt）必须立即返回 nil 以隐藏悬窗和外框
+        let farWhitespace = PDFPagePoint(x: pRuns.last!.bounds.cgRect.maxX + 16.0, y: pRuns.last!.bounds.cgRect.midY)
+        XCTAssertNil(HoverLookupEngine.resolveHover(at: farWhitespace, in: pLayer, documentFingerprint: "a-lot-of"))
     }
 }

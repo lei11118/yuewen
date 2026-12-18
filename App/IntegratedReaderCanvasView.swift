@@ -41,6 +41,16 @@ final class TextHighlightLayerView: UIView {
             if oldValue != savedHighlightBounds { setNeedsDisplay() }
         }
     }
+    var hoverFrameBounds: [PDFPageRect] = [] {
+        didSet {
+            if oldValue != hoverFrameBounds { setNeedsDisplay() }
+        }
+    }
+    var isHoverPhrase: Bool = false {
+        didSet {
+            if oldValue != isHoverPhrase { setNeedsDisplay() }
+        }
+    }
     var showsSelectionHandles: Bool = true {
         didSet {
             isUserInteractionEnabled = showsSelectionHandles && !activeSelectionBounds.isEmpty
@@ -123,6 +133,21 @@ final class TextHighlightLayerView: UIView {
             let path = UIBezierPath(roundedRect: viewRect, cornerRadius: 2.5)
             ctx.addPath(path.cgPath)
             ctx.fillPath()
+        }
+
+        if !hoverFrameBounds.isEmpty {
+            let frameColor = isHoverPhrase
+                ? UIColor(red: 0.788, green: 0.561, blue: 0.243, alpha: 0.94)
+                : UIColor(red: 0.110, green: 0.365, blue: 0.600, alpha: 0.92)
+            ctx.setFillColor(frameColor.withAlphaComponent(0.11).cgColor)
+            ctx.setStrokeColor(frameColor.cgColor)
+            ctx.setLineWidth(1.55)
+            for box in hoverFrameBounds {
+                let viewRect = transform.toOverlayRect(box).insetBy(dx: -2.5, dy: -1.5)
+                let framePath = UIBezierPath(roundedRect: viewRect, cornerRadius: 3.0)
+                ctx.addPath(framePath.cgPath)
+                ctx.drawPath(using: .fillStroke)
+            }
         }
 
         let selectionColor = UIColor(red: 0.898, green: 0.494, blue: 0.216, alpha: 1.0)
@@ -232,10 +257,13 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
     var baseWidth: CGFloat = 2.4
     var geometryAssistEnabled: Bool = false
     var activeSelection: PrototypeTextSelection?
+    var hoverLookup: HoverLookupResult?
     var savedHighlights: [TextHighlightAnnotation] = []
     var currentRenderZoomScale: CGFloat = 1.0
     var onCanvasMutated: (() -> Void)?
     var onAdjustSelectionEdge: ((Int, Bool, PDFPagePoint, Bool) -> Void)?
+    var onPencilInteractionBegan: (() -> Void)?
+    var onPencilInteractionEnded: (() -> Void)?
 
     init(editor: StrokeEditor, diagnostics: DiagnosticsTracker) {
         self.editor = editor
@@ -305,6 +333,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
             overlay.pencilCanvasView.baseStrokeWidth = baseWidth
             overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
             overlay.pencilCanvasView.onCanvasMutated = onCanvasMutated
+            overlay.pencilCanvasView.onInteractionBegan = onPencilInteractionBegan
+            overlay.pencilCanvasView.onInteractionEnded = onPencilInteractionEnded
         }
     }
 
@@ -337,6 +367,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         canvas.baseStrokeWidth = baseWidth
         canvas.geometryAssistEnabled = geometryAssistEnabled
         canvas.onCanvasMutated = onCanvasMutated
+        canvas.onInteractionBegan = onPencilInteractionBegan
+        canvas.onInteractionEnded = onPencilInteractionEnded
         overlay.highlightView.onAdjustSelectionEdge = onAdjustSelectionEdge
         _ = pageIndex
     }
@@ -352,6 +384,19 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         overlay.highlightView.savedHighlightBounds = savedHighlights
             .filter { $0.pageIndex == pageIndex }
             .flatMap { $0.pageBounds }
+        if let hover = hoverLookup, hover.pageIndex == pageIndex {
+            overlay.highlightView.isHoverPhrase = (hover.kind == .phrase)
+            if hover.kind == .phrase, !hover.wordItems.isEmpty {
+                overlay.highlightView.hoverFrameBounds = hover.wordItems.map { PDFPageRect($0.pageRect) }
+            } else if !hover.primaryPageRect.isNull, !hover.primaryPageRect.isEmpty {
+                overlay.highlightView.hoverFrameBounds = [PDFPageRect(hover.primaryPageRect)]
+            } else {
+                overlay.highlightView.hoverFrameBounds = []
+            }
+        } else {
+            overlay.highlightView.hoverFrameBounds = []
+            overlay.highlightView.isHoverPhrase = false
+        }
     }
 }
 
@@ -577,6 +622,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
         private var liveSamples: [StageSample] = []
         private var lockedRulerEdge: RulerRailEdge?
+        private var activeExternalLivePageIndices: Set<Int> = []
 
         init(parent: IntegratedPDFWorkspaceView) {
             self.parent = parent
@@ -786,6 +832,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             }
 
             if hoverChanged {
+                overlayProvider.hoverLookup = newParent.hoverLookup
+                overlayProvider.applyHighlights()
                 lastHoverLookup = newParent.hoverLookup
             }
 
@@ -899,15 +947,14 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         fileprivate func handleCrossPageEnded(touch: UITouch, event: UIEvent) {
-            guard let stage = stageHostView ?? pdfView?.superview,
-                  let pdfView,
-                  let doc = pdfView.document else {
+            guard let stage = stageHostView ?? pdfView?.superview else {
                 cancelCrossPageStroke()
                 return
             }
             appendCoalescedStageSamples(from: touch, event: event, in: stage)
             liveStrokeOverlayLayer?.path = nil
             liveStrokeOverlayLayer?.isHidden = true
+            clearExternalLiveStrokes()
 
             defer {
                 liveSamples.removeAll()
@@ -915,8 +962,44 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             }
             guard !liveSamples.isEmpty else { return }
 
+            var builtSlices = buildPageStrokeSlices(from: liveSamples)
+            if builtSlices.isEmpty { return }
+
+            if parent.geometryAssistEnabled && builtSlices.count == 1 && builtSlices[0].samples.count >= 2 && !parent.rulerState.isVisible {
+                if let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: builtSlices[0].samples) {
+                    builtSlices[0].samples = snapped.samples
+                }
+            }
+
+            parent.onCommitCrossPageStrokes(builtSlices)
+            overlayProvider.syncAllVisibleCanvases(forceInvalidate: true)
+        }
+
+        fileprivate func cancelCrossPageStroke() {
+            liveSamples.removeAll()
+            lockedRulerEdge = nil
+            liveStrokeOverlayLayer?.path = nil
+            liveStrokeOverlayLayer?.isHidden = true
+            clearExternalLiveStrokes()
+        }
+
+        private func clearExternalLiveStrokes() {
+            for idx in activeExternalLivePageIndices {
+                overlayProvider.overlayViewIfCreated(forPageIndex: idx)?.pencilCanvasView.setExternalLiveStroke(nil)
+            }
+            activeExternalLivePageIndices.removeAll()
+        }
+
+        private func buildPageStrokeSlices(from samples: [StageSample]) -> [StrokeRecord] {
+            guard let stage = stageHostView ?? pdfView?.superview,
+                  let pdfView,
+                  let doc = pdfView.document,
+                  !samples.isEmpty else {
+                return []
+            }
+
             let brush = parent.toolMode.brushKind ?? .neutralPen
-            let hex = parent.toolMode == .highlighter ? "#FACC15" : parent.brushHexColor
+            let hex = PencilCanvasView.resolvedStrokeHex(tool: parent.toolMode, brushHexColor: parent.brushHexColor)
             let alpha: CGFloat = {
                 switch parent.toolMode {
                 case .highlighter: return 0.34
@@ -925,11 +1008,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 }
             }()
 
-            // 将跨页连续坐标按归属页无损分组，跨页边界自动插补接缝点防止 1px 断开
             var pageBuckets: [(pageIndex: Int, samples: [RawTouchSample])] = []
-            var lastPagePt: CGPoint?
 
-            for sample in liveSamples {
+            for sample in samples {
                 let ptInPDF = stage.convert(sample.stagePoint, to: pdfView)
                 guard let page = pdfView.page(for: ptInPDF, nearest: true) else { continue }
                 let pageIndex = doc.index(for: page)
@@ -949,7 +1030,6 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                     if let prevBucket = pageBuckets.last,
                        let prevSample = prevBucket.samples.last,
                        let prevPage = doc.page(at: prevBucket.pageIndex) {
-                        // 在前一页末与后一页首同时放入跨页边界连续投射点，保证跨页连接视觉无任何缝隙
                         let seamOnPrev = pdfView.convert(ptInPDF, to: prevPage)
                         pageBuckets[pageBuckets.count - 1].samples.append(
                             RawTouchSample(
@@ -981,43 +1061,20 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                         pageBuckets.append((pageIndex: pageIndex, samples: [raw]))
                     }
                 }
-                lastPagePt = pagePt
             }
-            _ = lastPagePt
 
             let groupID = UUID()
-            var builtSlices: [StrokeRecord] = pageBuckets.map { bucket in
-                var finalSamples = bucket.samples
-                if parent.geometryAssistEnabled && pageBuckets.count == 1,
-                   let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: finalSamples) {
-                    finalSamples = snapped.samples
-                }
-                return StrokeRecord(
+            return pageBuckets.map { bucket in
+                StrokeRecord(
                     pageIndex: bucket.pageIndex,
                     brush: brush,
                     baseWidth: parent.baseWidth,
                     hexColor: hex,
                     alpha: alpha,
-                    samples: finalSamples,
+                    samples: bucket.samples,
                     groupID: pageBuckets.count > 1 ? groupID : nil
                 )
             }
-
-            if builtSlices.count == 1 && builtSlices[0].samples.count >= 2 && parent.rulerState.isVisible == false && parent.geometryAssistEnabled {
-                if let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: builtSlices[0].samples) {
-                    builtSlices[0].samples = snapped.samples
-                }
-            }
-
-            parent.onCommitCrossPageStrokes(builtSlices)
-            overlayProvider.syncAllVisibleCanvases(forceInvalidate: true)
-        }
-
-        fileprivate func cancelCrossPageStroke() {
-            liveSamples.removeAll()
-            lockedRulerEdge = nil
-            liveStrokeOverlayLayer?.path = nil
-            liveStrokeOverlayLayer?.isHidden = true
         }
 
         private func appendCoalescedStageSamples(from touch: UITouch, event: UIEvent, in view: UIView) {
@@ -1044,6 +1101,31 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         private func redrawLiveStrokePath() {
+            let slices = buildPageStrokeSlices(from: liveSamples)
+            var updatedPages = Set<Int>()
+            var allRoutedThroughMetal = !slices.isEmpty
+
+            for slice in slices {
+                if let overlay = overlayProvider.overlayViewIfCreated(forPageIndex: slice.pageIndex),
+                   overlay.pencilCanvasView.isMetalReady {
+                    overlay.pencilCanvasView.setExternalLiveStroke(slice, predictedTail: [])
+                    updatedPages.insert(slice.pageIndex)
+                } else {
+                    allRoutedThroughMetal = false
+                }
+            }
+
+            for oldIdx in activeExternalLivePageIndices where !updatedPages.contains(oldIdx) {
+                overlayProvider.overlayViewIfCreated(forPageIndex: oldIdx)?.pencilCanvasView.setExternalLiveStroke(nil)
+            }
+            activeExternalLivePageIndices = updatedPages
+
+            if allRoutedThroughMetal {
+                liveStrokeOverlayLayer?.path = nil
+                liveStrokeOverlayLayer?.isHidden = true
+                return
+            }
+
             guard let layer = liveStrokeOverlayLayer, liveSamples.count >= 1 else { return }
             let path = UIBezierPath()
             path.move(to: liveSamples[0].stagePoint)
@@ -1060,14 +1142,14 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 path.addLine(to: liveSamples[liveSamples.count - 1].stagePoint)
             }
 
-            let hex = parent.toolMode == .highlighter ? "#FACC15" : parent.brushHexColor
-            let simd = StrokeGeometryBuilder.simdColor(hex: hex, alpha: parent.toolMode == .highlighter ? 0.36 : 0.96)
+            let hex = PencilCanvasView.resolvedStrokeHex(tool: parent.toolMode, brushHexColor: parent.brushHexColor)
+            let simd = StrokeGeometryBuilder.simdColor(hex: hex, alpha: parent.toolMode == .highlighter ? 0.34 : 0.96)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.isHidden = false
             layer.strokeColor = UIColor(red: CGFloat(simd.x), green: CGFloat(simd.y), blue: CGFloat(simd.z), alpha: CGFloat(simd.w)).cgColor
             layer.lineWidth = parent.toolMode == .highlighter
-                ? max(12.0, parent.baseWidth * 4.2)
+                ? max(12.0, parent.baseWidth * 4.5)
                 : max(1.6, parent.baseWidth * (pdfView?.scaleFactor ?? 1.0))
             layer.lineCap = .round
             layer.lineJoin = .round
@@ -1098,6 +1180,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            parent.onHoverCleared()
             if parent.inputPolicy == .passThroughToReader {
                 selectWordAtGestureLocation(recognizer)
                 return
@@ -1111,6 +1194,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                     let pageIdx = doc.index(for: page)
                     let pagePt = PDFPagePoint(pdfView.convert(viewPoint, to: page))
                     parent.onSelectTextAtPoint(pageIdx, pagePt)
+                } else {
+                    parent.onSelectTextAtPoint(0, PDFPagePoint(x: -9999, y: -9999))
                 }
             }
         }
@@ -1202,6 +1287,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     private let liveStrokeLayer = CAShapeLayer()
     private var lastHoverPoint: CGPoint?
     private var openedArcOnCurrentSqueeze = false
+    private var isPencilTouchActive = false
 
     init(
         initialRepresentable: IntegratedPDFWorkspaceView,
@@ -1308,16 +1394,33 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
             self?.activeInputPolicy == .pencilOrFinger
         }
         stageStroke.onStrokeBegan = { [weak self] touch, event in
-            self?.pdfCoordinator.handleCrossPageBegan(touch: touch, event: event)
+            guard let self else { return }
+            self.isPencilTouchActive = true
+            self.hoverNibLayer.isHidden = true
+            self.pdfCoordinator.parent.onHoverCleared()
+            self.pdfCoordinator.handleCrossPageBegan(touch: touch, event: event)
         }
         stageStroke.onStrokeMoved = { [weak self] touch, event in
             self?.pdfCoordinator.handleCrossPageMoved(touch: touch, event: event)
         }
         stageStroke.onStrokeEnded = { [weak self] touch, event in
-            self?.pdfCoordinator.handleCrossPageEnded(touch: touch, event: event)
+            guard let self else { return }
+            self.pdfCoordinator.handleCrossPageEnded(touch: touch, event: event)
+            self.isPencilTouchActive = false
         }
         stageStroke.onStrokeCancelled = { [weak self] in
-            self?.pdfCoordinator.cancelCrossPageStroke()
+            guard let self else { return }
+            self.pdfCoordinator.cancelCrossPageStroke()
+            self.isPencilTouchActive = false
+        }
+        pdfCoordinator.overlayProvider.onPencilInteractionBegan = { [weak self] in
+            guard let self else { return }
+            self.isPencilTouchActive = true
+            self.hoverNibLayer.isHidden = true
+            self.pdfCoordinator.parent.onHoverCleared()
+        }
+        pdfCoordinator.overlayProvider.onPencilInteractionEnded = { [weak self] in
+            self?.isPencilTouchActive = false
         }
         view.addGestureRecognizer(stageStroke)
 
@@ -1354,6 +1457,14 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
 
         switch recognizer.state {
         case .began, .changed:
+            if isPencilTouchActive || recognizer.zOffset > 0.62 {
+                hoverNibLayer.isHidden = true
+                if arcController.machine.isPresented && recognizer.zOffset > 0.62 {
+                    arcController.endPencilHover()
+                }
+                pdfCoordinator.parent.onHoverCleared()
+                return
+            }
             if arcController.machine.isPresented {
                 let locInPalette = view.convert(loc, to: passthroughContainer)
                 arcController.handlePencilHover(at: locInPalette, isPencilHover: true)

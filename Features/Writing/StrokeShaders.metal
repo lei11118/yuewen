@@ -69,6 +69,22 @@ fragment float4 blitQuadFragmentShader(
     return cachedLayer.sample(s, in.texCoord);
 }
 
+struct LayerBlitUniforms {
+    float4 tintColor;
+};
+
+/// 荧光笔孤立通道合成片元着色器：读取 `.max` 最大覆盖度遮罩纹素并用单笔统一透明色着墨，彻底消除折叠/往返叠加暗块。
+fragment float4 blitTintedLayerFragmentShader(
+    QuadVertexOut in [[stage_in]],
+    texture2d<float> maskLayer [[texture(0)]],
+    constant LayerBlitUniforms &u [[buffer(0)]]
+) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    float coverage = maskLayer.sample(s, in.texCoord).a;
+    float finalAlpha = clamp(coverage * u.tintColor.a, 0.0, 1.0);
+    return float4(u.tintColor.rgb * finalAlpha, finalAlpha);
+}
+
 struct RulerUniforms {
     float2 viewportSize;
     float2 rulerCenter;

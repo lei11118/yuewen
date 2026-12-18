@@ -116,10 +116,18 @@ public struct HoverTranslationPopupsView: View {
             // 1. 每个组成词正上/下方对应的「词典翻译」独立小窗（严格与原词水平对齐，绝不重叠）
             ForEach(Array(resolvedMiniPopups.enumerated()), id: \.element.item.id) { idx, entry in
                 VStack(alignment: .center, spacing: 2) {
-                    Text(entry.item.word)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(YuewenTheme.Colors.swissOchre)
-                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        Text(entry.item.word)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(YuewenTheme.Colors.swissOchre)
+                            .lineLimit(1)
+                        if let pos = entry.item.partOfSpeech, !pos.isEmpty {
+                            Text(pos)
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                .lineLimit(1)
+                        }
+                    }
                     Text(entry.item.shortGloss)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
@@ -244,6 +252,10 @@ public struct HoverTranslationPopupsView: View {
 
     @ViewBuilder
     private func dictionaryPopupCard(maxWidth: CGFloat) -> some View {
+        let cleanDictText = conciseChineseDictionarySummary(
+            lookup.dictionaryTranslation,
+            pos: lookup.partOfSpeech
+        )
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("词典翻译")
@@ -251,18 +263,19 @@ public struct HoverTranslationPopupsView: View {
                     .foregroundStyle(YuewenTheme.Colors.swissOchre)
                 if let pos = lookup.partOfSpeech, !pos.isEmpty {
                     Text(pos)
-                        .font(.caption2.weight(.medium).monospaced())
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                }
-                if let ipa = lookup.phonetic, !ipa.isEmpty {
-                    Text(ipa)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .font(.caption2.weight(.semibold).monospaced())
+                        .foregroundStyle(YuewenTheme.Colors.primaryText.opacity(0.85))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule()
+                                .fill(YuewenTheme.Colors.swissOchre.opacity(0.14))
+                        )
                 }
             }
-            Text(lookup.dictionaryTranslation)
-                .font(.footnote)
-                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+            Text(cleanDictText)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12)
@@ -279,6 +292,20 @@ public struct HoverTranslationPopupsView: View {
         .onTapGesture {
             onOpenSelectionDetail()
         }
+    }
+
+    private func conciseChineseDictionarySummary(_ raw: String, pos: String?) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pos, !pos.isEmpty {
+            if text.hasPrefix(pos + " ") {
+                text = String(text.dropFirst(pos.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let redundantPrefixes = ["固定搭配 · ", "高频搭配 · ", "目的搭配 · ", "学术/数学 · ", "学术搭配 · ", "微积分核心 · ", "微积分法则 · ", "数学术语 · ", "物理科学 · ", "物理术语 · ", "金融术语 · ", "教育学术 · ", "高频学术 · ", "常见表达 · ", "常用搭配 · "]
+        for prefix in redundantPrefixes where text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
     }
 
     private var speakButtonPill: some View {

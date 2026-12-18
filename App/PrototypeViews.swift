@@ -358,7 +358,27 @@ public struct PrototypeRootView: View {
                     force: 0.55 + 0.30 * cos(CGFloat(i) * 0.3)
                 )
             }
+            let hlZigZagSamples = [
+                PDFPagePoint(x: 96, y: 245),
+                PDFPagePoint(x: 162, y: 256),
+                PDFPagePoint(x: 108, y: 215),
+                PDFPagePoint(x: 174, y: 224),
+                PDFPagePoint(x: 145, y: 192),
+                PDFPagePoint(x: 132, y: 212),
+                PDFPagePoint(x: 158, y: 214)
+            ].enumerated().map { idx, pt in
+                RawTouchSample(point: pt, timestamp: 0.4 + TimeInterval(idx) * 0.012, force: 0.5, rollAngle: 0.0)
+            }
+            let hlStroke = StrokeRecord(
+                pageIndex: 0,
+                brush: .highlighter,
+                baseWidth: 3.2,
+                hexColor: "#FACC15",
+                alpha: 0.34,
+                samples: hlZigZagSamples
+            )
             model.commitCrossPageStrokeGroup([
+                hlStroke,
                 rulerStroke,
                 StrokeRecord(pageIndex: 0, brush: .fountainPen, baseWidth: 3.0, hexColor: "#1E5494", alpha: 1.0, samples: s0, groupID: gid),
                 StrokeRecord(pageIndex: 1, brush: .fountainPen, baseWidth: 3.0, hexColor: "#1E5494", alpha: 1.0, samples: s1, groupID: gid)

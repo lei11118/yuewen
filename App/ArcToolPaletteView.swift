@@ -178,23 +178,27 @@ private struct CrescentSectorShape: InsettableShape {
     }
 }
 
-/// 弯月流弧工具盘（严格对齐批注草图）：
-/// - 右侧连续弯月环带（`R = 74...124pt`）：多枚笔刷切片无缝嵌合于一条修长半月弧带中，随边缘悬停延展扇角；
-/// - 内凹左侧伴随辅助圆钮（`撤销 / 重做 / 直尺 / 选词 / 调参`）：沿左内弧顺畅排布，中空呼吸区干净通透。
+/// 弯月流弧工具盘（严格对齐 Quadrant-II 同心极坐标状态机 `ArcPaletteStateMachine`）：
+/// - 内圈连续弯月环带（`R = 70...112pt`，圆心距 `90pt`，位于笔尖左上方 `[-198°...-90°]`，完全避开右手掌压区）；
+/// - 随笔尖触碰右/下弧尖滑 sweep 渐进展开至 `[-252°...-9°]` 全 9 槽；
+/// - 外圈 5 枚辅助圆钮（`撤销 / 重做 / 直尺 / 选词 / 调参`）以 `R = 146pt` 沿 `-178°...-110°` 顺畅环绕，留足 16pt 径向呼吸间隙。
 public struct ArcToolPaletteOverlayView: View {
     @Bindable var controller: ArcPaletteController
     let onSelectSlot: @MainActor (ArcPaletteSlotKind) -> Void
     let onSelectOuterSlot: @MainActor (ArcPaletteOuterSlotKind) -> Void
     let onDismiss: @MainActor () -> Void
 
+    @State private var unfurlProgress: CGFloat = 0.0
+
     private static var discFill: Color { YuewenTheme.Colors.porcelainSurface }
     private static var discStroke: Color { YuewenTheme.Colors.strongBorder }
     private static var hoverFill: Color { YuewenTheme.Colors.botanicalVeil }
     private static var activeFill: Color { Color(red: 0.067, green: 0.278, blue: 0.192) }
 
-    private static let crescentInnerR: CGFloat = 72
-    private static let crescentOuterR: CGFloat = 122
-    private static let auxOrbitR: CGFloat = 90
+    private static let overlaySide: CGFloat = 368
+    private static let crescentInnerR: CGFloat = ArcPaletteStateMachine.innerRadius - 20.0 // 70pt
+    private static let crescentOuterR: CGFloat = ArcPaletteStateMachine.innerRadius + 22.0 // 112pt
+    private static let auxOrbitR: CGFloat = ArcPaletteStateMachine.outerRadius             // 146pt
 
     public init(
         controller: ArcPaletteController,
@@ -210,14 +214,14 @@ public struct ArcToolPaletteOverlayView: View {
 
     public var body: some View {
         if controller.machine.isPresented {
-            let sideSize: CGFloat = 316
+            let sideSize = Self.overlaySide
             let center = controller.machine.anchorCenter
             let revealedSlots = ArcPaletteStateMachine.allSlots.filter { controller.machine.isSlotRevealed($0.index) }
-            let slotStepDeg: Double = revealedSlots.count <= 4 ? 27.0 : (revealedSlots.count <= 7 ? 24.0 : 21.5)
-            let totalSpan = Double(max(1, revealedSlots.count)) * slotStepDeg
-            // 弯月环居右弧 [-totalSpan/2 ... +totalSpan/2]
-            let crescentStart = -totalSpan * 0.5
-            let crescentEnd = totalSpan * 0.5
+            let halfStep = Double(ArcPaletteStateMachine.slotAngularStepDegrees) * 0.5
+            let crescentStart = Double(controller.machine.currentStartDegrees)
+            let crescentEnd = Double(controller.machine.currentEndDegrees)
+            let crescentScale = 0.84 + 0.16 * unfurlProgress
+            let radialSpreadScale = 0.72 + 0.28 * unfurlProgress
 
             ZStack {
                 Button(action: onDismiss) {
@@ -230,37 +234,52 @@ public struct ArcToolPaletteOverlayView: View {
                 .zIndex(0)
 
                 ZStack {
-                    // 1. 左侧内凹护航圆钮（撤销 / 重做 / 直尺 / 选词 / 调参，26° 弧步长确保 ≥7pt 呼吸空隙）
-                    let auxAngles: [Double] = [128, 154, 180, 206, 232]
+                    // 0. 中心笔尖极坐标锚点细环（视觉锚定无遮挡，不吞点击）
+                    Circle()
+                        .strokeBorder(Self.discStroke.opacity(0.32), style: StrokeStyle(lineWidth: 1.0, dash: [3, 3]))
+                        .frame(width: 16, height: 16)
+                        .allowsHitTesting(false)
+                        .opacity(Double(unfurlProgress))
+
+                    // 1. 外圈左上方 5 枚辅助圆钮（R = 146pt，沿 [-178°, -161°, -144°, -127°, -110°] 精准对齐状态机）
                     ForEach(Array(ArcPaletteStateMachine.outerSlots.enumerated()), id: \.element.id) { idx, slot in
                         let isHovered = controller.machine.hoveredOuterSlotIndex == slot.index
-                        let deg = auxAngles.indices.contains(idx) ? auxAngles[idx] : (142.0 + Double(idx) * 20.0)
+                        let deg = Double(slot.baseAngleDegrees)
                         let rad = deg * .pi / 180.0
-                        let xOffset = cos(rad) * Self.auxOrbitR
-                        let yOffset = sin(rad) * Self.auxOrbitR
+                        let animatedR = Self.auxOrbitR * radialSpreadScale
+                        let xOffset = cos(rad) * animatedR
+                        let yOffset = sin(rad) * animatedR
 
                         outerSlotButton(slot: slot, isHovered: isHovered)
                             .offset(x: xOffset, y: yOffset)
+                            .scaleEffect(0.76 + 0.24 * unfurlProgress)
+                            .opacity(Double(min(1.0, unfurlProgress * 1.15)))
+                            .animation(
+                                YuewenMotion.fluidMorph.delay(Double(idx) * 0.016),
+                                value: unfurlProgress
+                            )
                     }
 
-                    // 2. 右侧连续弯月工具弧带底托
+                    // 2. 左上方连续弯月工具弧带底托（沿 currentStartDegrees ... currentEndDegrees 谐波伸展）
                     let outerCradle = CrescentSectorShape(
                         innerRadius: Self.crescentInnerR - 3,
                         outerRadius: Self.crescentOuterR + 3,
-                        startAngleDeg: crescentStart - 2.5,
-                        endAngleDeg: crescentEnd + 2.5
+                        startAngleDeg: crescentStart - 2.2,
+                        endAngleDeg: crescentEnd + 2.2
                     )
                     outerCradle
                         .fill(Self.discFill.opacity(0.96))
                         .overlay(
                             outerCradle.strokeBorder(Self.discStroke, lineWidth: 1.15)
                         )
+                        .scaleEffect(crescentScale)
+                        .allowsHitTesting(false)
 
-                    // 3. 弧带内逐一嵌合的弯月扇片工具槽
-                    ForEach(Array(revealedSlots.enumerated()), id: \.element.id) { visibleIdx, slot in
-                        let wedgeStart = crescentStart + Double(visibleIdx) * slotStepDeg + 1.1
-                        let wedgeEnd = crescentStart + Double(visibleIdx + 1) * slotStepDeg - 1.1
-                        let midDeg = (wedgeStart + wedgeEnd) * 0.5
+                    // 3. 弧带内逐一嵌合的弯月扇片工具槽（精确匹配 slot.baseAngleDegrees）
+                    ForEach(Array(revealedSlots.enumerated()), id: \.element.id) { _, slot in
+                        let midDeg = Double(slot.baseAngleDegrees)
+                        let wedgeStart = midDeg - halfStep + 0.9
+                        let wedgeEnd = midDeg + halfStep - 0.9
                         let midRad = midDeg * .pi / 180.0
                         let midR = (Self.crescentInnerR + Self.crescentOuterR) * 0.5
 
@@ -276,37 +295,48 @@ public struct ArcToolPaletteOverlayView: View {
                             isHovered: isHovered,
                             isSelected: isSelected
                         )
+                        .scaleEffect(crescentScale)
                     }
 
-                    // 4. 弯月两端隐形/轻触扩展热区（触碰上下弧尖延展全部 9 槽）
+                    // 4. 弯月顺/逆时针弧尖延展区（精确贴合 currentEndDegrees / currentStartDegrees 末端）
                     if controller.machine.currentEndDegrees < -18.0 {
-                        let tipRad = (crescentEnd + 8.0) * .pi / 180.0
+                        let tipRad = (crescentEnd + 13.0) * .pi / 180.0
                         let tipR = (Self.crescentInnerR + Self.crescentOuterR) * 0.5
                         Button {
                             controller.toggleEdgeExpansion()
                         } label: {
-                            Color.black.opacity(0.001)
-                                .frame(width: 34, height: 34)
-                                .contentShape(Circle())
+                            ZStack {
+                                Color.black.opacity(0.001)
+                                Circle()
+                                    .fill(YuewenTheme.Colors.sunflowerGold.opacity(0.45))
+                                    .frame(width: 5, height: 5)
+                            }
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("沿弧缘展开更多工具")
+                        .accessibilityLabel("顺时针展开更多工具")
                         .accessibilityIdentifier("arc.expandEdge")
                         .offset(x: cos(tipRad) * tipR, y: sin(tipRad) * tipR)
                     }
 
                     if controller.machine.currentStartDegrees > -244.0 {
-                        let topTipRad = (crescentStart - 8.0) * .pi / 180.0
+                        let topTipRad = (crescentStart - 13.0) * .pi / 180.0
                         let topTipR = (Self.crescentInnerR + Self.crescentOuterR) * 0.5
                         Button {
                             controller.expandCounterClockwiseWing()
                         } label: {
-                            Color.black.opacity(0.001)
-                                .frame(width: 34, height: 34)
-                                .contentShape(Circle())
+                            ZStack {
+                                Color.black.opacity(0.001)
+                                Circle()
+                                    .fill(YuewenTheme.Colors.sunflowerGold.opacity(0.45))
+                                    .frame(width: 5, height: 5)
+                            }
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("向下展开钢笔与画笔")
+                        .accessibilityLabel("逆时针展开钢笔与画笔")
                         .accessibilityIdentifier("arc.expandEdgeCCW")
                         .offset(x: cos(topTipRad) * topTipR, y: sin(topTipRad) * topTipR)
                     }
@@ -316,8 +346,17 @@ public struct ArcToolPaletteOverlayView: View {
                 .accessibilityIdentifier("arc.overlay")
                 .position(center)
                 .zIndex(1)
-                .animation(.spring(response: 0.24, dampingFraction: 0.80), value: revealedSlots.count)
-                .transition(.scale(scale: 0.90).combined(with: .opacity))
+                .onAppear {
+                    unfurlProgress = 0.0
+                    withAnimation(YuewenMotion.fluidMorph) {
+                        unfurlProgress = 1.0
+                    }
+                }
+                .onDisappear {
+                    unfurlProgress = 0.0
+                }
+                .animation(.spring(response: 0.26, dampingFraction: 0.80), value: revealedSlots.count)
+                .transition(.scale(scale: 0.88).combined(with: .opacity))
             }
         }
     }
@@ -355,7 +394,7 @@ public struct ArcToolPaletteOverlayView: View {
                 innerGlyph(for: slot.kind, isSelected: isSelected)
                     .offset(glyphOffset)
             }
-            .frame(width: 316, height: 316)
+            .frame(width: Self.overlaySide, height: Self.overlaySide)
             .contentShape(wedge)
         }
         .buttonStyle(.plain)
@@ -369,7 +408,7 @@ public struct ArcToolPaletteOverlayView: View {
         slot: ArcPaletteOuterSlotDescriptor,
         isHovered: Bool
     ) -> some View {
-        let d: CGFloat = 33
+        let d: CGFloat = 35
         let disabledAction = (slot.kind == .undo && !controller.canUndo) || (slot.kind == .redo && !controller.canRedo)
         let isOuterActive = (slot.kind == .rulerToggle && controller.rulerActive)
 
@@ -395,7 +434,7 @@ public struct ArcToolPaletteOverlayView: View {
 
                 outerGlyph(for: slot.kind, disabled: disabledAction, active: isOuterActive)
             }
-            .frame(width: d + 4, height: d + 4)
+            .frame(width: 44, height: 44)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)

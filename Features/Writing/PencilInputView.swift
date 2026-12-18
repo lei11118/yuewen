@@ -158,6 +158,24 @@ public final class PencilCanvasView: UIView {
     public var baseStrokeWidth: CGFloat = 2.4
     public var geometryAssistEnabled: Bool = false
     public var onCanvasMutated: (() -> Void)?
+    public var onInteractionBegan: (() -> Void)?
+    public var onInteractionEnded: (() -> Void)?
+
+    public static func resolvedStrokeHex(tool: WritingToolMode, brushHexColor: String) -> String {
+        guard tool == .highlighter else { return brushHexColor }
+        let clean = brushHexColor.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if clean == "#1B232E" || clean == "#181A1F" || clean == "#1D3557" {
+            return "#FACC15"
+        }
+        return brushHexColor
+    }
+
+    public func setExternalLiveStroke(_ stroke: StrokeRecord?, predictedTail: [TransientPredictedSample] = []) {
+        renderer.activeStroke = stroke
+        renderer.predictedTail = predictedTail
+        fallbackView?.activeStroke = stroke
+        scheduleRender()
+    }
 
     public weak var diagnostics: DiagnosticsTracker? {
         didSet { renderer.diagnostics = diagnostics }
@@ -346,12 +364,13 @@ public final class PencilCanvasView: UIView {
     }
 
     fileprivate func handleGestureBegan(touch: UITouch, event: UIEvent) {
+        onInteractionBegan?()
         let pagePoint = convertTouchToPagePoint(touch)
 
         switch toolMode {
         case .neutralPen, .fountainPen, .brushPen, .graphitePencil, .highlighter:
             let brush = toolMode.brushKind ?? .neutralPen
-            let colorHex = toolMode == .highlighter ? "#FACC15" : brushHexColor
+            let colorHex = Self.resolvedStrokeHex(tool: toolMode, brushHexColor: brushHexColor)
             let alpha: CGFloat
             switch toolMode {
             case .highlighter: alpha = 0.34
@@ -438,6 +457,7 @@ public final class PencilCanvasView: UIView {
             activeStroke = nil
             scheduleRender()
             renderer.flushDiagnostics()
+            onInteractionEnded?()
         }
 
         switch toolMode {
@@ -479,6 +499,7 @@ public final class PencilCanvasView: UIView {
         isDraggingSelectedStrokes = false
         scheduleRender()
         renderer.flushDiagnostics()
+        onInteractionEnded?()
     }
 
     fileprivate func handleEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {

@@ -221,13 +221,13 @@ public enum StrokeGeometryBuilder {
 
         guard !combined.isEmpty else { return [] }
 
-        // 1. 过滤近乎重合的采样微抖动（保留首尾）
+        // 1. 保留忠实高频采样轨迹（仅过滤 <0.25pt 的重复点，绝不压缩原笔迹弧度）
         var deduped = [combined[0]]
         if combined.count > 2 {
             for i in 1..<(combined.count - 1) {
                 let prev = deduped[deduped.count - 1].point
                 let cur = combined[i].point
-                if hypot(cur.x - prev.x, cur.y - prev.y) >= 0.45 {
+                if hypot(cur.x - prev.x, cur.y - prev.y) >= 0.25 {
                     deduped.append(combined[i])
                 }
             }
@@ -260,10 +260,10 @@ public enum StrokeGeometryBuilder {
                 let pCurr = deduped[i].point
                 let pNext = deduped[i + 1].point
                 let span = hypot(pNext.x - pPrev.x, pNext.y - pPrev.y)
-                if span < 28.0 {
+                if span < 8.0 {
                     smoothedPoints[i] = CGPoint(
-                        x: pPrev.x * 0.22 + pCurr.x * 0.56 + pNext.x * 0.22,
-                        y: pPrev.y * 0.22 + pCurr.y * 0.56 + pNext.y * 0.22
+                        x: pPrev.x * 0.08 + pCurr.x * 0.84 + pNext.x * 0.08,
+                        y: pPrev.y * 0.08 + pCurr.y * 0.84 + pNext.y * 0.08
                     )
                 }
             }
@@ -307,17 +307,12 @@ public enum StrokeGeometryBuilder {
                 directionAngle: directionAngle
             )
 
-            // 笔锋起收锥度与微粒修饰
-            if (brush == .neutralPen || brush == .fountainPen || brush == .brushPen) && deduped.count >= 2 {
-                if i == 0 {
-                    let startTaper: CGFloat = brush == .brushPen ? 0.34 : (brush == .fountainPen ? 0.46 : 0.70)
-                    width *= startTaper
-                } else if i == deduped.count - 1 && predictedTail.isEmpty {
-                    let endTaper: CGFloat = brush == .brushPen ? 0.26 : (brush == .fountainPen ? 0.34 : 0.56)
-                    width *= endTaper
-                }
+            // 起笔自然轻触渐变；停笔收尾保持实时手写态完全一致，不因抬笔预测清空而突发缩放
+            if (brush == .neutralPen || brush == .fountainPen || brush == .brushPen) && deduped.count >= 2 && i == 0 {
+                let startTaper: CGFloat = brush == .brushPen ? 0.62 : (brush == .fountainPen ? 0.72 : 0.84)
+                width *= startTaper
             } else if brush == .graphitePencil {
-                let grain = 0.90 + 0.14 * abs(sin(pt.x * 1.13 + pt.y * 0.91))
+                let grain = 0.92 + 0.10 * abs(sin(pt.x * 1.13 + pt.y * 0.91))
                 width *= grain
             }
 
@@ -533,8 +528,8 @@ public enum StrokeGeometryBuilder {
     ) -> CGFloat {
         switch brush {
         case .highlighter:
-            let rollMod = 1.0 + 0.12 * sin(roll)
-            let tiltMod = 1.0 + max(0.0, (1.1 - altitude) * 0.08)
+            let rollMod = 1.0 + 0.08 * sin(roll)
+            let tiltMod = 1.0 + max(0.0, (1.1 - altitude) * 0.05)
             return max(6.0, baseWidth * 4.5 * rollMod * tiltMod)
         case .fountainPen:
             let clampedForce = max(0.06, min(1.0, force))
@@ -681,16 +676,27 @@ public enum StrokeCoreGraphicsRenderer {
             }
 
             if stroke.brush == .highlighter {
-                // 荧光笔以单条完整 CGPath 统一半透明渲染，保证重叠不产生暗点
-                let path = CGMutablePath()
-                path.move(to: dense[0].pt)
-                for node in dense.dropFirst() {
-                    path.addLine(to: node.pt)
+                // 荧光笔放入孤立透明层以不透明着墨并整体按 stroke.alpha 合成，保证任意转折/往返绝不产生叠加暗三角
+                let opaqueColor = CGColor(
+                    srgbRed: CGFloat(colorSIMD.x),
+                    green: CGFloat(colorSIMD.y),
+                    blue: CGFloat(colorSIMD.z),
+                    alpha: 1.0
+                )
+                context.setAlpha(CGFloat(colorSIMD.w))
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+                context.setStrokeColor(opaqueColor)
+                context.setFillColor(opaqueColor)
+                for i in 0..<(dense.count - 1) {
+                    let a = dense[i]
+                    let b = dense[i + 1]
+                    context.setLineWidth(((a.halfWidth + b.halfWidth) * 0.5) * 2.0 * widthScale)
+                    context.beginPath()
+                    context.move(to: a.pt)
+                    context.addLine(to: b.pt)
+                    context.strokePath()
                 }
-                context.setStrokeColor(cgColor)
-                context.setLineWidth(max(6.0, stroke.baseWidth * 4.5) * widthScale)
-                context.addPath(path)
-                context.strokePath()
+                context.endTransparencyLayer()
             } else {
                 context.setStrokeColor(cgColor)
                 for i in 0..<(dense.count - 1) {

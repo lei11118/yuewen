@@ -14,13 +14,22 @@ public struct HoverWordGlossItem: Identifiable, Equatable, Sendable {
     public let pageRect: CGRect
     public let shortGloss: String
     public let phonetic: String?
+    public let partOfSpeech: String?
 
-    public init(id: String, word: String, pageRect: CGRect, shortGloss: String, phonetic: String? = nil) {
+    public init(
+        id: String,
+        word: String,
+        pageRect: CGRect,
+        shortGloss: String,
+        phonetic: String? = nil,
+        partOfSpeech: String? = nil
+    ) {
         self.id = id
         self.word = word
         self.pageRect = pageRect
         self.shortGloss = shortGloss
         self.phonetic = phonetic
+        self.partOfSpeech = partOfSpeech
     }
 }
 
@@ -275,6 +284,12 @@ public enum HoverLookupEngine {
             return nil
         }
 
+        // 严格边界校验：只有笔尖真正落在词盒附近（±4.5pt 水平 / ±5.0pt 垂直）才弹出；移出词面至空白处立即返回 nil 关闭悬窗。
+        let strictHitRects = wordSel.pageBounds.map(\.cgRect)
+        guard strictHitRects.contains(where: { $0.insetBy(dx: -4.5, dy: -5.0).contains(pagePoint.cgPoint) }) else {
+            return nil
+        }
+
         let hoveredToken = wordSel.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerSingle = hoveredToken.lowercased()
         guard hoveredToken.count >= 2 || lowerSingle == "a" || lowerSingle == "i" else { return nil }
@@ -341,7 +356,8 @@ public enum HoverLookupEngine {
                     word: hoveredToken,
                     pageRect: rect,
                     shortGloss: dual.shortWordGloss,
-                    phonetic: dual.phonetic
+                    phonetic: dual.phonetic,
+                    partOfSpeech: dual.pos
                 )
             ]
         )
@@ -454,7 +470,8 @@ public enum HoverLookupEngine {
                 word: tok.token,
                 pageRect: union,
                 shortGloss: gloss.shortWordGloss,
-                phonetic: gloss.phonetic
+                phonetic: gloss.phonetic,
+                partOfSpeech: gloss.pos
             )
         }
     }

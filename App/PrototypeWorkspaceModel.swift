@@ -1104,11 +1104,18 @@ public final class PrototypeWorkspaceModel {
         }
     }
 
+    @ObservationIgnored
+    private var hoverLookupToken: Int = 0
+
     /// Apple Pencil 悬停识别：瞬时判断单个词 vs 多词词组，触发双窗 / 逐词小窗 + 统领大窗；若用户按捏 Pencil 将优先朗读此目标。
     public func updateHoverLookup(pageIndex: Int, pagePoint: PDFPagePoint) {
+        hoverLookupToken &+= 1
+        let token = hoverLookupToken
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let layer = await self.pageLayerIfCachedOrLoad(pageIndex: pageIndex) else {
+            let layer = await self.pageLayerIfCachedOrLoad(pageIndex: pageIndex)
+            guard token == self.hoverLookupToken else { return }
+            guard let layer else {
                 self.hoverLookupTarget = nil
                 return
             }
@@ -1119,16 +1126,19 @@ public final class PrototypeWorkspaceModel {
                 savedEntries: self.translationEngine.savedEntries,
                 selectionEngine: self.selectionEngine
             ) {
+                guard token == self.hoverLookupToken else { return }
                 if self.hoverLookupTarget?.spokenText != hit.spokenText || self.hoverLookupTarget?.pageIndex != hit.pageIndex {
                     self.hoverLookupTarget = hit
                 }
             } else {
+                guard token == self.hoverLookupToken else { return }
                 self.hoverLookupTarget = nil
             }
         }
     }
 
     public func clearHoverLookup() {
+        hoverLookupToken &+= 1
         hoverLookupTarget = nil
     }
 

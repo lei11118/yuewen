@@ -81,8 +81,8 @@ public enum BuiltInDictionaryCatalog {
 
         if isAllCaps {
             return HoverLookupEngine.GlossProfile(
-                contextMeaning: "全大写专名/简称：\(clean)（常见于机构抬头、术语缩写或标题）",
-                dictionarySummary: "abbr./prop. 专有缩写或机构名称：\(clean)",
+                contextMeaning: "专有缩写/抬头：\(clean)",
+                dictionarySummary: "专有缩写或机构简称",
                 shortWordGloss: String(clean.prefix(8)),
                 pos: "abbr.",
                 phonetic: ""
@@ -91,8 +91,8 @@ public enum BuiltInDictionaryCatalog {
 
         if isTitleCase && (lowerCtx.contains("university") || lowerCtx.contains("institute") || lowerCtx.contains("college") || lowerCtx.contains("press")) {
             return HoverLookupEngine.GlossProfile(
-                contextMeaning: "机构或地理专名：\(clean)（文中校名/地名或出版署名）",
-                dictionarySummary: "prop.n. 专有名词（人名、地名或学术机构名）：\(clean)",
+                contextMeaning: "机构或地理专名：\(clean)",
+                dictionarySummary: "专有名词（人名、地名或机构名）",
                 shortWordGloss: String(clean.prefix(8)),
                 pos: "prop.",
                 phonetic: ""
@@ -103,7 +103,7 @@ public enum BuiltInDictionaryCatalog {
         if lower.hasSuffix("tion") || lower.hasSuffix("sion") || lower.hasSuffix("ment") || lower.hasSuffix("ness") || lower.hasSuffix("ity") {
             return HoverLookupEngine.GlossProfile(
                 contextMeaning: "抽象概念名词「\(clean)」",
-                dictionarySummary: "n. 抽象名词（后缀构词表示状态、性质或过程）：\(clean)",
+                dictionarySummary: "抽象名词（表示状态、性质或过程）",
                 shortWordGloss: String(clean.prefix(8)),
                 pos: "n.",
                 phonetic: ""
@@ -112,7 +112,7 @@ public enum BuiltInDictionaryCatalog {
         if lower.hasSuffix("able") || lower.hasSuffix("ible") || lower.hasSuffix("ive") || lower.hasSuffix("ous") || lower.hasSuffix("ary") {
             return HoverLookupEngine.GlossProfile(
                 contextMeaning: "性质修饰形容词「\(clean)」",
-                dictionarySummary: "adj. 形容词（修饰名词属性或特征）：\(clean)",
+                dictionarySummary: "形容词（修饰性质或特征）",
                 shortWordGloss: String(clean.prefix(8)),
                 pos: "adj.",
                 phonetic: ""
@@ -121,7 +121,7 @@ public enum BuiltInDictionaryCatalog {
         if lower.hasSuffix("ly") && lower.count > 4 {
             return HoverLookupEngine.GlossProfile(
                 contextMeaning: "方式或程度副词「\(clean)」",
-                dictionarySummary: "adv. 副词（修饰动作方式、程度或逻辑关系）：\(clean)",
+                dictionarySummary: "副词（修饰动作方式或程度）",
                 shortWordGloss: String(clean.prefix(8)),
                 pos: "adv.",
                 phonetic: ""
@@ -129,8 +129,8 @@ public enum BuiltInDictionaryCatalog {
         }
 
         return HoverLookupEngine.GlossProfile(
-            contextMeaning: isTitleCase ? "专有名词：\(clean)（文中人名、地名或标题专词）" : "词项「\(clean)」（可点「查询」调用系统/在线语境详释）",
-            dictionarySummary: isTitleCase ? "prop.n. 专有名词或首字母大写标题词：\(clean)" : "word · 英文词汇：\(clean)（支持点按「查询」获取更详尽例句）",
+            contextMeaning: isTitleCase ? "专有名词：\(clean)" : "英文词项：\(clean)",
+            dictionarySummary: isTitleCase ? "专有名词或首字母大写标题词" : "英文基础词汇（点击卡片可查完整释义）",
             shortWordGloss: String(clean.prefix(8)),
             pos: isTitleCase ? "prop." : "word",
             phonetic: ""

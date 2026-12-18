@@ -1032,9 +1032,6 @@ public struct HomeLibraryView: View {
                 dailyQuoteSection(quote: quote, isLandscape: isLandscape, tokens: tokens)
 
                 Spacer(minLength: 16)
-
-                // 底左单排精巧雕版选择条（绝不挡住右下大花）
-                bottomLeftMotifStrip(tokens: tokens)
             }
             .padding(.horizontal, 28)
             .padding(.top, 22)
@@ -1148,56 +1145,6 @@ public struct HomeLibraryView: View {
                 .accessibilityIdentifier("home.refreshQuoteBtn")
             }
         }
-    }
-
-    private func bottomLeftMotifStrip(tokens: YuewenPaletteTokens) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("阴刻雕版 · \(model.carvedMotif.title)")
-                .font(YuewenFonts.humanistUI(size: 10, weight: .bold))
-                .tracking(0.9)
-                .foregroundStyle(tokens.secondaryColor.opacity(0.9))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(CarvedMotifKind.allCases) { motif in
-                        let active = (model.carvedMotif == motif)
-                        Button {
-                            model.setCarvedMotif(motif)
-                            triggerSpiralBeamOnly()
-                        } label: {
-                            Text(motif.title)
-                                .font(YuewenFonts.displaySerif(size: 10.5, bold: active))
-                                .foregroundStyle(active ? tokens.groundColor : tokens.secondaryColor)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule()
-                                        .fill(active ? tokens.sparkColor : tokens.elevatedColor.opacity(0.55))
-                                        .overlay(
-                                            Capsule().strokeBorder(
-                                                active ? tokens.primaryColor.opacity(0.55) : tokens.hairlineColor.opacity(0.85),
-                                                lineWidth: 0.75
-                                            )
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("home.motif.\(motif.rawValue)")
-                    }
-                }
-            }
-
-            Text("← 轻扫左栏册页/封面翻阅 · 轻点诗签拓印")
-                .font(YuewenFonts.manuscriptHand(size: 10, italic: true))
-                .foregroundStyle(tokens.secondaryColor.opacity(0.84))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            ArchitecturalChamferShape(uniform: 6)
-                .fill(tokens.surfaceColor.opacity(0.86))
-                .overlay(ArchitecturalChamferShape(uniform: 6).strokeBorder(tokens.hairlineColor.opacity(0.35), lineWidth: 0.6))
-        )
     }
 
     @MainActor

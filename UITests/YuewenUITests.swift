@@ -29,16 +29,7 @@ final class YuewenUITests: XCTestCase {
             allCategory.tap()
             Thread.sleep(forTimeInterval: 0.30)
         }
-        let lilyBtn = app.buttons["home.motif.lily"]
-        if lilyBtn.exists {
-            lilyBtn.tap()
-            Thread.sleep(forTimeInterval: 0.35)
-        }
-        let sunflowerBtn = app.buttons["home.motif.sunflower"]
-        if sunflowerBtn.exists {
-            sunflowerBtn.tap()
-            Thread.sleep(forTimeInterval: 0.35)
-        }
+        XCTAssertFalse(app.buttons["home.motif.lily"].exists, "Home screen must stay pure without direct bottom-left motif strip")
         let refreshQuote = app.buttons["home.refreshQuoteBtn"]
         if refreshQuote.exists {
             refreshQuote.tap()
@@ -71,6 +62,16 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.25)
         app.buttons["backdrop.palette.emeraldApricot"].tap()
         Thread.sleep(forTimeInterval: 0.35)
+        let lilyMotif = app.buttons["backdrop.motif.lily"]
+        if lilyMotif.exists {
+            lilyMotif.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let sunflowerMotif = app.buttons["backdrop.motif.sunflower"]
+        if sunflowerMotif.exists {
+            sunflowerMotif.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
         attachScreenshot(named: "02_home_backdrop_customizer")
         let closeBackdrop = app.descendants(matching: .any)["backdrop.closeBtn"].firstMatch
         XCTAssertTrue(closeBackdrop.waitForExistence(timeout: 3.0), "Backdrop close button should be visible and accessible")
@@ -138,10 +139,25 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "05_reader_ink_morph_drawer")
 
-        // 用指绘在页面书写连续平滑矢量笔迹后关闭笔盒
+        // 用指绘分别以毛笔和折叠转角荧光笔书写连续平滑矢量笔迹后截图验重与关闭笔盒
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.55))
             .press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.58)))
-        Thread.sleep(forTimeInterval: 0.25)
+        Thread.sleep(forTimeInterval: 0.20)
+
+        let highlighterBtn = app.buttons["ink.tool.highlighter"]
+        if highlighterBtn.exists {
+            highlighterBtn.tap()
+            Thread.sleep(forTimeInterval: 0.15)
+            // Z 字折叠荧光笔画法（专门检验折叠角与往返处零重叠暗斑）
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.62))
+                .press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.63)))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.63))
+                .press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.70)))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.70))
+                .press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.71)))
+            Thread.sleep(forTimeInterval: 0.30)
+            attachScreenshot(named: "05b_highlighter_zero_overlap")
+        }
         if fingerBtn.exists { fingerBtn.tap() }
         if app.buttons["ink.tool.readSelect"].exists { app.buttons["ink.tool.readSelect"].tap() }
 
