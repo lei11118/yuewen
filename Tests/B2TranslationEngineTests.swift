@@ -361,10 +361,136 @@ final class B2TranslationEngineTests: XCTestCase {
         XCTAssertEqual(aLotOfHit?.spokenText.lowercased(), "a lot of")
         XCTAssertEqual(aLotOfHit?.wordItems.count, 3)
         XCTAssertEqual(aLotOfHit?.wordItems.map(\.word), ["a", "lot", "of"])
-        XCTAssertTrue(aLotOfHit?.wordItems.allSatisfy { ($0.partOfSpeech ?? "").isEmpty == false } ?? false)
+        XCTAssertTrue(aLotOfHit?.wordItems.allSatisfy { !$0.shortGloss.isEmpty } ?? false)
+        XCTAssertNil(aLotOfHit?.partOfSpeech)
+        XCTAssertTrue(aLotOfHit?.wordItems.allSatisfy { $0.partOfSpeech == nil } ?? false)
 
         // 5. 严格退出校验：笔尖移出词面至空白边距（>5pt）必须立即返回 nil 以隐藏悬窗和外框
         let farWhitespace = PDFPagePoint(x: pRuns.last!.bounds.cgRect.maxX + 16.0, y: pRuns.last!.bounds.cgRect.midY)
         XCTAssertNil(HoverLookupEngine.resolveHover(at: farWhitespace, in: pLayer, documentFingerprint: "a-lot-of"))
+    }
+
+    func testMultiDomainSQLiteDictionaryPackSwitchingAndStrictNoiseHygiene() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("yuewen_dict_test_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+        XCTAssertGreaterThan(dict.totalEntryCount, 200_000, "内置开源英汉多领域词典应已解压挂载（实测 \(dict.totalEntryCount) 词条）")
+        XCTAssertGreaterThan(dict.totalLemmaCount, 50_000, "词形还原映射表应正常加载")
+
+        // 验证多专业分库切换对同一词返回各自领域准确释义
+        let equityFin = dict.lookup(wordOrPhrase: "equity", pack: .finance)?.packPrimaryMeaning ?? ""
+        let equityLaw = dict.lookup(wordOrPhrase: "equity", pack: .law)?.packPrimaryMeaning ?? ""
+        XCTAssertTrue(equityFin.contains("权益") || equityFin.contains("股权"))
+        XCTAssertTrue(equityLaw.contains("衡平法") || equityLaw.contains("股权"))
+
+        let reservesFin = dict.lookup(wordOrPhrase: "reserves", pack: .finance)?.packPrimaryMeaning ?? ""
+        XCTAssertTrue(reservesFin.contains("准备金") || reservesFin.contains("储备"))
+
+        let calculusMed = dict.lookup(wordOrPhrase: "calculus", pack: .medical)?.packPrimaryMeaning ?? ""
+        let calculusStem = dict.lookup(wordOrPhrase: "calculus", pack: .stem)?.packPrimaryMeaning ?? ""
+        XCTAssertTrue(calculusMed.contains("结石"))
+        XCTAssertTrue(calculusStem.contains("微积分"))
+
+        let bankMed = dict.lookup(wordOrPhrase: "bank", pack: .medical)?.packPrimaryMeaning ?? ""
+        let bankFin = dict.lookup(wordOrPhrase: "bank", pack: .finance)?.packPrimaryMeaning ?? ""
+        XCTAssertTrue(bankMed.contains("库"))
+        XCTAssertTrue(bankFin.contains("银行") || bankFin.contains("金融机构"))
+
+        // 验证零非翻译噪音（不得出现 n./v./adj./prep./名词/形容词/介词/固定搭配/可点）
+        let testWords = ["bank", "engineer", "contributing", "walked", "reserves", "Wisconsin", "Herman", "a", "the", "of", "ejectments", "pseudosciences", "synchondroses", "disambiguation", "Zorgon"]
+        let bannedFragments = ["n.", "v.", "adj.", "adv.", "prep.", "conj.", "abbr.", "prop.", "名词", "形容词", "介词", "动词", "副词", "不定冠词", "定冠词", "固定搭配", "可点", "支持点按", "语义指向", "英文基础", "词项"]
+
+        for w in testWords {
+            for pack in [DictionaryPackKind.general, .finance, .computerScience] {
+                let res = HoverLookupEngine.dualMeanings(
+                    for: w,
+                    contextSentence: "The engineer walked near Wisconsin.",
+                    dictionaryPack: pack,
+                    dictionaryService: dict
+                )
+                XCTAssertFalse(res.contextMeaning.isEmpty, "\(w) 语境译文不得为空")
+                XCTAssertFalse(res.dictionarySummary.isEmpty, "\(w) 词典译文不得为空")
+                for bad in bannedFragments {
+                    XCTAssertFalse(res.contextMeaning.contains(bad), "\(w) 语境译文包含非翻译杂质 '\(bad)': \(res.contextMeaning)")
+                    XCTAssertFalse(res.dictionarySummary.contains(bad), "\(w) 词典译文包含非翻译杂质 '\(bad)': \(res.dictionarySummary)")
+                }
+            }
+        }
+
+        // 验证用户自定义 CSV 词表导入优先覆盖与清空
+        let customCSV = "quantum,量子力学专有词条\nequity,自定义股权激励方案\n"
+        let importedCount = try dict.importCustomGlossary(data: Data(customCSV.utf8))
+        XCTAssertEqual(importedCount, 2)
+        XCTAssertEqual(dict.customEntryCount, 2)
+        XCTAssertEqual(dict.lookup(wordOrPhrase: "quantum", pack: .general)?.packPrimaryMeaning, "量子力学专有词条")
+        XCTAssertEqual(dict.lookup(wordOrPhrase: "equity", pack: .general)?.packPrimaryMeaning, "自定义股权激励方案")
+        dict.clearCustomGlossary()
+        XCTAssertEqual(dict.customEntryCount, 0)
+    }
+
+    func testViewportSentencePreTranslationLRUEvictionAndContextualWordAlignment() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("yuewen_align_test_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+
+        let bankMatch = dict.lookup(wordOrPhrase: "bank", pack: .general)
+        XCTAssertNotNil(bankMatch)
+
+        // 1. 同一词 "bank" 依据机器整句译文 T(S) 自动精准对齐不同语境义项
+        let riverTrans = ContextualWordAligner.alignWord(
+            rawWord: "bank",
+            inSentence: "The engineer walked along the river bank at dusk.",
+            sentenceTranslation: "那位工程师黄昏时沿着河岸散步。",
+            dictionaryMatch: bankMatch,
+            pack: .general
+        )
+        XCTAssertEqual(riverTrans, "河岸")
+
+        let financeTrans = ContextualWordAligner.alignWord(
+            rawWord: "bank",
+            inSentence: "The central bank stabilizes global credit.",
+            sentenceTranslation: "中央银行稳定全球信贷。",
+            dictionaryMatch: bankMatch,
+            pack: .general
+        )
+        XCTAssertEqual(financeTrans, "银行")
+
+        // 2. 验证可见视口预译缓存的 LRU 预算上限与离屏页面自动回收
+        let dbPath = makeTempDBPath()
+        defer { try? FileManager.default.removeItem(atPath: dbPath) }
+        let vt = ViewportContextTranslator(cacheStore: TranslationCacheStore(databasePath: dbPath))
+        for i in 0..<130 {
+            vt.storeTranslationForTesting(
+                sentence: "Visible academic sentence number \(i) on page \(i / 10).",
+                translation: "第\(i)条可见学术句子译文。",
+                documentFingerprint: "doc-lru",
+                pageIndex: i / 10
+            )
+        }
+        XCTAssertLessThanOrEqual(vt.cachedSentenceCount, 96, "视口缓存必须遵守 LRU 最大条目上限以控制内存占用")
+
+        let pLayer = PageTextLayer(
+            pageIndex: 0,
+            sourceKind: .nativePDF,
+            originalRuns: [
+                OriginalTextRun(pageIndex: 0, text: "Sentence one visible.", bounds: PDFPageRect(x: 40, y: 120, width: 160, height: 20), readingRange: UTF16Range(location: 0, length: 21)),
+                OriginalTextRun(pageIndex: 0, text: "Sentence two offscreen.", bounds: PDFPageRect(x: 40, y: 920, width: 180, height: 20), readingRange: UTF16Range(location: 22, length: 23))
+            ],
+            readingText: "Sentence one visible. Sentence two offscreen.",
+            normalizedText: "Sentence one visible. Sentence two offscreen.",
+            mappingEntries: [
+                NormalizedMappingEntry(normalizedRange: UTF16Range(location: 0, length: 45), readingRange: UTF16Range(location: 0, length: 45))
+            ]
+        )
+        let clipTop = PDFPageRect(x: 0, y: 0, width: 600, height: 300)
+        let extracted = ViewportContextTranslator.extractVisibleSentences(
+            documentFingerprint: "doc-clip",
+            pageIndex: 0,
+            layer: pLayer,
+            clipRect: clipTop
+        )
+        XCTAssertEqual(extracted.count, 1)
+        XCTAssertTrue(extracted[0].sentence.contains("Sentence one"))
     }
 }

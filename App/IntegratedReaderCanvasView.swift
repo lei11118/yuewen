@@ -494,6 +494,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let onHoverPagePoint: @MainActor (Int, PDFPagePoint) -> Void
     public let onHoverCleared: @MainActor () -> Void
     public let onScreenGeometryChanged: @MainActor (StageScreenGeometrySnapshot) -> Void
+    public let onVisibleViewportChanged: @MainActor ([Int: PDFPageRect]) -> Void
 
     public init(
         documentURL: URL?,
@@ -526,7 +527,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         onReadingStateChanged: @escaping @MainActor (Int, CGFloat) -> Void = { _, _ in },
         onHoverPagePoint: @escaping @MainActor (Int, PDFPagePoint) -> Void = { _, _ in },
         onHoverCleared: @escaping @MainActor () -> Void = {},
-        onScreenGeometryChanged: @escaping @MainActor (StageScreenGeometrySnapshot) -> Void = { _ in }
+        onScreenGeometryChanged: @escaping @MainActor (StageScreenGeometrySnapshot) -> Void = { _ in },
+        onVisibleViewportChanged: @escaping @MainActor ([Int: PDFPageRect]) -> Void = { _ in }
     ) {
         self.documentURL = documentURL
         self.documentFingerprint = documentFingerprint
@@ -564,6 +566,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.onHoverPagePoint = onHoverPagePoint
         self.onHoverCleared = onHoverCleared
         self.onScreenGeometryChanged = onScreenGeometryChanged
+        self.onVisibleViewportChanged = onVisibleViewportChanged
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -607,6 +610,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private var scaleDebounceTask: Task<Void, Never>?
         private var isProgrammaticNavigation = false
         private var lastEmittedGeometry = StageScreenGeometrySnapshot()
+        private var lastViewportSignature: String = ""
 
         // 跨页即时墨迹追踪状态（不落盘直到落笔结束切成每页无损切片）
         fileprivate weak var liveStrokeOverlayLayer: CAShapeLayer?
@@ -896,6 +900,28 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 let emit = parent.onScreenGeometryChanged
                 Task { @MainActor in
                     emit(next)
+                }
+            }
+
+            // 采集屏幕当前可见页面与裁切视口矩形，驱动“仅屏幕内可见句”预译与内存回收
+            var visibleClips: [Int: PDFPageRect] = [:]
+            var sigParts: [String] = [loadedURL?.lastPathComponent ?? ""]
+            for page in pdfView.visiblePages {
+                let idx = doc.index(for: page)
+                let pageFrame = pdfView.convert(page.bounds(for: .mediaBox), from: page)
+                let visibleInPDF = pageFrame.intersection(pdfView.bounds)
+                guard !visibleInPDF.isNull && !visibleInPDF.isEmpty else { continue }
+                let pageClip = pdfView.convert(visibleInPDF, to: page)
+                visibleClips[idx] = PDFPageRect(pageClip)
+                sigParts.append("\(idx):\(Int(pageClip.minY / 24)):\(Int(pageClip.maxY / 24))")
+            }
+            let viewportSig = sigParts.joined(separator: "|")
+            if viewportSig != lastViewportSignature && !visibleClips.isEmpty {
+                lastViewportSignature = viewportSig
+                let emitViewport = parent.onVisibleViewportChanged
+                let snapshot = visibleClips
+                Task { @MainActor in
+                    emitViewport(snapshot)
                 }
             }
         }

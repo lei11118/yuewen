@@ -254,6 +254,9 @@ public struct FluidReaderStageView: View {
                     },
                     onScreenGeometryChanged: { snapshot in
                         screenGeometry = snapshot
+                    },
+                    onVisibleViewportChanged: { clips in
+                        model.updateVisibleViewport(clipsByPage: clips)
                     }
                 ),
                 arcController: model.arcController,
@@ -766,7 +769,7 @@ public struct FluidReaderStageView: View {
 
                     if let res = model.translationResult {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("语境翻译 · \(res.mode == .contextAware ? "上下文消歧" : "直译")")
+                            Text("语境翻译 · 上下文对齐")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(YuewenTheme.Colors.swissCobalt)
                             SelectableEditorialTextView(
@@ -781,7 +784,7 @@ public struct FluidReaderStageView: View {
                         if let sense = res.senseNote, !sense.isEmpty {
                             SwissRule()
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("词典释义与用法注释")
+                                Text("词典释义（\(model.activeDictionaryPack.shortBadge)）")
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(YuewenTheme.Colors.swissOchre)
                                 SelectableEditorialTextView(

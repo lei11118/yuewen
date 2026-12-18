@@ -70,76 +70,22 @@ public enum BuiltInDictionaryCatalog {
         return nil
     }
 
-    /// 供未知专有名词（人名/地名/缩写）使用的干净词法判断，绝不输出无效提示词
-    public static func fallbackProperOrMorphProfile(rawWord: String, contextSentence: String) -> HoverLookupEngine.GlossProfile {
+    /// 无词库命中时的纯净译文兜底：仅做音译或有效直译输出，绝不输出语法标签或提示词。
+    public static func fallbackProperOrMorphProfile(rawWord: String, contextSentence _: String) -> HoverLookupEngine.GlossProfile {
         let clean = rawWord.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = clean.lowercased()
-        let lowerCtx = contextSentence.lowercased()
-
-        let isAllCaps = clean.count >= 2 && clean == clean.uppercased() && clean.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) })
-        let isTitleCase = clean.first?.isUppercase == true && clean.dropFirst().contains(where: { $0.isLowercase })
-
-        if isAllCaps {
-            return HoverLookupEngine.GlossProfile(
-                contextMeaning: "专有缩写/抬头：\(clean)",
-                dictionarySummary: "专有缩写或机构简称",
-                shortWordGloss: String(clean.prefix(8)),
-                pos: "abbr.",
-                phonetic: ""
-            )
-        }
-
-        if isTitleCase && (lowerCtx.contains("university") || lowerCtx.contains("institute") || lowerCtx.contains("college") || lowerCtx.contains("press")) {
-            return HoverLookupEngine.GlossProfile(
-                contextMeaning: "机构或地理专名：\(clean)",
-                dictionarySummary: "专有名词（人名、地名或机构名）",
-                shortWordGloss: String(clean.prefix(8)),
-                pos: "prop.",
-                phonetic: ""
-            )
-        }
-
-        // 基于常见构词后缀给出准确词类与语义倾向
-        if lower.hasSuffix("tion") || lower.hasSuffix("sion") || lower.hasSuffix("ment") || lower.hasSuffix("ness") || lower.hasSuffix("ity") {
-            return HoverLookupEngine.GlossProfile(
-                contextMeaning: "抽象概念名词「\(clean)」",
-                dictionarySummary: "抽象名词（表示状态、性质或过程）",
-                shortWordGloss: String(clean.prefix(8)),
-                pos: "n.",
-                phonetic: ""
-            )
-        }
-        if lower.hasSuffix("able") || lower.hasSuffix("ible") || lower.hasSuffix("ive") || lower.hasSuffix("ous") || lower.hasSuffix("ary") {
-            return HoverLookupEngine.GlossProfile(
-                contextMeaning: "性质修饰形容词「\(clean)」",
-                dictionarySummary: "形容词（修饰性质或特征）",
-                shortWordGloss: String(clean.prefix(8)),
-                pos: "adj.",
-                phonetic: ""
-            )
-        }
-        if lower.hasSuffix("ly") && lower.count > 4 {
-            return HoverLookupEngine.GlossProfile(
-                contextMeaning: "方式或程度副词「\(clean)」",
-                dictionarySummary: "副词（修饰动作方式或程度）",
-                shortWordGloss: String(clean.prefix(8)),
-                pos: "adv.",
-                phonetic: ""
-            )
-        }
-
+        let transliterated = TranslationSanitizer.transliterateEnglishToken(clean)
         return HoverLookupEngine.GlossProfile(
-            contextMeaning: isTitleCase ? "专有名词：\(clean)" : "英文词项：\(clean)",
-            dictionarySummary: isTitleCase ? "专有名词或首字母大写标题词" : "英文基础词汇（点击卡片可查完整释义）",
-            shortWordGloss: String(clean.prefix(8)),
-            pos: isTitleCase ? "prop." : "word",
+            contextMeaning: transliterated,
+            dictionarySummary: transliterated,
+            shortWordGloss: String(transliterated.prefix(6)),
+            pos: "",
             phonetic: ""
         )
     }
 
     private static func makeProfile(
         entry: Entry,
-        inflectionNote: String?,
+        inflectionNote _: String?,
         contextSentence: String
     ) -> HoverLookupEngine.GlossProfile {
         let lowerCtx = contextSentence.lowercased()
@@ -155,19 +101,19 @@ public enum BuiltInDictionaryCatalog {
             || lowerCtx.contains("chapter") || lowerCtx.contains("edition") || lowerCtx.contains("contributing")
 
         let ctxMeaning: String = {
-            if isMath, let m = entry.mathContext { return m }
-            if isSTEM, let s = entry.stemContext { return s }
-            if isAcademic, let a = entry.academicContext { return a }
-            return entry.defaultContext
+            if isMath, let m = entry.mathContext { return TranslationSanitizer.pureTranslation(m, maxSegments: 2) }
+            if isSTEM, let s = entry.stemContext { return TranslationSanitizer.pureTranslation(s, maxSegments: 2) }
+            if isAcademic, let a = entry.academicContext { return TranslationSanitizer.pureTranslation(a, maxSegments: 2) }
+            return TranslationSanitizer.pureTranslation(entry.defaultContext, maxSegments: 2)
         }()
 
-        let dictText = inflectionNote.map { "\(entry.dictionarySummary)（\($0)）" } ?? entry.dictionarySummary
+        let pureDict = TranslationSanitizer.pureTranslation(entry.dictionarySummary, maxSegments: 5)
         return HoverLookupEngine.GlossProfile(
-            contextMeaning: ctxMeaning,
-            dictionarySummary: dictText,
-            shortWordGloss: entry.shortGloss,
-            pos: entry.pos,
-            phonetic: entry.phonetic
+            contextMeaning: ctxMeaning.isEmpty ? TranslationSanitizer.firstPrimarySense(from: pureDict) : ctxMeaning,
+            dictionarySummary: pureDict,
+            shortWordGloss: TranslationSanitizer.pureTranslation(entry.shortGloss, maxSegments: 1),
+            pos: "",
+            phonetic: ""
         )
     }
 

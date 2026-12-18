@@ -46,6 +46,7 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
     public let dictionaryTranslation: String
     public let phonetic: String?
     public let partOfSpeech: String?
+    public let dictionaryPackBadge: String?
     public let wordItems: [HoverWordGlossItem]
 
     public init(
@@ -60,6 +61,7 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
         dictionaryTranslation: String,
         phonetic: String? = nil,
         partOfSpeech: String? = nil,
+        dictionaryPackBadge: String? = nil,
         wordItems: [HoverWordGlossItem] = []
     ) {
         self.id = id
@@ -73,6 +75,7 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
         self.dictionaryTranslation = dictionaryTranslation
         self.phonetic = phonetic
         self.partOfSpeech = partOfSpeech
+        self.dictionaryPackBadge = dictionaryPackBadge
         self.wordItems = wordItems
     }
 }
@@ -266,14 +269,18 @@ public enum HoverLookupEngine {
         )
     ]
 
-    /// 基于页坐标查找当前 Pencil 悬停命中的单词或识别到的多词搭配，生成双窗 / 词组多窗模型。
+    /// 基于页坐标查找当前 Pencil 悬停命中的单词或识别到的多词搭配，优先对齐屏幕整句语境译文并按选定词典分库返回纯翻译。
     @MainActor
     public static func resolveHover(
         at pagePoint: PDFPagePoint,
         in layer: PageTextLayer,
         documentFingerprint: String,
         savedEntries: [SavedDictionaryEntry] = [],
-        selectionEngine: RangeSelectionEngine = RangeSelectionEngine()
+        selectionEngine: RangeSelectionEngine = RangeSelectionEngine(),
+        dictionaryPack: DictionaryPackKind = .general,
+        sentenceTranslation: String? = nil,
+        directWordTranslation: String? = nil,
+        dictionaryService: DictionaryDatabaseService = .shared
     ) -> HoverLookupResult? {
         guard let wordSel = selectionEngine.select(
             at: pagePoint,
@@ -294,25 +301,33 @@ public enum HoverLookupEngine {
         let lowerSingle = hoveredToken.lowercased()
         guard hoveredToken.count >= 2 || lowerSingle == "a" || lowerSingle == "i" else { return nil }
 
-        // 检查悬停点前后窗口是否命中多词搭配（先匹配含 2~3 词的已知短语或个人词典多词条目）
+        // 检查悬停点前后窗口是否命中多词搭配（先匹配已知短语、开源多词词库及个人词典多词条目）
         let phraseCandidate = detectPhraseAtWordSelection(
             wordSel,
             in: layer,
             savedEntries: savedEntries,
             selectionEngine: selectionEngine,
-            documentFingerprint: documentFingerprint
+            documentFingerprint: documentFingerprint,
+            dictionaryService: dictionaryService
         )
 
         if let phrase = phraseCandidate {
             let wordItems = buildWordItems(
                 for: phrase.selection,
                 in: layer,
-                savedEntries: savedEntries
+                savedEntries: savedEntries,
+                dictionaryPack: dictionaryPack,
+                sentenceTranslation: sentenceTranslation,
+                dictionaryService: dictionaryService
             )
             let dual = dualMeanings(
                 for: phrase.selection.selectedNormalizedText,
                 contextSentence: phrase.selection.contextSentence,
-                savedEntries: savedEntries
+                savedEntries: savedEntries,
+                dictionaryPack: dictionaryPack,
+                sentenceTranslation: sentenceTranslation,
+                directWordTranslation: directWordTranslation,
+                dictionaryService: dictionaryService
             )
             let unionRect = wordItems.map(\.pageRect).reduce(CGRect.null) { $0.union($1) }
             let fallbackRect = phrase.selection.pageBounds.first?.cgRect ?? .zero
@@ -326,8 +341,9 @@ public enum HoverLookupEngine {
                 contextSentence: phrase.selection.contextSentence,
                 contextualTranslation: dual.contextMeaning,
                 dictionaryTranslation: dual.dictionarySummary,
-                phonetic: dual.phonetic,
-                partOfSpeech: dual.pos,
+                phonetic: nil,
+                partOfSpeech: nil,
+                dictionaryPackBadge: dictionaryPack.shortBadge,
                 wordItems: wordItems
             )
         }
@@ -337,7 +353,11 @@ public enum HoverLookupEngine {
         let dual = dualMeanings(
             for: hoveredToken,
             contextSentence: wordSel.contextSentence,
-            savedEntries: savedEntries
+            savedEntries: savedEntries,
+            dictionaryPack: dictionaryPack,
+            sentenceTranslation: sentenceTranslation,
+            directWordTranslation: directWordTranslation,
+            dictionaryService: dictionaryService
         )
         return HoverLookupResult(
             kind: .singleWord,
@@ -348,29 +368,31 @@ public enum HoverLookupEngine {
             contextSentence: wordSel.contextSentence,
             contextualTranslation: dual.contextMeaning,
             dictionaryTranslation: dual.dictionarySummary,
-            phonetic: dual.phonetic,
-            partOfSpeech: dual.pos,
+            phonetic: nil,
+            partOfSpeech: nil,
+            dictionaryPackBadge: dictionaryPack.shortBadge,
             wordItems: [
                 HoverWordGlossItem(
                     id: "\(wordSel.normalizedRange.location)_\(hoveredToken)",
                     word: hoveredToken,
                     pageRect: rect,
                     shortGloss: dual.shortWordGloss,
-                    phonetic: dual.phonetic,
-                    partOfSpeech: dual.pos
+                    phonetic: nil,
+                    partOfSpeech: nil
                 )
             ]
         )
     }
 
-    /// 将当前单词向左右相邻词滑动窗口匹配多词固定搭配。
+    /// 将当前单词向左右相邻词滑动窗口匹配多词固定搭配（涵盖高频学术短语及 29.8 万词库多词条）。
     @MainActor
     private static func detectPhraseAtWordSelection(
         _ wordSelection: PrototypeTextSelection,
         in layer: PageTextLayer,
         savedEntries: [SavedDictionaryEntry],
         selectionEngine: RangeSelectionEngine,
-        documentFingerprint: String
+        documentFingerprint: String,
+        dictionaryService: DictionaryDatabaseService
     ) -> (phraseKey: String, selection: PrototypeTextSelection)? {
         let wordRanges = tokenizeWordRanges(in: layer.normalizedText)
         guard let idx = wordRanges.firstIndex(where: {
@@ -396,7 +418,6 @@ public enum HoverLookupEngine {
                 let endIdx = startIdx + windowLen - 1
                 let startToken = wordRanges[startIdx]
                 let endToken = wordRanges[endIdx]
-                // 跳过跨换行/跨句号长距隔断
                 let gapLocation = startToken.nsRange.location
                 let fullLen = NSMaxRange(endToken.nsRange) - gapLocation
                 guard fullLen > 0,
@@ -410,7 +431,9 @@ public enum HoverLookupEngine {
                 let candidate = wordRanges[startIdx...endIdx]
                     .map { $0.token.lowercased() }
                     .joined(separator: " ")
-                if phraseSet.contains(candidate),
+                let isKnownPhrase = phraseSet.contains(candidate)
+                    || (windowLen <= 3 && dictionaryService.containsMultiWordPhrase(candidate))
+                if isKnownPhrase,
                    let combinedSel = selectionEngine.selectNormalizedRange(
                     UTF16Range(location: gapLocation, length: fullLen),
                     granularity: .customRange,
@@ -449,7 +472,10 @@ public enum HoverLookupEngine {
     private static func buildWordItems(
         for selection: PrototypeTextSelection,
         in layer: PageTextLayer,
-        savedEntries: [SavedDictionaryEntry]
+        savedEntries: [SavedDictionaryEntry],
+        dictionaryPack: DictionaryPackKind,
+        sentenceTranslation: String?,
+        dictionaryService: DictionaryDatabaseService
     ) -> [HoverWordGlossItem] {
         let nsText = layer.normalizedText as NSString
         let targetRange = NSRange(location: selection.normalizedRange.location, length: selection.normalizedRange.length)
@@ -464,14 +490,21 @@ public enum HoverLookupEngine {
                 _ = nsText
                 return nil
             }
-            let gloss = dualMeanings(for: tok.token, contextSentence: selection.contextSentence, savedEntries: savedEntries)
+            let gloss = dualMeanings(
+                for: tok.token,
+                contextSentence: selection.contextSentence,
+                savedEntries: savedEntries,
+                dictionaryPack: dictionaryPack,
+                sentenceTranslation: sentenceTranslation,
+                dictionaryService: dictionaryService
+            )
             return HoverWordGlossItem(
                 id: "\(tok.nsRange.location)_\(tok.token)",
                 word: tok.token,
                 pageRect: union,
                 shortGloss: gloss.shortWordGloss,
-                phonetic: gloss.phonetic,
-                partOfSpeech: gloss.pos
+                phonetic: nil,
+                partOfSpeech: nil
             )
         }
     }
@@ -499,79 +532,120 @@ public enum HoverLookupEngine {
         return rects
     }
 
-    /// 严格区分“语境翻译（上下文自适应消歧）”与“词典翻译（多义基本释义/词性/音标）”。
+    /// 严格区分「语境翻译（整句神经机翻对齐 + 上下文消歧）」与「词典翻译（所选专业/通用大词典纯释义）」，绝不包含任何词性说明或非翻译提示语。
     public static func dualMeanings(
         for rawWordOrPhrase: String,
         contextSentence: String,
-        savedEntries: [SavedDictionaryEntry] = []
+        savedEntries: [SavedDictionaryEntry] = [],
+        dictionaryPack: DictionaryPackKind = .general,
+        sentenceTranslation: String? = nil,
+        directWordTranslation: String? = nil,
+        dictionaryService: DictionaryDatabaseService = .shared
     ) -> GlossProfile {
-        let key = rawWordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let lowerCtx = contextSentence.lowercased()
+        let clean = rawWordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = clean.lowercased()
 
+        // 1. 用户主动收藏或手动订正的个人词典最高优先级（净化噪音）
         if let saved = savedEntries.first(where: { $0.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }) {
-            let trimmedNote = (saved.note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let dict = trimmedNote.isEmpty ? "已收藏词典释义：\(saved.translation)" : "\(saved.translation) · \(trimmedNote)"
+            let pureSaved = TranslationSanitizer.pureTranslation(saved.translation, maxSegments: 3)
+            let noteClean = saved.note.map { TranslationSanitizer.pureTranslation($0, maxSegments: 2) } ?? ""
+            let dict = noteClean.isEmpty ? pureSaved : "\(pureSaved)；\(noteClean)"
             return GlossProfile(
-                contextMeaning: saved.translation,
-                dictionarySummary: dict,
-                shortWordGloss: String(saved.translation.prefix(8)),
-                pos: "saved",
+                contextMeaning: pureSaved.isEmpty ? clean : pureSaved,
+                dictionarySummary: dict.isEmpty ? clean : dict,
+                shortWordGloss: TranslationSanitizer.firstPrimarySense(from: pureSaved),
+                pos: "",
                 phonetic: ""
             )
         }
 
-        if let collocation = knownCollocations[key] {
-            return collocation
+        // 2. 从已下载的 29.8 万+ 多领域开源 SQLite 词典及用户导入词库检索
+        if let dbMatch = dictionaryService.lookup(wordOrPhrase: clean, pack: dictionaryPack) {
+            let cleanDict = TranslationSanitizer.pureTranslation(dbMatch.packPrimaryMeaning, maxSegments: 5)
+            let ctxAligned = ContextualWordAligner.alignWord(
+                rawWord: clean,
+                inSentence: contextSentence,
+                sentenceTranslation: sentenceTranslation,
+                dictionaryMatch: dbMatch,
+                pack: dictionaryPack
+            )
+            let finalCtx = !ctxAligned.isEmpty ? ctxAligned : TranslationSanitizer.firstPrimarySense(from: cleanDict)
+            return GlossProfile(
+                contextMeaning: finalCtx,
+                dictionarySummary: cleanDict.isEmpty ? finalCtx : cleanDict,
+                shortWordGloss: TranslationSanitizer.firstPrimarySense(from: finalCtx),
+                pos: "",
+                phonetic: ""
+            )
         }
 
-        switch key {
-        case "bank":
-            let isRiver = lowerCtx.contains("river") || lowerCtx.contains("stream") || lowerCtx.contains("water") || lowerCtx.contains("dusk")
+        // 3. 高频固定搭配短语表（均已净化为纯翻译）
+        if let collocation = knownCollocations[key] {
+            let ctxClean = TranslationSanitizer.pureTranslation(collocation.contextMeaning, maxSegments: 2)
+            let dictClean = TranslationSanitizer.pureTranslation(collocation.dictionarySummary, maxSegments: 4)
             return GlossProfile(
-                contextMeaning: isRiver ? "河岸，河堤（文中指河流两侧的堤岸）" : "中央银行 / 金融机构（语境指金融体系）",
-                dictionarySummary: "n. ① 银行；金融机构 ② 河岸，堤岸 ③ 存储库  v. 存入；倾斜转弯",
-                shortWordGloss: isRiver ? "河岸" : "银行",
-                pos: "n.",
-                phonetic: "/bæŋk/"
+                contextMeaning: ctxClean,
+                dictionarySummary: dictClean,
+                shortWordGloss: TranslationSanitizer.pureTranslation(collocation.shortWordGloss, maxSegments: 1),
+                pos: "",
+                phonetic: ""
             )
-        case "spring":
-            let isMechanics = lowerCtx.contains("coil") || lowerCtx.contains("compress") || lowerCtx.contains("energy") || lowerCtx.contains("elastic")
-            let isSeason = lowerCtx.contains("flower") || lowerCtx.contains("bloom") || lowerCtx.contains("climate")
-            let ctx = isMechanics
-                ? "机械弹簧（文中指发生弹性形变储存势能的器件）"
-                : (isSeason ? "春季，春天（植物生长季节）" : "弹簧；泉水；春季（需结合邻近名词确认）")
+        }
+
+        // 4. 静态高教/理工精选词库补全 + 整句上下文对齐
+        if let catalogHit = BuiltInDictionaryCatalog.lookup(word: key, contextSentence: contextSentence) {
+            let ctxClean = TranslationSanitizer.pureTranslation(catalogHit.contextMeaning, maxSegments: 2)
+            let dictClean = TranslationSanitizer.pureTranslation(catalogHit.dictionarySummary, maxSegments: 4)
             return GlossProfile(
-                contextMeaning: ctx,
-                dictionarySummary: "n. ① 弹簧，发条 ② 春季 ③ 泉水  v. 弹起，涌现",
-                shortWordGloss: isMechanics ? "弹簧" : "春季/弹簧",
-                pos: "n.",
-                phonetic: "/sprɪŋ/"
+                contextMeaning: ctxClean,
+                dictionarySummary: dictClean,
+                shortWordGloss: TranslationSanitizer.firstPrimarySense(from: ctxClean),
+                pos: "",
+                phonetic: ""
             )
-        case "charge":
-            let isPhysics = lowerCtx.contains("electrical") || lowerCtx.contains("conserved") || lowerCtx.contains("physical")
+        }
+
+        // 5. 若真机系统本地神经翻译给出了直译，直接采纳纯译文
+        if let direct = directWordTranslation.map({ TranslationSanitizer.pureTranslation($0, maxSegments: 3) }),
+           !direct.isEmpty {
             return GlossProfile(
-                contextMeaning: isPhysics ? "电荷（物理学守恒量）" : "负责，主管；充电；收费",
-                dictionarySummary: "n. ① 电荷 ② 费用 ③ 掌管  v. 充电；控告；冲锋",
-                shortWordGloss: isPhysics ? "电荷" : "电荷/负责",
-                pos: "n./v.",
-                phonetic: "/tʃɑːrdʒ/"
+                contextMeaning: direct,
+                dictionarySummary: direct,
+                shortWordGloss: TranslationSanitizer.firstPrimarySense(from: direct),
+                pos: "",
+                phonetic: ""
             )
-        default:
-            if let catalogHit = BuiltInDictionaryCatalog.lookup(word: key, contextSentence: contextSentence) {
-                return catalogHit
+        }
+
+        // 6. 连字符复合词自动拆分组合译文
+        if key.contains("-") {
+            let parts = key.split(separator: "-").map(String.init)
+            let translatedParts = parts.compactMap { part -> String? in
+                guard let hit = dictionaryService.lookup(wordOrPhrase: part, pack: dictionaryPack) else {
+                    return nil
+                }
+                return TranslationSanitizer.firstPrimarySense(from: hit.packPrimaryMeaning)
             }
-            let clean = rawWordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isCJK = clean.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
-            if isCJK {
+            if !translatedParts.isEmpty {
+                let joined = translatedParts.joined()
                 return GlossProfile(
-                    contextMeaning: "结合当前句意语义：「\(clean)」",
-                    dictionarySummary: "中文词条 · 点击「查询」查看例句或切换系统联网翻译",
-                    shortWordGloss: String(clean.prefix(4)),
-                    pos: "词条",
+                    contextMeaning: joined,
+                    dictionarySummary: translatedParts.joined(separator: "；"),
+                    shortWordGloss: String(joined.prefix(6)),
+                    pos: "",
                     phonetic: ""
                 )
             }
-            return BuiltInDictionaryCatalog.fallbackProperOrMorphProfile(rawWord: clean, contextSentence: contextSentence)
         }
+
+        // 7. 兜底音译或数字直出，绝不返回非翻译提示语
+        let fallbackClean = TranslationSanitizer.transliterateEnglishToken(clean)
+        return GlossProfile(
+            contextMeaning: fallbackClean,
+            dictionarySummary: fallbackClean,
+            shortWordGloss: String(fallbackClean.prefix(6)),
+            pos: "",
+            phonetic: ""
+        )
     }
 }

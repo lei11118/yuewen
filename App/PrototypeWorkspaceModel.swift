@@ -191,6 +191,8 @@ public final class PrototypeWorkspaceModel {
 
     // 翻译与词典设置
     public var engineKind: TranslationEngineKind = .systemAppleTranslation
+    public var activeDictionaryPack: DictionaryPackKind = .general
+    public var dictionaryRevisionToken: Int = 0
     public var openAIConfig: OpenAIAPIConfiguration = OpenAIAPIConfiguration()
     public var targetLanguage: String = "zh-Hans"
     public var sourceLanguageOverride: String = "auto"
@@ -262,6 +264,8 @@ public final class PrototypeWorkspaceModel {
     public let databaseStore: UserDatabaseStore
     public let assetsDirectory: URL
     public var translationEngine: ContextTranslationEngine
+    public let viewportTranslator: ViewportContextTranslator
+    public let dictionaryService: DictionaryDatabaseService = .shared
 
     // 搜索结果
     public var searchResults: [GlobalSearchHit] = []
@@ -303,14 +307,19 @@ public final class PrototypeWorkspaceModel {
         #if canImport(Translation)
         let bridge = SystemTranslationBridge()
         self.systemTranslationBridge = bridge
-        self.translationEngine = ContextTranslationEngine(directProvider: bridge, dictionaryStore: databaseStore)
+        let engineCache = TranslationCacheStore()
+        self.translationEngine = ContextTranslationEngine(cacheStore: engineCache, directProvider: bridge, dictionaryStore: databaseStore)
+        self.viewportTranslator = ViewportContextTranslator(cacheStore: engineCache, directProvider: bridge)
         #else
-        self.translationEngine = ContextTranslationEngine(dictionaryStore: databaseStore)
+        let engineCache = TranslationCacheStore()
+        self.translationEngine = ContextTranslationEngine(cacheStore: engineCache, dictionaryStore: databaseStore)
+        self.viewportTranslator = ViewportContextTranslator(cacheStore: engineCache)
         #endif
 
         if shouldLoadDefaults {
             let storedPrefs = AppPreferencesStore.loadPreferences()
             self.engineKind = TranslationEngineKind(rawValue: storedPrefs.engineKindRaw) ?? .systemAppleTranslation
+            self.activeDictionaryPack = DictionaryPackKind(rawValue: storedPrefs.activeDictionaryPackRaw) ?? .general
             self.openAIConfig = storedPrefs.openAIConfig
             self.targetLanguage = storedPrefs.targetLanguage
             self.sourceLanguageOverride = storedPrefs.sourceLanguageOverride
@@ -350,6 +359,7 @@ public final class PrototypeWorkspaceModel {
     public func returnHome() {
         arcController.close()
         hoverLookupTarget = nil
+        viewportTranslator.clearAll()
         isCapsuleExpanded = false
         isInkDrawerOpen = false
         isDetailTranslationWindowOpen = false
@@ -1107,10 +1117,61 @@ public final class PrototypeWorkspaceModel {
     @ObservationIgnored
     private var hoverLookupToken: Int = 0
 
-    /// Apple Pencil 悬停识别：瞬时判断单个词 vs 多词词组，触发双窗 / 逐词小窗 + 统领大窗；若用户按捏 Pencil 将优先朗读此目标。
+    public func setActiveDictionaryPack(_ pack: DictionaryPackKind) {
+        activeDictionaryPack = pack
+        dictionaryRevisionToken &+= 1
+        hoverLookupTarget = nil
+        persistPreferences()
+    }
+
+    public func notifyDictionaryLibraryMutated() {
+        dictionaryRevisionToken &+= 1
+        hoverLookupTarget = nil
+    }
+
+    public func updateVisibleViewport(clipsByPage: [Int: PDFPageRect]) {
+        guard currentMediaFormat == .pdf, !currentDocumentFingerprint.isEmpty, !clipsByPage.isEmpty else { return }
+        let docID = currentDocumentFingerprint
+        let targetLang = targetLanguage
+        let pageIndices = Array(clipsByPage.keys)
+        Task { @MainActor [weak self] in
+            guard let self, docID == self.currentDocumentFingerprint else { return }
+            var layers: [Int: PageTextLayer] = [:]
+            for idx in pageIndices {
+                if let layer = await self.pageLayerIfCachedOrLoad(pageIndex: idx) {
+                    layers[idx] = layer
+                }
+            }
+            guard docID == self.currentDocumentFingerprint else { return }
+            self.viewportTranslator.updateVisibleViewport(
+                documentFingerprint: docID,
+                visiblePageClips: clipsByPage,
+                pageLayers: layers,
+                targetLanguage: targetLang
+            )
+        }
+    }
+
+    public func updateVisibleEPUBChapterForTranslation(chapter: EPUBChapter) {
+        guard currentMediaFormat == .epub, !currentDocumentFingerprint.isEmpty else { return }
+        let layer = EPUBDocumentService.makePageTextLayer(for: chapter, documentFingerprint: currentDocumentFingerprint)
+        let fullClip = PDFPageRect(x: 0, y: 0, width: 612, height: 1000)
+        viewportTranslator.updateVisibleViewport(
+            documentFingerprint: currentDocumentFingerprint,
+            visiblePageClips: [chapter.index: fullClip],
+            pageLayers: [chapter.index: layer],
+            targetLanguage: targetLanguage
+        )
+    }
+
+    /// Apple Pencil 悬停识别：优先读取屏幕整句系统神经翻译作语境词义对齐，结合用户选定专业/通用大词典返回纯净译文。
     public func updateHoverLookup(pageIndex: Int, pagePoint: PDFPagePoint) {
         hoverLookupToken &+= 1
         let token = hoverLookupToken
+        let chosenPack = activeDictionaryPack
+        let targetLang = targetLanguage
+        let docID = currentDocumentFingerprint
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             let layer = await self.pageLayerIfCachedOrLoad(pageIndex: pageIndex)
@@ -1119,20 +1180,85 @@ public final class PrototypeWorkspaceModel {
                 self.hoverLookupTarget = nil
                 return
             }
-            if let hit = HoverLookupEngine.resolveHover(
+            guard let initialHit = HoverLookupEngine.resolveHover(
                 at: pagePoint,
                 in: layer,
-                documentFingerprint: self.currentDocumentFingerprint,
+                documentFingerprint: docID,
                 savedEntries: self.translationEngine.savedEntries,
-                selectionEngine: self.selectionEngine
-            ) {
-                guard token == self.hoverLookupToken else { return }
-                if self.hoverLookupTarget?.spokenText != hit.spokenText || self.hoverLookupTarget?.pageIndex != hit.pageIndex {
-                    self.hoverLookupTarget = hit
-                }
-            } else {
-                guard token == self.hoverLookupToken else { return }
+                selectionEngine: self.selectionEngine,
+                dictionaryPack: chosenPack,
+                sentenceTranslation: nil,
+                dictionaryService: self.dictionaryService
+            ) else {
                 self.hoverLookupTarget = nil
+                return
+            }
+
+            let cachedSentenceTrans = self.viewportTranslator.cachedTranslation(
+                forSentence: initialHit.contextSentence,
+                targetLanguage: targetLang
+            )
+            let immediateHit: HoverLookupResult = if let cachedSentenceTrans {
+                HoverLookupEngine.resolveHover(
+                    at: pagePoint,
+                    in: layer,
+                    documentFingerprint: docID,
+                    savedEntries: self.translationEngine.savedEntries,
+                    selectionEngine: self.selectionEngine,
+                    dictionaryPack: chosenPack,
+                    sentenceTranslation: cachedSentenceTrans,
+                    dictionaryService: self.dictionaryService
+                ) ?? initialHit
+            } else {
+                initialHit
+            }
+
+            if self.hoverLookupTarget?.spokenText != immediateHit.spokenText
+                || self.hoverLookupTarget?.pageIndex != immediateHit.pageIndex
+                || self.hoverLookupTarget?.contextualTranslation != immediateHit.contextualTranslation
+                || self.hoverLookupTarget?.dictionaryTranslation != immediateHit.dictionaryTranslation {
+                self.hoverLookupTarget = immediateHit
+            }
+
+            if cachedSentenceTrans == nil {
+                let sentenceTrans = await self.viewportTranslator.resolveSentenceTranslationOnDemand(
+                    sentence: immediateHit.contextSentence,
+                    sourceLanguage: immediateHit.sourceLanguage,
+                    targetLanguage: targetLang,
+                    documentFingerprint: docID,
+                    pageIndex: pageIndex
+                )
+                guard token == self.hoverLookupToken else { return }
+
+                var directWord: String?
+                if self.dictionaryService.lookup(wordOrPhrase: immediateHit.spokenText, pack: chosenPack) == nil {
+                    #if canImport(Translation)
+                    directWord = try? await self.systemTranslationBridge.translateDirectly(
+                        text: immediateHit.spokenText,
+                        sourceLanguage: immediateHit.sourceLanguage,
+                        targetLanguage: targetLang
+                    )
+                    guard token == self.hoverLookupToken else { return }
+                    #endif
+                }
+
+                if sentenceTrans != nil || directWord != nil,
+                   let refined = HoverLookupEngine.resolveHover(
+                    at: pagePoint,
+                    in: layer,
+                    documentFingerprint: docID,
+                    savedEntries: self.translationEngine.savedEntries,
+                    selectionEngine: self.selectionEngine,
+                    dictionaryPack: chosenPack,
+                    sentenceTranslation: sentenceTrans,
+                    directWordTranslation: directWord,
+                    dictionaryService: self.dictionaryService
+                   ) {
+                    if refined.contextualTranslation != self.hoverLookupTarget?.contextualTranslation
+                        || refined.dictionaryTranslation != self.hoverLookupTarget?.dictionaryTranslation {
+                        self.hoverLookupTarget = refined
+                    }
+                }
             }
         }
     }
@@ -1258,38 +1384,128 @@ public final class PrototypeWorkspaceModel {
         )
 
         do {
-            let result = try await translationEngine.translate(
+            if engineKind == .openAICompatible {
+                let result = try await translationEngine.translate(
+                    request: request,
+                    engineKind: engineKind,
+                    openAIConfig: openAIConfig
+                )
+                if selection.selectionRevision == activeSelection?.selectionRevision {
+                    translationResult = result
+                    translationErrorMessage = nil
+                }
+                return
+            }
+
+            let sentenceTrans = await viewportTranslator.resolveSentenceTranslationOnDemand(
+                sentence: context,
+                sourceLanguage: detectedSource,
+                targetLanguage: targetLanguage,
+                documentFingerprint: selection.documentFingerprint,
+                pageIndex: selection.pageIndex
+            )
+            let directTranslation = try? await translationEngine.translate(
                 request: request,
-                engineKind: engineKind,
+                engineKind: .systemAppleTranslation,
                 openAIConfig: openAIConfig
             )
-            if selection.selectionRevision == activeSelection?.selectionRevision {
-                translationResult = result
+            guard selection.selectionRevision == activeSelection?.selectionRevision else { return }
+
+            let isWordOrPhrase = (selection.granularity == .word || selection.granularity == .phrase || !selection.selectedNormalizedText.contains(" "))
+            if isWordOrPhrase {
+                let dual = HoverLookupEngine.dualMeanings(
+                    for: selection.selectedNormalizedText,
+                    contextSentence: context,
+                    savedEntries: translationEngine.savedEntries,
+                    dictionaryPack: activeDictionaryPack,
+                    sentenceTranslation: sentenceTrans,
+                    directWordTranslation: directTranslation?.primaryTranslation,
+                    dictionaryService: dictionaryService
+                )
+                translationResult = ContextTranslationResult(
+                    selectionRevision: selection.selectionRevision,
+                    targetText: selection.selectedNormalizedText,
+                    contextText: context,
+                    sourceLanguage: detectedSource,
+                    targetLanguage: targetLanguage,
+                    primaryTranslation: dual.contextMeaning,
+                    partOfSpeech: nil,
+                    phonetic: nil,
+                    senseNote: dual.dictionarySummary,
+                    otherMeanings: [dual.dictionarySummary],
+                    relatedPhrases: [],
+                    mode: .contextAware,
+                    engineName: sentenceTrans != nil ? "系统神经语境对齐 · \(activeDictionaryPack.shortBadge)" : activeDictionaryPack.title,
+                    fromCache: directTranslation?.fromCache ?? false,
+                    elapsedMs: directTranslation?.elapsedMs ?? 0.5
+                )
+                translationErrorMessage = nil
+            } else if let directTranslation, !directTranslation.primaryTranslation.isEmpty {
+                translationResult = ContextTranslationResult(
+                    selectionRevision: selection.selectionRevision,
+                    targetText: selection.selectedNormalizedText,
+                    contextText: context,
+                    sourceLanguage: detectedSource,
+                    targetLanguage: targetLanguage,
+                    primaryTranslation: directTranslation.primaryTranslation,
+                    senseNote: nil,
+                    mode: .contextAware,
+                    engineName: "Apple 系统翻译",
+                    fromCache: directTranslation.fromCache,
+                    elapsedMs: directTranslation.elapsedMs
+                )
+                translationErrorMessage = nil
+            } else if let sentenceTrans {
+                translationResult = ContextTranslationResult(
+                    selectionRevision: selection.selectionRevision,
+                    targetText: selection.selectedNormalizedText,
+                    contextText: context,
+                    sourceLanguage: detectedSource,
+                    targetLanguage: targetLanguage,
+                    primaryTranslation: sentenceTrans,
+                    mode: .contextAware,
+                    engineName: "Apple 系统整句翻译",
+                    fromCache: true,
+                    elapsedMs: 0.4
+                )
+                translationErrorMessage = nil
+            } else {
+                translationResult = Self.cleanOfflineSelectionTranslation(
+                    for: selection,
+                    targetLanguage: targetLanguage,
+                    savedEntries: translationEngine.savedEntries,
+                    pack: activeDictionaryPack,
+                    dictionaryService: dictionaryService
+                )
                 translationErrorMessage = nil
             }
         } catch {
-            #if targetEnvironment(simulator)
-            if selection.selectionRevision == activeSelection?.selectionRevision,
-               let simFallback = Self.simulatorSampleTranslationFallback(for: selection, targetLanguage: targetLanguage) {
-                translationResult = simFallback
-                translationErrorMessage = nil
-                return
-            }
-            #endif
             if selection.selectionRevision == activeSelection?.selectionRevision {
-                translationErrorMessage = error.localizedDescription
+                translationResult = Self.cleanOfflineSelectionTranslation(
+                    for: selection,
+                    targetLanguage: targetLanguage,
+                    savedEntries: translationEngine.savedEntries,
+                    pack: activeDictionaryPack,
+                    dictionaryService: dictionaryService
+                )
+                translationErrorMessage = nil
             }
         }
     }
 
-    #if targetEnvironment(simulator)
-    private static func simulatorSampleTranslationFallback(
+    private static func cleanOfflineSelectionTranslation(
         for selection: PrototypeTextSelection,
-        targetLanguage: String
-    ) -> ContextTranslationResult? {
+        targetLanguage: String,
+        savedEntries: [SavedDictionaryEntry],
+        pack: DictionaryPackKind,
+        dictionaryService: DictionaryDatabaseService
+    ) -> ContextTranslationResult {
         let dual = HoverLookupEngine.dualMeanings(
             for: selection.selectedNormalizedText,
-            contextSentence: selection.contextSentence
+            contextSentence: selection.contextSentence,
+            savedEntries: savedEntries,
+            dictionaryPack: pack,
+            dictionaryService: dictionaryService
         )
         return ContextTranslationResult(
             selectionRevision: selection.selectionRevision,
@@ -1298,18 +1514,17 @@ public final class PrototypeWorkspaceModel {
             sourceLanguage: "en",
             targetLanguage: targetLanguage,
             primaryTranslation: dual.contextMeaning,
-            partOfSpeech: dual.pos,
-            phonetic: dual.phonetic,
+            partOfSpeech: nil,
+            phonetic: nil,
             senseNote: dual.dictionarySummary,
             otherMeanings: [dual.dictionarySummary],
             relatedPhrases: [],
             mode: .contextAware,
-            engineName: "内置双轨离线词典（模拟器演示）",
+            engineName: pack.title,
             fromCache: false,
             elapsedMs: 0.4
         )
     }
-    #endif
 
     // MARK: - 选区编辑浮条动作（复制 / 翻译 / 编辑 / 查询 / 共享）
 
@@ -1336,7 +1551,9 @@ public final class PrototypeWorkspaceModel {
             let dual = HoverLookupEngine.dualMeanings(
                 for: sel.selectedNormalizedText,
                 contextSentence: sel.contextSentence,
-                savedEntries: translationEngine.savedEntries
+                savedEntries: translationEngine.savedEntries,
+                dictionaryPack: activeDictionaryPack,
+                dictionaryService: dictionaryService
             )
             selectionEditTranslationDraft = dual.contextMeaning
             selectionEditNoteDraft = dual.dictionarySummary
@@ -1702,12 +1919,14 @@ public final class PrototypeWorkspaceModel {
             readerBackdropPresetRaw: readerBackdropPreset.rawValue,
             readerCustomBackdropFileName: readerCustomBackdropFileName,
             readerBackdropFrostDensity: readerBackdropFrostDensity,
-            readerPalettePresetRaw: readerPalettePreset.rawValue
+            readerPalettePresetRaw: readerPalettePreset.rawValue,
+            activeDictionaryPackRaw: activeDictionaryPack.rawValue
         )
     }
 
     public func applyRestoredPreferences(_ prefs: StoredBackupPreferences) {
         engineKind = TranslationEngineKind(rawValue: prefs.engineKindRaw) ?? .systemAppleTranslation
+        activeDictionaryPack = DictionaryPackKind(rawValue: prefs.activeDictionaryPackRaw) ?? .general
         openAIConfig = prefs.openAIConfig
         targetLanguage = prefs.targetLanguage
         sourceLanguageOverride = prefs.sourceLanguageOverride

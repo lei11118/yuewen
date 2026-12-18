@@ -236,6 +236,16 @@ public struct EPUBReaderView: View {
                         }
                     }
                     .scrollIndicators(.hidden)
+                    .onAppear {
+                        if let ch = currentChapter {
+                            model.updateVisibleEPUBChapterForTranslation(chapter: ch)
+                        }
+                    }
+                    .onChange(of: safeIdx) { _, _ in
+                        if let ch = currentChapter {
+                            model.updateVisibleEPUBChapterForTranslation(chapter: ch)
+                        }
+                    }
 
                     // 正文拖选即时动作条（全圆矩形绿意液态玻璃）
                     if !liveSnippet.isEmpty {

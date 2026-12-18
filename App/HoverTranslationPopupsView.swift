@@ -116,19 +116,11 @@ public struct HoverTranslationPopupsView: View {
             // 1. 每个组成词正上/下方对应的「词典翻译」独立小窗（严格与原词水平对齐，绝不重叠）
             ForEach(Array(resolvedMiniPopups.enumerated()), id: \.element.item.id) { idx, entry in
                 VStack(alignment: .center, spacing: 2) {
-                    HStack(spacing: 3) {
-                        Text(entry.item.word)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(YuewenTheme.Colors.swissOchre)
-                            .lineLimit(1)
-                        if let pos = entry.item.partOfSpeech, !pos.isEmpty {
-                            Text(pos)
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                .lineLimit(1)
-                        }
-                    }
-                    Text(entry.item.shortGloss)
+                    Text(entry.item.word)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(YuewenTheme.Colors.swissOchre)
+                        .lineLimit(1)
+                    Text(TranslationSanitizer.pureTranslation(entry.item.shortGloss, maxSegments: 1))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                         .lineLimit(1)
@@ -149,28 +141,22 @@ public struct HoverTranslationPopupsView: View {
                 .position(x: entry.centerX, y: miniRowMidY)
             }
 
-            // 2. 统领在逐词词典小窗之上的「总体的词境翻译」大窗（聚焦整句语境释义，不重复堆砌词典）
+            // 2. 统领在逐词词典小窗之上的「语境翻译」大窗（仅呈现纯正译文，不堆砌音标与语法标签）
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text(lookup.spokenText)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                         .lineLimit(1)
-                    if let phonetic = lookup.phonetic, !phonetic.isEmpty {
-                        Text(phonetic)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                            .lineLimit(1)
-                    }
                     Spacer(minLength: 6)
                     speakButtonPill
                 }
 
                 VStack(alignment: .leading, spacing: 2.5) {
-                    Text("总体的词境翻译")
+                    Text("语境翻译")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                    Text(lookup.contextualTranslation)
+                    Text(TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -229,7 +215,7 @@ public struct HoverTranslationPopupsView: View {
                 Spacer(minLength: 4)
                 speakButtonPill
             }
-            Text(lookup.contextualTranslation)
+            Text(TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3))
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -252,19 +238,16 @@ public struct HoverTranslationPopupsView: View {
 
     @ViewBuilder
     private func dictionaryPopupCard(maxWidth: CGFloat) -> some View {
-        let cleanDictText = conciseChineseDictionarySummary(
-            lookup.dictionaryTranslation,
-            pos: lookup.partOfSpeech
-        )
+        let cleanDictText = TranslationSanitizer.pureTranslation(lookup.dictionaryTranslation, maxSegments: 5)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("词典翻译")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(YuewenTheme.Colors.swissOchre)
-                if let pos = lookup.partOfSpeech, !pos.isEmpty {
-                    Text(pos)
-                        .font(.caption2.weight(.semibold).monospaced())
-                        .foregroundStyle(YuewenTheme.Colors.primaryText.opacity(0.85))
+                if let badge = lookup.dictionaryPackBadge, !badge.isEmpty {
+                    Text(badge)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(
@@ -292,20 +275,6 @@ public struct HoverTranslationPopupsView: View {
         .onTapGesture {
             onOpenSelectionDetail()
         }
-    }
-
-    private func conciseChineseDictionarySummary(_ raw: String, pos: String?) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let pos, !pos.isEmpty {
-            if text.hasPrefix(pos + " ") {
-                text = String(text.dropFirst(pos.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        let redundantPrefixes = ["固定搭配 · ", "高频搭配 · ", "目的搭配 · ", "学术/数学 · ", "学术搭配 · ", "微积分核心 · ", "微积分法则 · ", "数学术语 · ", "物理科学 · ", "物理术语 · ", "金融术语 · ", "教育学术 · ", "高频学术 · ", "常见表达 · ", "常用搭配 · "]
-        for prefix in redundantPrefixes where text.hasPrefix(prefix) {
-            text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return text
     }
 
     private var speakButtonPill: some View {

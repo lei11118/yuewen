@@ -101,6 +101,15 @@ struct BackupAndSettingsSheet: View {
                 }
             }
 
+            Picker("悬停与划词词典库", selection: Binding(
+                get: { model.activeDictionaryPack },
+                set: { model.setActiveDictionaryPack($0) }
+            )) {
+                ForEach(DictionaryPackKind.allCases) { pack in
+                    Text(pack.title).tag(pack)
+                }
+            }
+
             HStack {
                 Text("常用接口预设")
                 Spacer()

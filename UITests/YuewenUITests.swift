@@ -78,6 +78,27 @@ final class YuewenUITests: XCTestCase {
         closeBackdrop.tap()
         Thread.sleep(forTimeInterval: 0.3)
 
+        // 2a. 验证 29.8 万词多领域专业词典切换 + 实时试译查词界面
+        let dictBtn = app.buttons["home.dictionaryBtn"]
+        if dictBtn.waitForExistence(timeout: 3.0) {
+            dictBtn.tap()
+            let financePack = app.buttons["dict.pack.finance"]
+            XCTAssertTrue(financePack.waitForExistence(timeout: 3.0), "Finance dictionary pack button must exist")
+            financePack.tap()
+            let searchField = app.descendants(matching: .any)["dict.searchField"].firstMatch
+            if searchField.waitForExistence(timeout: 2.0) {
+                searchField.tap()
+                searchField.typeText("equity")
+                Thread.sleep(forTimeInterval: 0.35)
+            }
+            attachScreenshot(named: "02c_dictionary_domain_packs")
+            let generalPack = app.buttons["dict.pack.general"]
+            if generalPack.exists { generalPack.tap() }
+            let closeDict = app.descendants(matching: .any)["dictionary.closeBtn"].firstMatch
+            if closeDict.exists { closeDict.tap() }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+
         // 2b. 先验证精装书卷（EPUB）翻开后精装实体阅读感
         let epubBtn = app.buttons["home.sample.epub"]
         if epubBtn.waitForExistence(timeout: 3.0) {

@@ -4,22 +4,36 @@ import SwiftUI
 #if canImport(Translation)
 @preconcurrency import Translation
 
-/// 真机 iPadOS 系统级本地翻译桥接（模拟器中不执行真实模型调用，由错误提示引导切换或真机验证）。
+/// 真机 iPadOS 系统级本地神经翻译桥接（支持单条直译与可见视口批量整句翻译）：
+/// - 采用 FIFO 安全队列管理请求与活跃语言对切换；
+/// - 绝不覆盖未完成任务，配合任务取消与超时保护避免 CheckedContinuation 永久挂起；
+/// - 模拟器中因系统未搭载神经翻译模型权重，抛出提示供切换或回落本地对齐底座。
 @MainActor
 public final class SystemTranslationBridge: ObservableObject, DirectTranslationProvider {
-    private struct PendingJob: Sendable {
+    private struct PendingBatchJob: Sendable {
         let id: UUID
-        let text: String
-        let continuation: CheckedContinuation<String, Error>
+        let texts: [String]
+        let sourceLanguage: String
+        let targetLanguage: String
+        let continuation: CheckedContinuation<[String], Error>
+        var timeoutTask: Task<Void, Never>?
     }
 
     @Published public var activeConfiguration: TranslationSession.Configuration?
-    private var pendingJob: PendingJob?
-    private var pendingTimeoutTask: Task<Void, Never>?
+    private var pendingQueue: [PendingBatchJob] = []
+    private var configuredSourceIdentifier: String?
+    private var configuredTargetIdentifier: String?
 
     public init() {}
 
     public func translateDirectly(text: String, sourceLanguage: String, targetLanguage: String) async throws -> String {
+        let results = try await translateBatch(texts: [text], sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
+        return results.first ?? ""
+    }
+
+    /// 批量翻译当前屏幕可见句子集合：单次系统 TranslationSession 并发吞吐整屏可见语境。
+    public func translateBatch(texts: [String], sourceLanguage: String, targetLanguage: String) async throws -> [String] {
+        guard !texts.isEmpty else { return [] }
         #if targetEnvironment(simulator)
         throw DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
         #else
@@ -31,61 +45,99 @@ public final class SystemTranslationBridge: ObservableObject, DirectTranslationP
             throw DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
         }
 
-        if let existing = popPendingJob() {
-            existing.continuation.resume(throwing: CancellationError())
-        }
-
         let jobID = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                pendingJob = PendingJob(id: jobID, text: text, continuation: continuation)
-                pendingTimeoutTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 20_000_000_000)
+                var job = PendingBatchJob(
+                    id: jobID,
+                    texts: texts,
+                    sourceLanguage: sourceLanguage,
+                    targetLanguage: targetLanguage,
+                    continuation: continuation,
+                    timeoutTask: nil
+                )
+                job.timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 22_000_000_000)
                     guard !Task.isCancelled else { return }
-                    self?.cancelPendingJob(
+                    self?.failPendingJob(
                         id: jobID,
                         error: DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
                     )
                 }
-                if let current = activeConfiguration,
-                   current.source == source,
-                   current.target == target {
-                    activeConfiguration?.invalidate()
-                } else {
-                    activeConfiguration = TranslationSession.Configuration(source: source, target: target)
-                }
+                pendingQueue.append(job)
+                wakeSessionIfNeeded(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.cancelPendingJob(id: jobID, error: CancellationError())
+                self?.failPendingJob(id: jobID, error: CancellationError())
             }
         }
         #endif
     }
 
-    private func cancelPendingJob(id: UUID, error: Error) {
-        guard let current = pendingJob, current.id == id else { return }
-        pendingJob = nil
-        pendingTimeoutTask?.cancel()
-        pendingTimeoutTask = nil
-        current.continuation.resume(throwing: error)
+    private func wakeSessionIfNeeded(sourceLanguage: String, targetLanguage: String) {
+        if configuredSourceIdentifier == sourceLanguage,
+           configuredTargetIdentifier == targetLanguage,
+           activeConfiguration != nil {
+            activeConfiguration?.invalidate()
+        } else {
+            configuredSourceIdentifier = sourceLanguage
+            configuredTargetIdentifier = targetLanguage
+            activeConfiguration = TranslationSession.Configuration(
+                source: Locale.Language(identifier: sourceLanguage),
+                target: Locale.Language(identifier: targetLanguage)
+            )
+        }
     }
 
-    private func popPendingJob() -> PendingJob? {
-        let job = pendingJob
-        pendingJob = nil
-        pendingTimeoutTask?.cancel()
-        pendingTimeoutTask = nil
-        return job
+    private func failPendingJob(id: UUID, error: Error) {
+        guard let idx = pendingQueue.firstIndex(where: { $0.id == id }) else { return }
+        var job = pendingQueue.remove(at: idx)
+        job.timeoutTask?.cancel()
+        job.timeoutTask = nil
+        job.continuation.resume(throwing: error)
+    }
+
+    private func popNextJob(matchingSource src: String?, target tgt: String?) -> PendingBatchJob? {
+        guard !pendingQueue.isEmpty else { return nil }
+        if let src, let tgt,
+           let idx = pendingQueue.firstIndex(where: { $0.sourceLanguage == src && $0.targetLanguage == tgt }) {
+            var job = pendingQueue.remove(at: idx)
+            job.timeoutTask?.cancel()
+            job.timeoutTask = nil
+            return job
+        }
+        if src == nil || tgt == nil {
+            var job = pendingQueue.removeFirst()
+            job.timeoutTask?.cancel()
+            job.timeoutTask = nil
+            return job
+        }
+        return nil
     }
 
     public func handleSession(_ session: TranslationSession) async {
-        guard let job = popPendingJob() else { return }
-        do {
-            let response = try await session.translate(job.text)
-            job.continuation.resume(returning: response.targetText)
-        } catch {
-            job.continuation.resume(throwing: error)
+        let srcID = configuredSourceIdentifier
+        let tgtID = configuredTargetIdentifier
+
+        while let job = popNextJob(matchingSource: srcID, target: tgtID) {
+            do {
+                if job.texts.count == 1, let single = job.texts.first {
+                    let response = try await session.translate(single)
+                    job.continuation.resume(returning: [response.targetText])
+                } else {
+                    let requests = job.texts.map { TranslationSession.Request(sourceText: $0) }
+                    let responses = try await session.translations(from: requests)
+                    job.continuation.resume(returning: responses.map(\.targetText))
+                }
+            } catch {
+                job.continuation.resume(throwing: error)
+            }
+        }
+
+        // 若队列中尚存不同语言对的等待任务，无缝切换下一组语种配置继续排空
+        if let nextJob = pendingQueue.first {
+            wakeSessionIfNeeded(sourceLanguage: nextJob.sourceLanguage, targetLanguage: nextJob.targetLanguage)
         }
     }
 }

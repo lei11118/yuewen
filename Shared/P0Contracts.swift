@@ -284,3 +284,52 @@ public enum AppearanceCustomizationScope: String, CaseIterable, Identifiable, Se
         }
     }
 }
+
+/// 多领域离线词典库选择：支持通用大词典与数理工程/计算机/金融经济/医学/法学专业分库即时切换。
+public enum DictionaryPackKind: String, CaseIterable, Codable, Identifiable, Sendable {
+    case general = "general"
+    case academic = "academic"
+    case stem = "stem"
+    case computerScience = "cs"
+    case finance = "finance"
+    case medical = "medical"
+    case law = "law"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .general: return "通用综合大词典"
+        case .academic: return "学术留学词典"
+        case .stem: return "数理工程词典"
+        case .computerScience: return "计算机与 AI 词典"
+        case .finance: return "金融经管词典"
+        case .medical: return "医学生命科学词典"
+        case .law: return "法学双语词典"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .general: return "通用词库"
+        case .academic: return "学术词库"
+        case .stem: return "数理工程"
+        case .computerScience: return "计算机"
+        case .finance: return "金融经管"
+        case .medical: return "医学生物"
+        case .law: return "法学词汇"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .general: return "29.8万+ 开源全量英汉词条与高频短语"
+        case .academic: return "雅思 · 托福 · GRE · 考研 · 四六级学术精选"
+        case .stem: return "微积分 · 物理 · 化学 · 电子与工程术语优先"
+        case .computerScience: return "算法 · 系统架构 · 人工智能术语前置"
+        case .finance: return "金融市场 · 银行储备 · 财务股权释义优先"
+        case .medical: return "临床医学 · 解剖 · 生化与药学词汇优先"
+        case .law: return "双语民商刑法典与国际条约术语优先"
+        }
+    }
+}

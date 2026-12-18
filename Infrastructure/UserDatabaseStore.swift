@@ -35,6 +35,7 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
     public var readerCustomBackdropFileName: String?
     public var readerBackdropFrostDensity: Double
     public var readerPalettePresetRaw: String
+    public var activeDictionaryPackRaw: String
 
     enum CodingKeys: String, CodingKey {
         case engineKindRaw, openAIConfig, targetLanguage, sourceLanguageOverride
@@ -42,6 +43,7 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         case backdropPresetRaw, customBackdropFileName, backdropFrostDensity, rainIntensity
         case palettePresetRaw, carvedMotifRaw
         case readerBackdropPresetRaw, readerCustomBackdropFileName, readerBackdropFrostDensity, readerPalettePresetRaw
+        case activeDictionaryPackRaw
     }
 
     public init(
@@ -60,7 +62,8 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         readerBackdropPresetRaw: String = BackdropPreset.deepNordicGlass.rawValue,
         readerCustomBackdropFileName: String? = nil,
         readerBackdropFrostDensity: Double = 0.72,
-        readerPalettePresetRaw: String = YuewenPalettePreset.emeraldApricot.rawValue
+        readerPalettePresetRaw: String = YuewenPalettePreset.emeraldApricot.rawValue,
+        activeDictionaryPackRaw: String = DictionaryPackKind.general.rawValue
     ) {
         self.engineKindRaw = engineKindRaw
         self.openAIConfig = openAIConfig
@@ -78,6 +81,7 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         self.readerCustomBackdropFileName = readerCustomBackdropFileName
         self.readerBackdropFrostDensity = readerBackdropFrostDensity
         self.readerPalettePresetRaw = readerPalettePresetRaw
+        self.activeDictionaryPackRaw = activeDictionaryPackRaw
     }
 
     public init(from decoder: Decoder) throws {
@@ -107,6 +111,8 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
             ?? backdropFrostDensity
         readerPalettePresetRaw = try c.decodeIfPresent(String.self, forKey: .readerPalettePresetRaw)
             ?? palettePresetRaw
+        activeDictionaryPackRaw = try c.decodeIfPresent(String.self, forKey: .activeDictionaryPackRaw)
+            ?? DictionaryPackKind.general.rawValue
     }
 }
 

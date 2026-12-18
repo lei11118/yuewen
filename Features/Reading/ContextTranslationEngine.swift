@@ -25,9 +25,9 @@ public enum TranslationEngineKind: String, CaseIterable, Codable, Identifiable, 
     public var displayName: String {
         switch self {
         case .systemAppleTranslation:
-            return "系统本地翻译（基础直译）"
+            return "设备端系统翻译（支持整句语境对齐）"
         case .openAICompatible:
-            return "兼容 API（语境翻译）"
+            return "兼容 API（云端语境翻译）"
         }
     }
 
