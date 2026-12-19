@@ -211,11 +211,38 @@ public final class DocumentTextExtractor {
         return url.lastPathComponent
     }
 
+    public static func isExtendedWhitespace(_ scalar: UnicodeScalar) -> Bool {
+        if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+            return true
+        }
+        switch scalar.value {
+        case 0x00A0, 0x1680, 0x2000...0x200B, 0x202F, 0x205F, 0x3000, 0xFEFF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 仅展开常见印刷连字（ﬁ/ﬂ/ﬀ/ﬃ/ﬄ 等），完整保留全部数学符号、引号、括号、标点与数字细节。
+    public static func normalizeLigaturesPreservingSymbols(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\u{FB00}", with: "ff")
+            .replacingOccurrences(of: "\u{FB01}", with: "fi")
+            .replacingOccurrences(of: "\u{FB02}", with: "fl")
+            .replacingOccurrences(of: "\u{FB03}", with: "ffi")
+            .replacingOccurrences(of: "\u{FB04}", with: "ffl")
+            .replacingOccurrences(of: "\u{FB05}", with: "st")
+            .replacingOccurrences(of: "\u{FB06}", with: "st")
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+    }
+
     private func extractWordFragmentsFromNativePage(page: PDFPage, pageIndex: Int) -> [RawTextFragment] {
         guard let rawText = page.string, !rawText.isEmpty else { return [] }
         let nsText = rawText as NSString
         let total = nsText.length
         var fragments: [RawTextFragment] = []
+        var perCharQueryBudget = 6000
 
         var tokenStart: Int?
 
@@ -231,40 +258,260 @@ public final class DocumentTextExtractor {
             // 使用 PDFPage.selection(for:) 规避 Apple Silicon 上 characterBounds(at:) 的跨行偏移问题
             guard let selection = page.selection(for: range) else { return }
             let lineSelections = selection.selectionsByLine()
-            let effectiveSelections = lineSelections.isEmpty ? [selection] : lineSelections
 
+            if perCharQueryBudget > 0, let visualSplit = splitTokenByVisualGlyphGaps(
+                page: page,
+                nsText: nsText,
+                range: range,
+                pageIndex: pageIndex,
+                followedBySpaceAtEnd: followedBySpace,
+                budget: &perCharQueryBudget
+            ), !visualSplit.isEmpty {
+                for frag in visualSplit {
+                    fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(frag))
+                }
+                return
+            }
+
+            let effectiveSelections = lineSelections.isEmpty ? [selection] : lineSelections
             for (idx, lineSel) in effectiveSelections.enumerated() {
                 let rect = lineSel.bounds(for: page)
-                let piece = (lineSel.string ?? tokenText).trimmingCharacters(in: .newlines)
+                let rawPiece = (lineSel.string ?? tokenText).trimmingCharacters(in: .newlines)
+                let piece = Self.normalizeLigaturesPreservingSymbols(rawPiece)
                 guard !piece.isEmpty, !rect.isNull, !rect.isEmpty else { continue }
                 let trailingSpace = (idx == effectiveSelections.count - 1) ? followedBySpace : false
-                fragments.append(
-                    RawTextFragment(
-                        pageIndex: pageIndex,
-                        text: piece,
-                        bounds: PDFPageRect(rect),
-                        followedByWhitespaceInSource: trailingSpace
-                    )
+                let baseFrag = RawTextFragment(
+                    pageIndex: pageIndex,
+                    text: piece,
+                    bounds: PDFPageRect(rect),
+                    followedByWhitespaceInSource: trailingSpace
                 )
+                fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(baseFrag))
             }
         }
 
-        for idx in 0..<total {
-            let code = nsText.character(at: idx)
-            let scalar = UnicodeScalar(code)
-            let isNewline = scalar.map { CharacterSet.newlines.contains($0) } ?? false
-            let isWhitespace = scalar.map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+        var idx = 0
+        while idx < total {
+            let clusterRange = nsText.rangeOfComposedCharacterSequence(at: idx)
+            let clusterStr = nsText.substring(with: clusterRange)
+            let allSpace = !clusterStr.unicodeScalars.isEmpty && clusterStr.unicodeScalars.allSatisfy(Self.isExtendedWhitespace)
+            let hasNewline = clusterStr.unicodeScalars.contains { CharacterSet.newlines.contains($0) }
 
-            if isWhitespace {
-                flushToken(endIndex: idx, followedBySpace: !isNewline)
-                continue
-            }
-
-            if tokenStart == nil {
+            if allSpace {
+                flushToken(endIndex: idx, followedBySpace: !hasNewline)
+            } else if tokenStart == nil {
                 tokenStart = idx
             }
+            idx = max(idx + 1, clusterRange.location + clusterRange.length)
         }
         flushToken(endIndex: total, followedBySpace: false)
         return fragments
+    }
+
+    /// 逐字簇检测真实 PDF 渲染水平间隙（即使 OpenStax/LaTeX PDF 省去 ASCII 0x20 空格字符，也能精准还原单词空格与符号边界）。
+    private func splitTokenByVisualGlyphGaps(
+        page: PDFPage,
+        nsText: NSString,
+        range: NSRange,
+        pageIndex: Int,
+        followedBySpaceAtEnd: Bool,
+        budget: inout Int
+    ) -> [RawTextFragment]? {
+        var clusters: [(text: String, rect: CGRect)] = []
+        var cursor = range.location
+        let upper = range.location + range.length
+        while cursor < upper {
+            let cr = nsText.rangeOfComposedCharacterSequence(at: cursor)
+            let clippedLen = min(cr.length, upper - cr.location)
+            guard clippedLen > 0 else { break }
+            let subRange = NSRange(location: cr.location, length: clippedLen)
+            let str = Self.normalizeLigaturesPreservingSymbols(nsText.substring(with: subRange))
+            if !str.isEmpty,
+               budget > 0,
+               let sel = page.selection(for: subRange) {
+                budget -= 1
+                let rect = sel.bounds(for: page)
+                if !rect.isNull && !rect.isEmpty && rect.height > 0.2 {
+                    clusters.append((str, rect))
+                }
+            }
+            cursor = max(cursor + 1, cr.location + clippedLen)
+        }
+
+        // 单字簇无需再拆
+        guard clusters.count >= 2 else { return nil }
+
+        let sortedHeights = clusters.map(\.rect.height).sorted()
+        let medianH = sortedHeights[sortedHeights.count / 2]
+        let refH = max(6.0, medianH)
+
+        var out: [RawTextFragment] = []
+        var curText = clusters[0].text
+        var curBounds = clusters[0].rect
+
+        for i in 1..<clusters.count {
+            let prev = clusters[i - 1]
+            let cur = clusters[i]
+
+            let lineBreak = abs(cur.rect.midY - prev.rect.midY) > max(4.0, min(prev.rect.height, cur.rect.height) * 0.55)
+            let columnWrap = cur.rect.minX < prev.rect.minX - refH * 0.35
+            let gap = cur.rect.minX - prev.rect.maxX
+
+            let isTightPunct = TextNormalizer.isGluedPunctuationPair(prev: prev.text, next: cur.text)
+            let gapThreshold = isTightPunct ? max(1.8, refH * 0.28) : max(0.85, refH * 0.135)
+            let hasVisualSpaceGap = !lineBreak && !columnWrap && (gap > gapThreshold)
+
+            if lineBreak || columnWrap || hasVisualSpaceGap {
+                out.append(RawTextFragment(
+                    pageIndex: pageIndex,
+                    text: curText,
+                    bounds: PDFPageRect(curBounds),
+                    followedByWhitespaceInSource: hasVisualSpaceGap
+                ))
+                curText = cur.text
+                curBounds = cur.rect
+            } else {
+                curText.append(cur.text)
+                curBounds = curBounds.union(cur.rect)
+            }
+        }
+
+        out.append(RawTextFragment(
+            pageIndex: pageIndex,
+            text: curText,
+            bounds: PDFPageRect(curBounds),
+            followedByWhitespaceInSource: followedBySpaceAtEnd
+        ))
+        return out
+    }
+
+    /// 兜底防粘连拆分：针对少数把整行字母无间隙压成单个 PDF 操作符的破损流，
+    /// 仅在纯小写/首字母大写 ASCII 长串未收录于 29.8 万开源词典且能 100% 合法分词时按比例矩形拆开；绝不误拆驼峰专名或合法生僻词。
+    public static func splitGluedASCIITokenIfNeeded(
+        _ fragment: RawTextFragment,
+        dictionaryService: DictionaryDatabaseService = .shared
+    ) -> [RawTextFragment] {
+        let raw = fragment.text
+        guard raw.count >= 6, raw.count <= 104 else { return [fragment] }
+        let punctSet = CharacterSet(charactersIn: "()[]{},.;:!?'\"“”‘’")
+        let scalars = Array(raw.unicodeScalars)
+        var leadCount = 0
+        while leadCount < scalars.count && punctSet.contains(scalars[leadCount]) { leadCount += 1 }
+        var trailCount = 0
+        while trailCount < (scalars.count - leadCount) && punctSet.contains(scalars[scalars.count - 1 - trailCount]) { trailCount += 1 }
+        let coreScalars = Array(scalars[leadCount..<(scalars.count - trailCount)])
+        let leadText = String(String.UnicodeScalarView(scalars[0..<leadCount]))
+        let trailText = String(String.UnicodeScalarView(scalars[(scalars.count - trailCount)..<scalars.count]))
+        let text = String(String.UnicodeScalarView(coreScalars))
+        guard text.count >= 6, text.count <= 96 else { return [fragment] }
+        guard coreScalars.allSatisfy({ (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value) }) else {
+            return [fragment]
+        }
+        // 跳过全大写缩略词（如 OPENSTAX / HTTP）与驼峰专名（如 OpenStax / PDFKit）
+        let chars = Array(text)
+        let allUpper = chars.allSatisfy(\.isUppercase)
+        if allUpper { return [fragment] }
+        let hasInternalUpper = chars.dropFirst().contains(where: \.isUppercase)
+        if hasInternalUpper { return [fragment] }
+
+        // 原词本身已在开源大词典/词形表中，直接原样保留
+        if dictionaryService.lookup(wordOrPhrase: text, pack: .general) != nil {
+            return [fragment]
+        }
+
+        let lower = text.lowercased()
+        let lowerChars = Array(lower)
+        let n = lowerChars.count
+        let inf = -1_000_000.0
+        var dp = [Double](repeating: inf, count: n + 1)
+        var back = [Int](repeating: -1, count: n + 1)
+        dp[0] = 0.0
+
+        for i in 1...n {
+            let maxLen = min(i, 20)
+            for len in 1...maxLen {
+                let start = i - len
+                guard dp[start] > inf * 0.5 else { continue }
+                let piece = String(lowerChars[start..<i])
+                if len == 1 {
+                    guard piece == "a" || piece == "i" else { continue }
+                }
+                guard dictionaryService.lookup(wordOrPhrase: piece, pack: .general) != nil else { continue }
+                // 偏向较长真实词、轻度惩罚碎片化单/双字母切分
+                let pieceScore = Double(len * len) - 1.25 - (len == 1 ? 1.6 : 0.0)
+                let cand = dp[start] + pieceScore
+                if cand > dp[i] {
+                    dp[i] = cand
+                    back[i] = start
+                }
+            }
+        }
+
+        guard dp[n] > inf * 0.5 else { return [fragment] }
+
+        var ranges: [Range<Int>] = []
+        var cur = n
+        while cur > 0 {
+            let prev = back[cur]
+            guard prev >= 0 else { return [fragment] }
+            ranges.append(prev..<cur)
+            cur = prev
+        }
+        ranges.reverse()
+        guard ranges.count >= 2 else { return [fragment] }
+
+        // 若切出过多孤立单字母，放弃拆分以防误拆专有词
+        let singleCount = ranges.filter { $0.count == 1 }.count
+        if singleCount > max(1, ranges.count / 3) {
+            return [fragment]
+        }
+
+        let totalRect = fragment.bounds.cgRect
+        let totalLen = max(1, scalars.count)
+        var result: [RawTextFragment] = []
+        result.reserveCapacity(ranges.count + 2)
+        if !leadText.isEmpty {
+            let w = totalRect.width * (CGFloat(leadCount) / CGFloat(totalLen))
+            result.append(RawTextFragment(
+                pageIndex: fragment.pageIndex,
+                text: leadText,
+                bounds: PDFPageRect(x: totalRect.minX, y: totalRect.minY, width: max(1.0, w), height: totalRect.height),
+                followedByWhitespaceInSource: false
+            ))
+        }
+        for (idx, r) in ranges.enumerated() {
+            let word = String(chars[r])
+            let fStart = CGFloat(leadCount + r.lowerBound) / CGFloat(totalLen)
+            let fEnd = CGFloat(leadCount + r.upperBound) / CGFloat(totalLen)
+            let subRect = CGRect(
+                x: totalRect.minX + totalRect.width * fStart,
+                y: totalRect.minY,
+                width: max(1.0, totalRect.width * (fEnd - fStart)),
+                height: totalRect.height
+            )
+            let isLast = (idx == ranges.count - 1)
+            result.append(RawTextFragment(
+                pageIndex: fragment.pageIndex,
+                text: word,
+                bounds: PDFPageRect(subRect),
+                followedByWhitespaceInSource: isLast ? (trailText.isEmpty ? fragment.followedByWhitespaceInSource : false) : true
+            ))
+        }
+        if !trailText.isEmpty {
+            let fStart = CGFloat(scalars.count - trailCount) / CGFloat(totalLen)
+            let subRect = CGRect(
+                x: totalRect.minX + totalRect.width * fStart,
+                y: totalRect.minY,
+                width: max(1.0, totalRect.width * (1.0 - fStart)),
+                height: totalRect.height
+            )
+            result.append(RawTextFragment(
+                pageIndex: fragment.pageIndex,
+                text: trailText,
+                bounds: PDFPageRect(subRect),
+                followedByWhitespaceInSource: fragment.followedByWhitespaceInSource
+            ))
+        }
+        return result
     }
 }

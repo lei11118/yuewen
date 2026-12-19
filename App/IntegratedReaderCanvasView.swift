@@ -260,6 +260,12 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
     var hoverLookup: HoverLookupResult?
     var savedHighlights: [TextHighlightAnnotation] = []
     var currentRenderZoomScale: CGFloat = 1.0
+    var delegateRenderingToStage: Bool = false {
+        didSet {
+            guard oldValue != delegateRenderingToStage else { return }
+            applyInteractionSettings()
+        }
+    }
     var onCanvasMutated: (() -> Void)?
     var onAdjustSelectionEdge: ((Int, Bool, PDFPagePoint, Bool) -> Void)?
     var onPencilInteractionBegan: (() -> Void)?
@@ -329,6 +335,7 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
             // 书写笔刷由舞台级跨页协调器接管（支持跨越页缝连续一笔画）；橡皮与套索沿用单页精细交互
             let usePerPageCapture = (toolMode == .eraser || toolMode == .lasso)
             overlay.pencilCanvasView.inputPolicy = usePerPageCapture ? inputPolicy : .passThroughToReader
+            overlay.pencilCanvasView.isRenderingDelegatedToStage = delegateRenderingToStage && (toolMode != .lasso)
             overlay.pencilCanvasView.brushHexColor = brushHexColor
             overlay.pencilCanvasView.baseStrokeWidth = baseWidth
             overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
@@ -363,6 +370,7 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         canvas.toolMode = toolMode
         let usePerPageCapture = (toolMode == .eraser || toolMode == .lasso)
         canvas.inputPolicy = usePerPageCapture ? inputPolicy : .passThroughToReader
+        canvas.isRenderingDelegatedToStage = delegateRenderingToStage && (toolMode != .lasso)
         canvas.brushHexColor = brushHexColor
         canvas.baseStrokeWidth = baseWidth
         canvas.geometryAssistEnabled = geometryAssistEnabled
@@ -615,7 +623,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         // 跨页即时墨迹追踪状态（不落盘直到落笔结束切成每页无损切片）
         fileprivate weak var liveStrokeOverlayLayer: CAShapeLayer?
         fileprivate weak var stageHostView: UIView?
+        fileprivate weak var stageVectorInkView: ViewportVectorInkView?
         private var scrollOffsetObservation: NSKeyValueObservation?
+        private var activeLiveStageSlices: [StrokeRecord] = []
         private struct StageSample {
             let stagePoint: CGPoint
             let timestamp: TimeInterval
@@ -701,6 +711,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 scrollOffsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
                     Task { @MainActor [weak self] in
                         self?.emitScreenGeometrySnapshot()
+                        self?.refreshStageVectorInk()
                     }
                 }
             }
@@ -708,6 +719,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
         @objc private func handlePDFPageChanged(_ notification: Notification) {
             emitScreenGeometrySnapshot()
+            refreshStageVectorInk()
             guard !isProgrammaticNavigation,
                   let pdfView,
                   let doc = pdfView.document,
@@ -720,6 +732,10 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
         @objc private func handlePDFScaleChanged(_ notification: Notification) {
             emitScreenGeometrySnapshot()
+            if let pdfView {
+                overlayProvider.applyZoomScale(pdfView.scaleFactor)
+            }
+            refreshStageVectorInk()
             guard !isProgrammaticNavigation, let pdfView else { return }
             let scale = pdfView.scaleFactor
             let idx = pdfView.currentPage.flatMap { pdfView.document?.index(for: $0) } ?? 0
@@ -730,11 +746,13 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 self.overlayProvider.applyZoomScale(scale)
                 self.parent.onReadingStateChanged(idx, scale)
                 self.emitScreenGeometrySnapshot()
+                self.refreshStageVectorInk()
             }
         }
 
         @objc private func handleScrollViewDidScroll(_ notification: Notification) {
             emitScreenGeometrySnapshot()
+            refreshStageVectorInk()
         }
 
         func applyUpdate(_ newParent: IntegratedPDFWorkspaceView, pdfView: PDFView, isInitialSetup: Bool) {
@@ -845,6 +863,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 lastRevisionToken = newParent.revisionToken
                 overlayProvider.syncAllVisibleCanvases(forceInvalidate: urlChanged || isInitialSetup || newParent.revisionToken > 0)
             }
+            if isInitialSetup || urlChanged || settingsChanged || jumpChanged || zoomChanged || revisionChanged {
+                refreshStageVectorInk()
+            }
 
             if highlightsChanged || hoverChanged || isInitialSetup || urlChanged {
                 Task { @MainActor [weak self] in
@@ -939,9 +960,12 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 if let targetPage = parent.restorePageIndex, let page = doc.page(at: max(0, min(doc.pageCount - 1, targetPage))) {
                     pdfView.go(to: page)
                 }
+                self.overlayProvider.applyZoomScale(pdfView.scaleFactor)
                 try? await Task.sleep(nanoseconds: 140_000_000)
                 self.isProgrammaticNavigation = false
+                self.overlayProvider.applyZoomScale(pdfView.scaleFactor)
                 self.emitScreenGeometrySnapshot()
+                self.refreshStageVectorInk()
             }
         }
 
@@ -999,21 +1023,97 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
             parent.onCommitCrossPageStrokes(builtSlices)
             overlayProvider.syncAllVisibleCanvases(forceInvalidate: true)
+            refreshStageVectorInk()
         }
 
         fileprivate func cancelCrossPageStroke() {
             liveSamples.removeAll()
             lockedRulerEdge = nil
+            activeLiveStageSlices.removeAll()
             liveStrokeOverlayLayer?.path = nil
             liveStrokeOverlayLayer?.isHidden = true
             clearExternalLiveStrokes()
+            refreshStageVectorInk()
         }
 
         private func clearExternalLiveStrokes() {
+            activeLiveStageSlices.removeAll()
             for idx in activeExternalLivePageIndices {
                 overlayProvider.overlayViewIfCreated(forPageIndex: idx)?.pencilCanvasView.setExternalLiveStroke(nil)
             }
             activeExternalLivePageIndices.removeAll()
+        }
+
+        public func refreshStageVectorInk() {
+            guard let stageInk = stageVectorInkView else { return }
+            let useStage = stageInk.isMetalReady && (parent.toolMode != .lasso)
+            overlayProvider.delegateRenderingToStage = useStage
+            guard useStage else {
+                stageInk.requestFrame(hasContent: false)
+                return
+            }
+            guard let pdfView, let doc = pdfView.document else {
+                stageInk.requestFrame(hasContent: false)
+                return
+            }
+            let visibleIndices = Set(pdfView.visiblePages.map { doc.index(for: $0) })
+            let hasVisibleCommitted = parent.editor.strokes.contains { visibleIndices.contains($0.pageIndex) }
+            let hasLive = !activeLiveStageSlices.isEmpty
+            stageInk.requestFrame(hasContent: hasVisibleCommitted || hasLive)
+        }
+
+        fileprivate func buildViewportRenderEntries() -> [ViewportVectorInkView.RenderStrokeEntry] {
+            guard let stage = stageHostView ?? pdfView?.superview,
+                  let pdfView,
+                  let doc = pdfView.document,
+                  parent.toolMode != .lasso else {
+                return []
+            }
+            var pageTransforms: [Int: (scale: CGFloat, converter: (PDFPagePoint) -> CGPoint)] = [:]
+            func transform(for pageIndex: Int) -> (scale: CGFloat, converter: (PDFPagePoint) -> CGPoint)? {
+                if let cached = pageTransforms[pageIndex] { return cached }
+                guard let page = doc.page(at: pageIndex) else { return nil }
+                let origin = stage.convert(pdfView.convert(CGPoint.zero, from: page), from: pdfView)
+                let ux = stage.convert(pdfView.convert(CGPoint(x: 1, y: 0), from: page), from: pdfView)
+                let uy = stage.convert(pdfView.convert(CGPoint(x: 0, y: 1), from: page), from: pdfView)
+                let ax = ux.x - origin.x
+                let ay = ux.y - origin.y
+                let bx = uy.x - origin.x
+                let by = uy.y - origin.y
+                let scale = max(0.1, hypot(ax, ay))
+                let converter: (PDFPagePoint) -> CGPoint = { pt in
+                    CGPoint(x: origin.x + ax * pt.x + bx * pt.y, y: origin.y + ay * pt.x + by * pt.y)
+                }
+                let item = (scale: scale, converter: converter)
+                pageTransforms[pageIndex] = item
+                return item
+            }
+
+            let visibleIndices = Set(pdfView.visiblePages.map { doc.index(for: $0) })
+            var out: [ViewportVectorInkView.RenderStrokeEntry] = []
+            for stroke in parent.editor.strokes where visibleIndices.contains(stroke.pageIndex) {
+                guard let tf = transform(for: stroke.pageIndex) else { continue }
+                out.append(
+                    ViewportVectorInkView.RenderStrokeEntry(
+                        stroke: stroke,
+                        isSelected: parent.editor.selectedStrokeIDs.contains(stroke.id),
+                        widthScale: tf.scale,
+                        pageToView: tf.converter
+                    )
+                )
+            }
+            for live in activeLiveStageSlices {
+                guard let tf = transform(for: live.pageIndex) else { continue }
+                out.append(
+                    ViewportVectorInkView.RenderStrokeEntry(
+                        stroke: live,
+                        isSelected: false,
+                        widthScale: tf.scale,
+                        pageToView: tf.converter
+                    )
+                )
+            }
+            return out
         }
 
         private func buildPageStrokeSlices(from samples: [StageSample]) -> [StrokeRecord] {
@@ -1106,7 +1206,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private func appendCoalescedStageSamples(from touch: UITouch, event: UIEvent, in view: UIView) {
             let coalesced = event.coalescedTouches(for: touch) ?? [touch]
             for t in coalesced {
-                var stagePt = t.location(in: view)
+                var stagePt = t.preciseLocation(in: view)
                 if parent.rulerState.isVisible,
                    let snap = parent.rulerState.snapPencilPoint(stagePt, lockedEdge: lockedRulerEdge) {
                     lockedRulerEdge = snap.railEdge
@@ -1128,6 +1228,14 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
         private func redrawLiveStrokePath() {
             let slices = buildPageStrokeSlices(from: liveSamples)
+            if let stageInk = stageVectorInkView, stageInk.isMetalReady, parent.toolMode != .lasso {
+                activeLiveStageSlices = slices
+                liveStrokeOverlayLayer?.path = nil
+                liveStrokeOverlayLayer?.isHidden = true
+                stageInk.requestFrame(hasContent: !slices.isEmpty || !parent.editor.strokes.isEmpty)
+                return
+            }
+
             var updatedPages = Set<Int>()
             var allRoutedThroughMetal = !slices.isEmpty
 
@@ -1308,6 +1416,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     var onThreeFingerRedo: @MainActor () -> Void
 
     private let passthroughContainer = ArcPalettePassthroughView()
+    private let stageVectorInkView = ViewportVectorInkView()
     private var arcHostingController: UIHostingController<ArcToolPaletteOverlayView>?
     private let hoverNibLayer = CAShapeLayer()
     private let liveStrokeLayer = CAShapeLayer()
@@ -1347,6 +1456,15 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         pdfView.frame = view.bounds
         pdfView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(pdfView)
+
+        stageVectorInkView.frame = view.bounds
+        stageVectorInkView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        stageVectorInkView.frameEntriesProvider = { [weak pdfCoordinator] in
+            pdfCoordinator?.buildViewportRenderEntries() ?? []
+        }
+        view.addSubview(stageVectorInkView)
+        pdfCoordinator.stageVectorInkView = stageVectorInkView
+        pdfCoordinator.overlayProvider.delegateRenderingToStage = stageVectorInkView.isMetalReady
 
         liveStrokeLayer.fillColor = UIColor.clear.cgColor
         liveStrokeLayer.strokeColor = UIColor.label.cgColor
@@ -1399,6 +1517,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         super.viewDidLayoutSubviews()
         arcController.containerBounds = view.bounds
         pdfCoordinator.emitScreenGeometrySnapshot()
+        pdfCoordinator.refreshStageVectorInk()
     }
 
     private func setupInteractionsAndGestures() {

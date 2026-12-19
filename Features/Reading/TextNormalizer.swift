@@ -85,8 +85,11 @@ public enum TextNormalizer {
                     let previousEndX = prev.bounds.x + prev.bounds.width
                     let gap = frag.bounds.x - previousEndX
                     let avgCharW = max(2.0, frag.bounds.width / CGFloat(max(1, cleanedFrag.count)))
-                    // 优先尊重原生空格标记；无标记（如 OCR）时按水平间距补空格
-                    let needsSpace = prev.followedByWhitespaceInSource || (gap > avgCharW * 0.22)
+                    let refH = max(6.0, min(prev.bounds.height, frag.bounds.height))
+                    let isTightPunct = isGluedPunctuationPair(prev: prev.text, next: cleanedFrag)
+                    let spaceThreshold = isTightPunct ? max(1.8, refH * 0.28) : max(0.85, min(avgCharW * 0.22, refH * 0.145))
+                    // 优先尊重原生空格标记；无标记时按字高与字宽双基准精确补空格（避免宽字母或紧凑公式漏空格）
+                    let needsSpace = prev.followedByWhitespaceInSource || (gap > spaceThreshold)
                     if needsSpace && !readingText.hasSuffix(" ") && !cleanedFrag.hasPrefix(" ") {
                         readingText.append(" ")
                     }
@@ -298,22 +301,58 @@ public enum TextNormalizer {
         return splitX
     }
 
+    /// 判定相邻字符是否属于天然紧贴的标点/撇号边界（避免给 `position.`、`(Figure 5.20).`、`we’re` 插入多余空格）。
+    public static func isGluedPunctuationPair(prev: String, next: String) -> Bool {
+        guard let lastCh = prev.last, let firstCh = next.first else { return false }
+        let openingSet: Set<Character> = ["(", "[", "{", "“", "‘", "（", "【", "《", "—", "–"]
+        let closingSet: Set<Character> = [".", ",", ";", ":", "!", "?", ")", "]", "}", "”", "’", "，", "。", "；", "：", "！", "？", "）", "】", "》"]
+        let apostrophes: Set<Character> = ["'", "’"]
+        if openingSet.contains(lastCh) || closingSet.contains(firstCh) {
+            return true
+        }
+        if apostrophes.contains(lastCh) && firstCh.isLetter {
+            return true
+        }
+        if lastCh == "-" && firstCh.isLetter && prev.count >= 2 {
+            return true
+        }
+        if lastCh.isNumber && firstCh == "." || lastCh == "." && firstCh.isNumber {
+            return true
+        }
+        return false
+    }
+
+    private static func isSpaceScalar(_ scalar: UnicodeScalar) -> Bool {
+        if CharacterSet.whitespaces.contains(scalar) { return true }
+        switch scalar.value {
+        case 0x00A0, 0x1680, 0x2000...0x200B, 0x202F, 0x205F, 0x3000, 0xFEFF:
+            return true
+        default:
+            return false
+        }
+    }
+
     private static func groupIntoLines(_ fragments: [RawTextFragment]) -> [[RawTextFragment]] {
         guard !fragments.isEmpty else { return [] }
         // PDF 页面坐标系 Y 向上增大，按 midY 降序聚类到视觉行后，每行内部严格按 X 升序排列
         let sortedByY = fragments.sorted { $0.bounds.cgRect.midY > $1.bounds.cgRect.midY }
 
         var lines: [[RawTextFragment]] = []
+        var lineMidSums: [CGFloat] = []
         for frag in sortedByY {
-            if var lastLine = lines.last, let anchor = lastLine.first {
-                let tolerance = max(5.0, min(anchor.bounds.height, frag.bounds.height) * 0.65)
-                if abs(frag.bounds.cgRect.midY - anchor.bounds.cgRect.midY) <= tolerance {
+            if var lastLine = lines.last, !lastLine.isEmpty {
+                let avgMidY = lineMidSums[lines.count - 1] / CGFloat(lastLine.count)
+                let minH = min(lastLine[0].bounds.height, frag.bounds.height)
+                let tolerance = max(5.0, min(14.0, minH * 0.65))
+                if abs(frag.bounds.cgRect.midY - avgMidY) <= tolerance {
                     lastLine.append(frag)
                     lines[lines.count - 1] = lastLine
+                    lineMidSums[lines.count - 1] += frag.bounds.cgRect.midY
                     continue
                 }
             }
             lines.append([frag])
+            lineMidSums.append(frag.bounds.cgRect.midY)
         }
         return lines.map { $0.sorted { $0.bounds.x < $1.bounds.x } }
     }
@@ -393,12 +432,12 @@ public enum TextNormalizer {
         var i = 0
         while i < ns.length {
             let ch = ns.character(at: i)
-            let isSpace = UnicodeScalar(ch).map { CharacterSet.whitespaces.contains($0) } ?? false
+            let isSpace = UnicodeScalar(ch).map(isSpaceScalar) ?? false
             let start = i
             if isSpace {
                 while i < ns.length {
                     let c = ns.character(at: i)
-                    let sp = UnicodeScalar(c).map { CharacterSet.whitespaces.contains($0) } ?? false
+                    let sp = UnicodeScalar(c).map(isSpaceScalar) ?? false
                     if !sp { break }
                     i += 1
                 }
@@ -406,7 +445,7 @@ public enum TextNormalizer {
             } else {
                 while i < ns.length {
                     let c = ns.character(at: i)
-                    let sp = UnicodeScalar(c).map { CharacterSet.whitespaces.contains($0) } ?? false
+                    let sp = UnicodeScalar(c).map(isSpaceScalar) ?? false
                     if sp { break }
                     i += 1
                 }

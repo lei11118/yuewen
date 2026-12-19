@@ -493,4 +493,32 @@ final class B2TranslationEngineTests: XCTestCase {
         XCTAssertEqual(extracted.count, 1)
         XCTAssertTrue(extracted[0].sentence.contains("Sentence one"))
     }
+
+    func testLanguageDetectionAvoidsPolishMisclassificationAndSuppressesUninstalledPairs() async {
+        let englishSamples = [
+            "Chapter 5 | Integration",
+            "velocity of an object",
+            "OpenStax Calculus Volume 1",
+            "75dt = 150.",
+            "Using integral notation, we have"
+        ]
+        for sample in englishSamples {
+            XCTAssertEqual(
+                ContextTranslationEngine.detectLanguageCode(for: sample),
+                "en",
+                "纯 ASCII 英文/公式短句不得误判为波兰语或其他小语种: \(sample)"
+            )
+        }
+        XCTAssertEqual(ContextTranslationEngine.detectLanguageCode(for: "微积分与定积分应用"), "zh-Hans")
+        #if canImport(Translation)
+        XCTAssertTrue(SystemTranslationBridge.isSamePrimaryLanguage("zh-Hans", "zh"))
+        XCTAssertFalse(SystemTranslationBridge.isSamePrimaryLanguage("en", "zh-Hans"))
+        let installed = await SystemTranslationBridge.isPairInstalled(sourceLanguage: "en", targetLanguage: "zh-Hans")
+        #if targetEnvironment(simulator)
+        XCTAssertFalse(installed, "模拟器环境无本地模型权重时必须返回 false，严禁弹出下载提示窗")
+        #else
+        _ = installed
+        #endif
+        #endif
+    }
 }

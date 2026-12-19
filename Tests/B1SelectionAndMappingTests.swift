@@ -215,4 +215,52 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let layer = try XCTUnwrap(rawLayer)
         XCTAssertTrue(layer.normalizedText.contains("Cross-Language Reading"))
     }
+
+    func testPDFGluedTextWithoutSpacesPreservesWordsPunctuationAndSymbols() throws {
+        // 1. 连字展开且保留符号
+        XCTAssertEqual(
+            DocumentTextExtractor.normalizeLigaturesPreservingSymbols("\u{FB01}rst \u{FB02}ow (Figure 5.20). 75dt = 150 | we\u{2019}re"),
+            "first flow (Figure 5.20). 75dt = 150 | we\u{2019}re"
+        )
+
+        // 2. 兜底词典 DP 拆分：无间隙粘连长串准确拆开并保留末尾标点，驼峰专名与真实长词保持原样
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("yuewen_glue_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+
+        let glued = RawTextFragment(
+            pageIndex: 0,
+            text: "velocityofanobject.",
+            bounds: PDFPageRect(x: 50, y: 500, width: 140, height: 12),
+            followedByWhitespaceInSource: false
+        )
+        let split = DocumentTextExtractor.splitGluedASCIITokenIfNeeded(glued, dictionaryService: dict)
+        XCTAssertEqual(split.map(\.text), ["velocity", "of", "an", "object", "."])
+
+        let proper = RawTextFragment(pageIndex: 0, text: "OpenStax", bounds: PDFPageRect(x: 50, y: 520, width: 60, height: 12))
+        XCTAssertEqual(DocumentTextExtractor.splitGluedASCIITokenIfNeeded(proper, dictionaryService: dict).map(\.text), ["OpenStax"])
+
+        let realWord = RawTextFragment(pageIndex: 0, text: "disambiguation", bounds: PDFPageRect(x: 50, y: 540, width: 90, height: 12))
+        XCTAssertEqual(DocumentTextExtractor.splitGluedASCIITokenIfNeeded(realWord, dictionaryService: dict).map(\.text), ["disambiguation"])
+
+        // 3. TextNormalizer：宽字母/标点边界按字高双基准准确插入空格，不给紧贴标点插多余空格
+        let frags = [
+            RawTextFragment(pageIndex: 0, text: "Chapter", bounds: PDFPageRect(x: 40, y: 700, width: 42, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "5", bounds: PDFPageRect(x: 85.2, y: 700, width: 7, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "|", bounds: PDFPageRect(x: 95.5, y: 700, width: 3, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "Integration", bounds: PDFPageRect(x: 102, y: 700, width: 58, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "(", bounds: PDFPageRect(x: 40, y: 675, width: 4, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "Figure", bounds: PDFPageRect(x: 44.2, y: 675, width: 34, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "5.20", bounds: PDFPageRect(x: 81.5, y: 675, width: 22, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: ")", bounds: PDFPageRect(x: 103.8, y: 675, width: 4, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: ".", bounds: PDFPageRect(x: 108.0, y: 675, width: 3, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "75dt", bounds: PDFPageRect(x: 120, y: 650, width: 24, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "=", bounds: PDFPageRect(x: 147.2, y: 650, width: 8, height: 12), followedByWhitespaceInSource: false),
+            RawTextFragment(pageIndex: 0, text: "150.", bounds: PDFPageRect(x: 158.5, y: 650, width: 22, height: 12), followedByWhitespaceInSource: false)
+        ]
+        let layer = TextNormalizer.buildPageTextLayer(pageIndex: 0, sourceKind: .nativePDF, fragments: frags, pageWidth: 612)
+        XCTAssertTrue(layer.normalizedText.contains("Chapter 5 | Integration"), "Actual: \(layer.normalizedText)")
+        XCTAssertTrue(layer.normalizedText.contains("(Figure 5.20)."), "Actual: \(layer.normalizedText)")
+        XCTAssertTrue(layer.normalizedText.contains("75dt = 150."), "Actual: \(layer.normalizedText)")
+    }
 }

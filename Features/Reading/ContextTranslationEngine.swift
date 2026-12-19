@@ -240,10 +240,70 @@ public final class ContextTranslationEngine {
     }
 
     public static func detectLanguageCode(for text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "en" }
+
+        var hanCount = 0
+        var kanaCount = 0
+        var hangulCount = 0
+        var asciiLatinCount = 0
+        var accentedLatinCount = 0
+        var cyrillicCount = 0
+        var arabicCount = 0
+
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+                hanCount += 1
+            } else if (0x3040...0x30FF).contains(v) {
+                kanaCount += 1
+            } else if (0xAC00...0xD7AF).contains(v) {
+                hangulCount += 1
+            } else if (0x0400...0x04FF).contains(v) {
+                cyrillicCount += 1
+            } else if (0x0600...0x06FF).contains(v) {
+                arabicCount += 1
+            } else if (0x0041...0x005A).contains(v) || (0x0061...0x007A).contains(v) {
+                asciiLatinCount += 1
+            } else if (0x00C0...0x024F).contains(v) {
+                accentedLatinCount += 1
+            }
+        }
+
+        if kanaCount >= 1 { return "ja" }
+        if hangulCount >= 2 { return "ko" }
+        if hanCount > 0 && hanCount >= asciiLatinCount { return "zh-Hans" }
+
+        let totalLetters = asciiLatinCount + accentedLatinCount + cyrillicCount + arabicCount
+        let isMostlyASCIIEnglish = (totalLetters > 0)
+            && (cyrillicCount == 0 && arabicCount == 0 && accentedLatinCount == 0)
+            && (Double(asciiLatinCount) / Double(totalLetters) >= 0.85)
+
+        // 纯 ASCII 英文/公式短句禁止被 NLLanguageRecognizer 误判为波兰语 (pl) 等小语种
+        if isMostlyASCIIEnglish && asciiLatinCount < 24 {
+            return "en"
+        }
+
         let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        if let dominant = recognizer.dominantLanguage, dominant != .undetermined {
-            return dominant.rawValue
+        recognizer.processString(trimmed)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 4)
+        if isMostlyASCIIEnglish {
+            let enScore = hypotheses[.english] ?? 0
+            if let best = hypotheses.max(by: { $0.value < $1.value }),
+               best.key != .undetermined,
+               best.key != .english,
+               best.value >= 0.92,
+               enScore < 0.08,
+               asciiLatinCount >= 28 {
+                return best.key.rawValue
+            }
+            return "en"
+        }
+
+        if let best = hypotheses.max(by: { $0.value < $1.value }),
+           best.key != .undetermined,
+           best.value >= 0.55 {
+            return best.key.rawValue
         }
         return "en"
     }

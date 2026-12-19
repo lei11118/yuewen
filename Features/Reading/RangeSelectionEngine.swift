@@ -121,7 +121,17 @@ public final class RangeSelectionEngine {
         guard !selectedNorm.isEmpty else { return nil }
 
         let (readingRanges, pageBounds) = layer.resolveSource(forNormalizedRange: normalizedRange)
-        let selectedReading = readingRanges.map { $0.substring(in: layer.readingText) }.joined(separator: " ")
+        var selectedReading = ""
+        for (idx, r) in readingRanges.enumerated() {
+            let piece = r.substring(in: layer.readingText)
+            if idx > 0 {
+                let prev = readingRanges[idx - 1]
+                if r.location > prev.upperBound && !selectedReading.hasSuffix(" ") && !piece.hasPrefix(" ") {
+                    selectedReading.append(" ")
+                }
+            }
+            selectedReading.append(piece)
+        }
 
         let sentenceRange = expandedRange(for: normalizedRange, unit: .sentence, in: layer.normalizedText)
         let sentenceText = sentenceRange.substring(in: layer.normalizedText).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -32,11 +32,11 @@ vertex StrokeVertexOut strokeVertexShader(
 }
 
 fragment float4 strokeFragmentShader(StrokeVertexOut in [[stage_in]]) {
-    // 屏幕空间像素导数抗锯齿：在任意缩放与线宽下稳定提供 1px+ 亚像素平滑羽化，消除锯齿与过虚光晕
+    // 真实屏幕像素导数抗锯齿：移除旧版 0.35pt 下限导致的放大模糊晕边，在任意缩放倍率下恒定 1px 锐利矢量边缘
     float radialDist = length(in.localCoord);
-    float signedDist = radialDist - max(in.halfWidth, 0.25);
-    float aaWidth = max(fwidth(signedDist), 0.35);
-    float edgeAlpha = 1.0 - smoothstep(-aaWidth * 0.55, aaWidth * 0.65, signedDist);
+    float signedDist = radialDist - max(in.halfWidth, 0.05);
+    float aaWidth = max(fwidth(signedDist), 0.001);
+    float edgeAlpha = 1.0 - smoothstep(-aaWidth * 0.5, aaWidth * 0.5, signedDist);
     float outAlpha = in.color.a * edgeAlpha;
     return float4(in.color.rgb * outAlpha, outAlpha);
 }

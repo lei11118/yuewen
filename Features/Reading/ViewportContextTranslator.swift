@@ -395,11 +395,15 @@ public final class ViewportContextTranslator {
         pageIndicesBySentence: [String: Int],
         targetLanguage: String
     ) async {
-        var pendingSystemTexts: [String] = []
+        var pendingByLanguage: [String: [String]] = [:]
+        var languageOrder: [String] = []
 
         for sent in sentences.prefix(12) {
             guard isTranslatableForeignSentence(sent, targetLanguage: targetLanguage) else { continue }
             let src = ContextTranslationEngine.detectLanguageCode(for: sent)
+            if src.lowercased().split(separator: "-").first == targetLanguage.lowercased().split(separator: "-").first {
+                continue
+            }
             let keyInput = sentenceCacheKeyInput(sentence: sent, sourceLanguage: src, targetLanguage: targetLanguage)
             if let disk = await cacheStore.read(keyInput: keyInput) {
                 let clean = disk.primaryTranslation.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -414,49 +418,64 @@ public final class ViewportContextTranslator {
                     continue
                 }
             }
-            pendingSystemTexts.append(sent)
+            if pendingByLanguage[src] == nil {
+                languageOrder.append(src)
+                pendingByLanguage[src] = []
+            }
+            pendingByLanguage[src]?.append(sent)
         }
 
-        guard !pendingSystemTexts.isEmpty else { return }
-        let srcLang = ContextTranslationEngine.detectLanguageCode(for: pendingSystemTexts[0])
+        guard !languageOrder.isEmpty else { return }
 
         #if canImport(Translation)
         if let bridge = directProvider as? SystemTranslationBridge {
-            if let translatedList = try? await bridge.translateBatch(
-                texts: pendingSystemTexts,
-                sourceLanguage: srcLang,
-                targetLanguage: targetLanguage
-            ) {
-                for (orig, trans) in zip(pendingSystemTexts, translatedList) {
-                    let clean = trans.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !clean.isEmpty else { continue }
-                    storeCached(
-                        sentence: orig,
-                        translation: clean,
-                        documentFingerprint: documentFingerprint,
-                        pageIndex: pageIndicesBySentence[orig] ?? 0,
-                        targetLanguage: targetLanguage
-                    )
-                    let k = sentenceCacheKeyInput(sentence: orig, sourceLanguage: srcLang, targetLanguage: targetLanguage)
-                    await cacheStore.write(
-                        CachedTranslationRecord(primaryTranslation: clean, modeRaw: TranslationMode.basicDirect.rawValue, engineDisplayName: "系统本地翻译"),
-                        for: k
-                    )
+            for srcLang in languageOrder {
+                guard !Task.isCancelled,
+                      let groupTexts = pendingByLanguage[srcLang],
+                      !groupTexts.isEmpty else { continue }
+                // 仅当系统语言包已真实安装在设备本机 (.installed) 时才调用整句批译，避免触发系统下载弹窗
+                guard await SystemTranslationBridge.isPairInstalled(sourceLanguage: srcLang, targetLanguage: targetLanguage) else {
+                    continue
+                }
+                if let translatedList = try? await bridge.translateBatch(
+                    texts: groupTexts,
+                    sourceLanguage: srcLang,
+                    targetLanguage: targetLanguage
+                ) {
+                    for (orig, trans) in zip(groupTexts, translatedList) {
+                        let clean = trans.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty else { continue }
+                        storeCached(
+                            sentence: orig,
+                            translation: clean,
+                            documentFingerprint: documentFingerprint,
+                            pageIndex: pageIndicesBySentence[orig] ?? 0,
+                            targetLanguage: targetLanguage
+                        )
+                        let k = sentenceCacheKeyInput(sentence: orig, sourceLanguage: srcLang, targetLanguage: targetLanguage)
+                        await cacheStore.write(
+                            CachedTranslationRecord(primaryTranslation: clean, modeRaw: TranslationMode.basicDirect.rawValue, engineDisplayName: "系统本地翻译"),
+                            for: k
+                        )
+                    }
                 }
             }
             return
         }
         #endif
 
-        for orig in pendingSystemTexts {
-            guard !Task.isCancelled else { break }
-            _ = await resolveSentenceTranslationOnDemand(
-                sentence: orig,
-                sourceLanguage: srcLang,
-                targetLanguage: targetLanguage,
-                documentFingerprint: documentFingerprint,
-                pageIndex: pageIndicesBySentence[orig] ?? 0
-            )
+        for srcLang in languageOrder {
+            guard let groupTexts = pendingByLanguage[srcLang] else { continue }
+            for orig in groupTexts {
+                guard !Task.isCancelled else { break }
+                _ = await resolveSentenceTranslationOnDemand(
+                    sentence: orig,
+                    sourceLanguage: srcLang,
+                    targetLanguage: targetLanguage,
+                    documentFingerprint: documentFingerprint,
+                    pageIndex: pageIndicesBySentence[orig] ?? 0
+                )
+            }
         }
     }
 

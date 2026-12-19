@@ -170,6 +170,13 @@ public final class PencilCanvasView: UIView {
         return brushHexColor
     }
 
+    public var isRenderingDelegatedToStage: Bool = false {
+        didSet {
+            guard oldValue != isRenderingDelegatedToStage else { return }
+            scheduleRender()
+        }
+    }
+
     public func setExternalLiveStroke(_ stroke: StrokeRecord?, predictedTail: [TransientPredictedSample] = []) {
         renderer.activeStroke = stroke
         renderer.predictedTail = predictedTail
@@ -210,6 +217,7 @@ public final class PencilCanvasView: UIView {
     private var isDraggingSelectedStrokes = false
     private var recordedSamples: [RawTouchSample] = []
     private var lastLayoutSize: CGSize = .zero
+    private var lastRequestedZoomScale: CGFloat = 1.0
 
     public init(
         pageIndex: Int = 0,
@@ -283,6 +291,12 @@ public final class PencilCanvasView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        updateRenderZoomScale(lastRequestedZoomScale)
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.size.width > 1, bounds.size.height > 1 else { return }
@@ -299,10 +313,18 @@ public final class PencilCanvasView: UIView {
     }
 
     public func updateRenderZoomScale(_ zoomScale: CGFloat) {
-        let baseScale = window?.screen.scale ?? UIScreen.main.scale
-        let targetScale = min(6.0, max(baseScale, baseScale * max(1.0, zoomScale)))
-        if abs(mtkView.contentScaleFactor - targetScale) > 0.25 {
+        lastRequestedZoomScale = max(1.0, zoomScale)
+        let baseScale = window?.windowScene?.screen.scale ?? traitCollection.displayScale
+        let resolvedBase = max(1.0, baseScale)
+        let maxDim: CGFloat = 6144
+        let pageMaxEdge = max(1.0, max(pageMediaBounds.width, pageMediaBounds.height))
+        let safeScaleCap = max(resolvedBase, maxDim / pageMaxEdge)
+        let targetScale = min(safeScaleCap, max(resolvedBase, resolvedBase * lastRequestedZoomScale))
+        if abs(mtkView.contentScaleFactor - targetScale) > 0.1 {
             mtkView.contentScaleFactor = targetScale
+            if let metalLayer = mtkView.layer as? CAMetalLayer {
+                metalLayer.contentsScale = targetScale
+            }
             renderer.invalidateCommittedCache()
             scheduleRender()
         }
@@ -594,6 +616,13 @@ public final class PencilCanvasView: UIView {
     }
 
     private func scheduleRender() {
+        if isRenderingDelegatedToStage {
+            mtkView.isHidden = true
+            renderer.releaseOffscreenResources()
+            fallbackView?.isHidden = true
+            return
+        }
+
         let hasContent = !renderer.committedStrokes.isEmpty
             || activeStroke != nil
             || !renderer.predictedTail.isEmpty

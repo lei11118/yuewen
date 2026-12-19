@@ -122,7 +122,40 @@ final class B3StrokeEngineTests: XCTestCase {
             let renderer = MetalStrokeRenderer()
             XCTAssertNotNil(device)
             XCTAssertTrue(renderer.isMetalAvailable, "Metal Shader 与渲染管线必须能在 Apple Silicon 环境中成功编译加载")
+            let stageInk = ViewportVectorInkView(frame: CGRect(x: 0, y: 0, width: 1024, height: 1366))
+            XCTAssertTrue(stageInk.isMetalReady, "视口原生分辨率纯矢量渲染器必须正常编译挂载 Metal 管线")
         }
+    }
+
+    func testLosslessStrokePreservesSubPixelSamplesRawForceAndZoomScale() {
+        let samples = [
+            RawTouchSample(point: PDFPagePoint(x: 100.00, y: 100.00), timestamp: 0.00, force: 0.15),
+            RawTouchSample(point: PDFPagePoint(x: 100.05, y: 100.04), timestamp: 0.01, force: 0.95),
+            RawTouchSample(point: PDFPagePoint(x: 100.12, y: 100.09), timestamp: 0.02, force: 0.20),
+            RawTouchSample(point: PDFPagePoint(x: 105.00, y: 102.00), timestamp: 0.03, force: 0.80)
+        ]
+
+        let nodes1x = StrokeGeometryBuilder.buildDenseCurveNodes(
+            samples: samples,
+            brush: .neutralPen,
+            baseWidth: 2.0,
+            widthScale: 1.0,
+            pointConverter: { $0.cgPoint }
+        )
+        // 验证 <0.25pt 的精细笔触采样点被完整保留（绝不丢点压缩）
+        XCTAssertTrue(nodes1x.contains { hypot($0.pt.x - 100.05, $0.pt.y - 100.04) < 0.001 })
+        XCTAssertTrue(nodes1x.contains { hypot($0.pt.x - 100.12, $0.pt.y - 100.09) < 0.001 })
+
+        // 验证 4× 放大下视口矢量节点坐标与线宽严格等比放大，无压缩变形
+        let nodes4x = StrokeGeometryBuilder.buildDenseCurveNodes(
+            samples: samples,
+            brush: .neutralPen,
+            baseWidth: 2.0,
+            widthScale: 4.0,
+            pointConverter: { CGPoint(x: $0.x * 4.0, y: $0.y * 4.0) }
+        )
+        XCTAssertEqual(nodes4x.first!.halfWidth, nodes1x.first!.halfWidth * 4.0, accuracy: 0.01)
+        XCTAssertEqual(nodes4x.last!.halfWidth, nodes1x.last!.halfWidth * 4.0, accuracy: 0.01)
     }
 
     func testPencilCanvasGestureTouchRoutingAndNonNilHitTest() {

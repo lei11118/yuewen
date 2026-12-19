@@ -555,3 +555,365 @@ public final class MetalStrokeRenderer: NSObject, MTKViewDelegate {
         return try? device.makeRenderPipelineState(descriptor: desc)
     }
 }
+
+/// 视口原生物理像素分辨率纯矢量墨迹视图：
+/// - 始终锁定物理屏幕 1:1 分辨率（绝不随 PDF 放大而拉伸模糊或压缩），固定 ~22MB 显存上限兼容 1×~50× 任意倍率缩放；
+/// - 书写中实时态与抬笔提交态共用完全一致的 GPU 矢量三角网及荧光笔 `.max` 零重叠遮罩管线。
+@MainActor
+public final class ViewportVectorInkView: MTKView, MTKViewDelegate {
+    public struct RenderStrokeEntry {
+        public let stroke: StrokeRecord
+        public let isSelected: Bool
+        public let widthScale: CGFloat
+        public let pageToView: (PDFPagePoint) -> CGPoint
+
+        public init(
+            stroke: StrokeRecord,
+            isSelected: Bool,
+            widthScale: CGFloat,
+            pageToView: @escaping (PDFPagePoint) -> CGPoint
+        ) {
+            self.stroke = stroke
+            self.isSelected = isSelected
+            self.widthScale = widthScale
+            self.pageToView = pageToView
+        }
+    }
+
+    public var frameEntriesProvider: (() -> [RenderStrokeEntry])?
+
+    private let metalDevice: MTLDevice?
+    private let commandQueue: MTLCommandQueue?
+    private let strokePipeline: MTLRenderPipelineState?
+    private let maxBlendPipeline: MTLRenderPipelineState?
+    private let tintedBlitPipeline: MTLRenderPipelineState?
+    private var highlighterMaskTexture: MTLTexture?
+    private var maskPixelSize: CGSize = .zero
+
+    public var isMetalReady: Bool {
+        metalDevice != nil && commandQueue != nil && strokePipeline != nil && maxBlendPipeline != nil && tintedBlitPipeline != nil
+    }
+
+    public init(frame: CGRect = .zero) {
+        let dev = MTLCreateSystemDefaultDevice()
+        self.metalDevice = dev
+        self.commandQueue = dev?.makeCommandQueue()
+
+        if let dev, let library = dev.makeDefaultLibrary() {
+            let format: MTLPixelFormat = .bgra8Unorm
+            self.strokePipeline = Self.makePipeline(device: dev, library: library, vName: "strokeVertexShader", fName: "strokeFragmentShader", pixelFormat: format, blendMax: false)
+            self.maxBlendPipeline = Self.makePipeline(device: dev, library: library, vName: "strokeVertexShader", fName: "strokeFragmentShader", pixelFormat: format, blendMax: true)
+            self.tintedBlitPipeline = Self.makePipeline(device: dev, library: library, vName: "blitQuadVertexShader", fName: "blitTintedLayerFragmentShader", pixelFormat: format, blendMax: false)
+        } else {
+            self.strokePipeline = nil
+            self.maxBlendPipeline = nil
+            self.tintedBlitPipeline = nil
+        }
+
+        super.init(frame: frame, device: dev)
+        isOpaque = false
+        backgroundColor = .clear
+        clearColor = MTLClearColorMake(0, 0, 0, 0)
+        colorPixelFormat = .bgra8Unorm
+        preferredFramesPerSecond = 120
+        isPaused = true
+        enableSetNeedsDisplay = true
+        isHidden = true
+        isUserInteractionEnabled = false
+        if let metalLayer = layer as? CAMetalLayer {
+            metalLayer.isOpaque = false
+            metalLayer.presentsWithTransaction = false
+        }
+        delegate = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        refreshBackingScale()
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        refreshBackingScale()
+    }
+
+    public func refreshBackingScale() {
+        let scale = max(1.0, window?.windowScene?.screen.scale ?? traitCollection.displayScale)
+        if abs(contentScaleFactor - scale) > 0.05 {
+            contentScaleFactor = scale
+            if let metalLayer = layer as? CAMetalLayer {
+                metalLayer.contentsScale = scale
+            }
+        }
+    }
+
+    public func requestFrame(hasContent: Bool) {
+        if !hasContent {
+            isHidden = true
+            highlighterMaskTexture = nil
+            maskPixelSize = .zero
+            return
+        }
+        guard isMetalReady else {
+            isHidden = true
+            return
+        }
+        refreshBackingScale()
+        isHidden = false
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        setNeedsDisplay()
+    }
+
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        let target = CGSize(width: max(1, floor(size.width)), height: max(1, floor(size.height)))
+        if target != maskPixelSize {
+            highlighterMaskTexture = nil
+            maskPixelSize = .zero
+        }
+    }
+
+    public func draw(in view: MTKView) {
+        guard let metalDevice,
+              let commandQueue,
+              let strokePipeline,
+              let maxBlendPipeline,
+              let tintedBlitPipeline,
+              bounds.width > 1,
+              bounds.height > 1,
+              drawableSize.width >= 1,
+              drawableSize.height >= 1 else {
+            return
+        }
+
+        let entries = frameEntriesProvider?() ?? []
+        guard !entries.isEmpty else {
+            isHidden = true
+            highlighterMaskTexture = nil
+            maskPixelSize = .zero
+            return
+        }
+
+        let viewportSize = SIMD2<Float>(Float(bounds.width), Float(bounds.height))
+        let screenAA = Float(1.15 / max(1.0, contentScaleFactor))
+        let safeCullRect = bounds.insetBy(dx: -48, dy: -48)
+
+        var opaqueVerts: [StrokeMetalVertex] = []
+        var highlighterVerts: [(verts: [StrokeMetalVertex], color: SIMD4<Float>)] = []
+
+        for entry in entries {
+            let stroke = entry.stroke
+            guard !stroke.samples.isEmpty else { continue }
+
+            // 视口快速裁剪：完全在屏幕外的笔迹直接跳过三角剖分
+            let bb = stroke.boundingRect
+            let p0 = entry.pageToView(PDFPagePoint(x: bb.minX, y: bb.minY))
+            let p1 = entry.pageToView(PDFPagePoint(x: bb.maxX, y: bb.minY))
+            let p2 = entry.pageToView(PDFPagePoint(x: bb.minX, y: bb.maxY))
+            let p3 = entry.pageToView(PDFPagePoint(x: bb.maxX, y: bb.maxY))
+            let minX = min(min(p0.x, p1.x), min(p2.x, p3.x))
+            let maxX = max(max(p0.x, p1.x), max(p2.x, p3.x))
+            let minY = min(min(p0.y, p1.y), min(p2.y, p3.y))
+            let maxY = max(max(p0.y, p1.y), max(p2.y, p3.y))
+            let pad = max(8.0, stroke.baseWidth * entry.widthScale * 4.5)
+            let screenRect = CGRect(x: minX - pad, y: minY - pad, width: (maxX - minX) + pad * 2, height: (maxY - minY) + pad * 2)
+            guard screenRect.intersects(safeCullRect) else { continue }
+
+            let baseColor = StrokeGeometryBuilder.simdColor(hex: stroke.hexColor, alpha: stroke.alpha)
+            let finalColor = entry.isSelected ? SIMD4<Float>(0.15, 0.45, 0.98, max(0.75, baseColor.w)) : baseColor
+            let finalBaseWidth = entry.isSelected ? stroke.baseWidth * 1.2 : stroke.baseWidth
+
+            if stroke.brush == .highlighter {
+                let verts = StrokeGeometryBuilder.buildTriangleVertices(
+                    samples: stroke.samples,
+                    predictedTail: [],
+                    translationOffset: stroke.translationOffset,
+                    brush: .highlighter,
+                    baseWidth: finalBaseWidth,
+                    widthScale: entry.widthScale,
+                    aaPadding: screenAA,
+                    colorSIMD: SIMD4<Float>(1, 1, 1, 1),
+                    pointConverter: entry.pageToView
+                )
+                if !verts.isEmpty {
+                    highlighterVerts.append((verts, finalColor))
+                }
+            } else {
+                let verts = StrokeGeometryBuilder.buildTriangleVertices(
+                    samples: stroke.samples,
+                    predictedTail: [],
+                    translationOffset: stroke.translationOffset,
+                    brush: stroke.brush,
+                    baseWidth: finalBaseWidth,
+                    widthScale: entry.widthScale,
+                    aaPadding: screenAA,
+                    colorSIMD: finalColor,
+                    pointConverter: entry.pageToView
+                )
+                opaqueVerts.append(contentsOf: verts)
+            }
+        }
+
+        if opaqueVerts.isEmpty && highlighterVerts.isEmpty {
+            if let renderPass = currentRenderPassDescriptor,
+               let drawable = currentDrawable,
+               let cmd = commandQueue.makeCommandBuffer() {
+                renderPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+                renderPass.colorAttachments[0].loadAction = .clear
+                renderPass.colorAttachments[0].storeAction = .store
+                if let enc = cmd.makeRenderCommandEncoder(descriptor: renderPass) {
+                    enc.endEncoding()
+                }
+                cmd.present(drawable)
+                cmd.commit()
+            }
+            return
+        }
+
+        if !highlighterVerts.isEmpty {
+            let needSize = CGSize(width: max(1, floor(drawableSize.width)), height: max(1, floor(drawableSize.height)))
+            if highlighterMaskTexture == nil || maskPixelSize != needSize {
+                let desc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: colorPixelFormat,
+                    width: max(1, Int(needSize.width)),
+                    height: max(1, Int(needSize.height)),
+                    mipmapped: false
+                )
+                desc.usage = [.renderTarget, .shaderRead]
+                desc.storageMode = .private
+                highlighterMaskTexture = metalDevice.makeTexture(descriptor: desc)
+                maskPixelSize = needSize
+            }
+        } else {
+            highlighterMaskTexture = nil
+            maskPixelSize = .zero
+        }
+
+        guard let renderPass = currentRenderPassDescriptor,
+              let drawable = currentDrawable,
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
+            return
+        }
+
+        // 1. 先逐笔以 `.max` 写入全屏原生分辨率遮罩通道并统一着墨叠加，保持荧光笔零重叠
+        var preparedHighlightPasses: [(buffer: MTLBuffer, count: Int, color: SIMD4<Float>)] = []
+        if let maskTex = highlighterMaskTexture {
+            for item in highlighterVerts {
+                let byteCount = item.verts.count * MemoryLayout<StrokeMetalVertex>.stride
+                let buf = item.verts.withUnsafeBytes { raw -> MTLBuffer? in
+                    guard let base = raw.baseAddress else { return nil }
+                    return metalDevice.makeBuffer(bytes: base, length: byteCount, options: .storageModeShared)
+                }
+                if let buf {
+                    preparedHighlightPasses.append((buf, item.verts.count, item.color))
+                }
+                _ = maskTex
+            }
+        }
+
+        let opaqueBuffer: MTLBuffer? = {
+            guard !opaqueVerts.isEmpty else { return nil }
+            let byteCount = opaqueVerts.count * MemoryLayout<StrokeMetalVertex>.stride
+            return opaqueVerts.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return nil }
+                return metalDevice.makeBuffer(bytes: base, length: byteCount, options: .storageModeShared)
+            }
+        }()
+
+        // 若包含荧光笔，先将主通道清屏，再逐笔渲染遮罩并 tinted blit（避免荧光笔彼此破坏或内部折痕叠黑）
+        if let maskTex = highlighterMaskTexture, !preparedHighlightPasses.isEmpty {
+            renderPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+            renderPass.colorAttachments[0].loadAction = .clear
+            renderPass.colorAttachments[0].storeAction = .store
+            if let clearEnc = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
+                clearEnc.endEncoding()
+            }
+
+            for pass in preparedHighlightPasses {
+                let maskPass = MTLRenderPassDescriptor()
+                maskPass.colorAttachments[0].texture = maskTex
+                maskPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+                maskPass.colorAttachments[0].loadAction = .clear
+                maskPass.colorAttachments[0].storeAction = .store
+                if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: maskPass) {
+                    enc.setRenderPipelineState(maxBlendPipeline)
+                    var vp = viewportSize
+                    enc.setVertexBuffer(pass.buffer, offset: 0, index: 0)
+                    enc.setVertexBytes(&vp, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: pass.count)
+                    enc.endEncoding()
+                }
+
+                renderPass.colorAttachments[0].loadAction = .load
+                renderPass.colorAttachments[0].storeAction = .store
+                if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
+                    enc.setRenderPipelineState(tintedBlitPipeline)
+                    enc.setFragmentTexture(maskTex, index: 0)
+                    var tint = pass.color
+                    enc.setFragmentBytes(&tint, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+                    enc.endEncoding()
+                }
+            }
+
+            renderPass.colorAttachments[0].loadAction = .load
+            renderPass.colorAttachments[0].storeAction = .store
+        } else {
+            renderPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+            renderPass.colorAttachments[0].loadAction = .clear
+            renderPass.colorAttachments[0].storeAction = .store
+        }
+
+        if let opaqueBuffer, !opaqueVerts.isEmpty,
+           let enc = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
+            enc.setRenderPipelineState(strokePipeline)
+            var vp = viewportSize
+            enc.setVertexBuffer(opaqueBuffer, offset: 0, index: 0)
+            enc.setVertexBytes(&vp, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: opaqueVerts.count)
+            enc.endEncoding()
+        }
+
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+    }
+
+    private static func makePipeline(
+        device: MTLDevice,
+        library: MTLLibrary,
+        vName: String,
+        fName: String,
+        pixelFormat: MTLPixelFormat,
+        blendMax: Bool
+    ) -> MTLRenderPipelineState? {
+        guard let vfn = library.makeFunction(name: vName),
+              let ffn = library.makeFunction(name: fName) else {
+            return nil
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vfn
+        desc.fragmentFunction = ffn
+        desc.colorAttachments[0].pixelFormat = pixelFormat
+        desc.colorAttachments[0].isBlendingEnabled = true
+        if blendMax {
+            desc.colorAttachments[0].rgbBlendOperation = .max
+            desc.colorAttachments[0].alphaBlendOperation = .max
+            desc.colorAttachments[0].sourceRGBBlendFactor = .one
+            desc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            desc.colorAttachments[0].destinationRGBBlendFactor = .one
+            desc.colorAttachments[0].destinationAlphaBlendFactor = .one
+        } else {
+            desc.colorAttachments[0].rgbBlendOperation = .add
+            desc.colorAttachments[0].alphaBlendOperation = .add
+            desc.colorAttachments[0].sourceRGBBlendFactor = .one
+            desc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        return try? device.makeRenderPipelineState(descriptor: desc)
+    }
+}

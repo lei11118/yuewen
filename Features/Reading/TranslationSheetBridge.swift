@@ -23,25 +23,56 @@ public final class SystemTranslationBridge: ObservableObject, DirectTranslationP
     private var pendingQueue: [PendingBatchJob] = []
     private var configuredSourceIdentifier: String?
     private var configuredTargetIdentifier: String?
+    private static var pairInstalledCache: [String: (installed: Bool, checkedAt: Date)] = [:]
 
     public init() {}
+
+    /// 严格检查本地语言包是否「已安装 (.installed)」：
+    /// 绝不为未安装的 `.supported` 语言对自动设置 `TranslationSession.Configuration`，彻底杜绝系统「所需下载」弹窗反复打断阅读。
+    public static func isPairInstalled(sourceLanguage: String, targetLanguage: String) async -> Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        if isSamePrimaryLanguage(sourceLanguage, targetLanguage) {
+            return false
+        }
+        let cacheKey = "\(sourceLanguage.lowercased())->\(targetLanguage.lowercased())"
+        let now = Date()
+        if let hit = pairInstalledCache[cacheKey], now.timeIntervalSince(hit.checkedAt) < 30.0 {
+            return hit.installed
+        }
+        let source = Locale.Language(identifier: sourceLanguage)
+        let target = Locale.Language(identifier: targetLanguage)
+        let availability = LanguageAvailability()
+        let status = await availability.status(from: source, to: target)
+        let installed = (status == .installed)
+        pairInstalledCache[cacheKey] = (installed, now)
+        return installed
+        #endif
+    }
+
+    public static func invalidateAvailabilityCache() {
+        pairInstalledCache.removeAll()
+    }
+
+    public static func isSamePrimaryLanguage(_ a: String, _ b: String) -> Bool {
+        let pa = a.lowercased().split(separator: "-").first.map(String.init) ?? a.lowercased()
+        let pb = b.lowercased().split(separator: "-").first.map(String.init) ?? b.lowercased()
+        return !pa.isEmpty && pa == pb
+    }
 
     public func translateDirectly(text: String, sourceLanguage: String, targetLanguage: String) async throws -> String {
         let results = try await translateBatch(texts: [text], sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
         return results.first ?? ""
     }
 
-    /// 批量翻译当前屏幕可见句子集合：单次系统 TranslationSession 并发吞吐整屏可见语境。
+    /// 批量翻译当前屏幕可见句子集合：仅在源/目标语言包均已本机安装 (.installed) 时唤起系统 TranslationSession，永不弹出下载提示窗。
     public func translateBatch(texts: [String], sourceLanguage: String, targetLanguage: String) async throws -> [String] {
         guard !texts.isEmpty else { return [] }
         #if targetEnvironment(simulator)
         throw DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
         #else
-        let source = Locale.Language(identifier: sourceLanguage)
-        let target = Locale.Language(identifier: targetLanguage)
-        let availability = LanguageAvailability()
-        let status = await availability.status(from: source, to: target)
-        guard status != .unsupported else {
+        guard await Self.isPairInstalled(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage) else {
             throw DirectTranslationFallbackError.requiresPhysicalDeviceTranslationSession
         }
 
