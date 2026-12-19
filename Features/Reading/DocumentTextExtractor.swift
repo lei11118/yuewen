@@ -251,7 +251,7 @@ public final class DocumentTextExtractor {
     }
 
     /// 仅展开常见印刷连字（ﬁ/ﬂ/ﬀ/ﬃ/ﬄ 等），把 PUA 项目符号标准化为 `•`，并完整保留全部数学符号、引号、括号、标点与数字细节。
-    public static func normalizeLigaturesPreservingSymbols(_ text: String) -> String {
+    nonisolated public static func normalizeLigaturesPreservingSymbols(_ text: String) -> String {
         text
             .replacingOccurrences(of: "\u{FB00}", with: "ff")
             .replacingOccurrences(of: "\u{FB01}", with: "fi")
@@ -271,7 +271,7 @@ public final class DocumentTextExtractor {
     }
 
     /// 统一后处理管道（原生文字层与 OCR 共用）：展开连字、切分项目符号与数字粘连、并按词典 DP 拆分破损无空格长串。
-    public static func postProcessExtractedFragments(
+    nonisolated public static func postProcessExtractedFragments(
         _ fragments: [RawTextFragment],
         dictionaryService: DictionaryDatabaseService = .shared
     ) -> [RawTextFragment] {
@@ -301,7 +301,7 @@ public final class DocumentTextExtractor {
 
     /// 切分常见 OCR / 表格 PDF / TeX 无空格文字层粘连边界（如 `•Tablecompletion`、`1Greatplacestobe`、`Part1`、`triangles:onefrom`、`line.Using`），
     /// 保留独立项目符号、小数点 `5.19`、缩写 `e.g.`、撇号缩写 `we're`、连字符复合词 `x-axis` 与数字细节。
-    public static func splitMixedBoundaryTokens(_ fragment: RawTextFragment) -> [RawTextFragment] {
+    nonisolated public static func splitMixedBoundaryTokens(_ fragment: RawTextFragment) -> [RawTextFragment] {
         let text = fragment.text
         let groups = splitBoundaryGroups(in: text, trailingSpaceAtEnd: fragment.followedByWhitespaceInSource)
         guard groups.count > 1 else { return [fragment] }
@@ -333,15 +333,15 @@ public final class DocumentTextExtractor {
         return out
     }
 
-    private static let boundaryBullets: Set<Character> = ["•", "▪", "◦", "●", "‣", "➢", "✓"]
-    private static let boundarySplitPunct: Set<Character> = [":", ";", ",", "!", "?", "(", ")", "[", "]", "{", "}", "|", "/", "=", "+", "—", "–", "“", "”", "‘", "\"", "<", ">"]
-    private static let boundaryClosingTrailSpacePunct: Set<Character> = [":", ";", ",", "!", "?", ")", "]", "}"]
-    private static let boundaryKeywordsBeforeDigit: Set<String> = [
+    nonisolated private static let boundaryBullets: Set<Character> = ["•", "▪", "◦", "●", "‣", "➢", "✓"]
+    nonisolated private static let boundarySplitPunct: Set<Character> = [":", ";", ",", "!", "?", "(", ")", "[", "]", "{", "}", "|", "/", "=", "+", "—", "–", "“", "”", "‘", "\"", "<", ">"]
+    nonisolated private static let boundaryClosingTrailSpacePunct: Set<Character> = [":", ";", ",", "!", "?", ")", "]", "}"]
+    nonisolated private static let boundaryKeywordsBeforeDigit: Set<String> = [
         "part", "unit", "chapter", "section", "page", "fig", "figure",
         "table", "reading", "listening", "speaking", "task", "test"
     ]
 
-    private static func splitBoundaryGroups(in text: String, trailingSpaceAtEnd: Bool) -> [(text: String, trailedBySpace: Bool)] {
+    nonisolated private static func splitBoundaryGroups(in text: String, trailingSpaceAtEnd: Bool) -> [(text: String, trailedBySpace: Bool)] {
         guard text.count >= 2 else { return [(text, trailingSpaceAtEnd)] }
         let chars = Array(text)
         let n = chars.count
@@ -668,17 +668,17 @@ public final class DocumentTextExtractor {
         return out
     }
 
-    private static let nonWordAffixes: Set<String> = [
+    nonisolated private static let nonWordAffixes: Set<String> = [
         "tion", "sion", "ment", "ness", "able", "ible", "ing", "ed", "er", "est",
         "ity", "ous", "ive", "ful", "less", "pre", "sub", "non", "trans", "dis", "mis", "un", "re"
     ]
 
-    private static let validTwoLetterEnglishWords: Set<String> = [
+    nonisolated private static let validTwoLetterEnglishWords: Set<String> = [
         "am", "an", "as", "at", "be", "by", "do", "go", "he", "hi", "if", "in", "is", "it",
         "me", "my", "no", "of", "on", "or", "ox", "pi", "so", "to", "up", "us", "we", "vs", "id"
     ]
 
-    private static let coreHighFrequencyWords: Set<String> = [
+    nonisolated private static let coreHighFrequencyWords: Set<String> = [
         "the", "and", "for", "that", "this", "with", "you", "not", "are", "from", "have", "one",
         "all", "were", "when", "can", "there", "use", "using", "your", "how", "said", "each",
         "she", "which", "their", "time", "will", "way", "about", "many", "then", "them", "write",
@@ -704,12 +704,12 @@ public final class DocumentTextExtractor {
         "although", "though"
     ]
 
-    private static let camelBoundaryRegex: NSRegularExpression? = try? NSRegularExpression(
+    nonisolated private static let camelBoundaryRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z]+"
     )
 
     /// 对纯 ASCII 字母串做词典学术频次加权 DP 拆分（或超长驼峰标题切分），返回各词在 `text` 内的字符索引区间。
-    private static func splitASCIIWordRangesIfGlued(
+    nonisolated private static func splitASCIIWordRangesIfGlued(
         _ text: String,
         dictionaryService: DictionaryDatabaseService
     ) -> [Range<Int>]? {
@@ -746,7 +746,7 @@ public final class DocumentTextExtractor {
         return splitLowerOrTitleCaseASCII(text, dictionaryService: dictionaryService)
     }
 
-    private static func splitLowerOrTitleCaseASCII(
+    nonisolated private static func splitLowerOrTitleCaseASCII(
         _ text: String,
         dictionaryService: DictionaryDatabaseService
     ) -> [Range<Int>]? {
@@ -823,7 +823,7 @@ public final class DocumentTextExtractor {
 
     /// 兜底防粘连拆分：针对少数把整行字母无间隙压成单个 PDF/OCR 操作符的破损流，
     /// 结合词典学术频次加权 DP 拆分并保留首尾标点细节；保护短驼峰专名（OpenStax / PDFKit）与合法生僻词。
-    public static func splitGluedASCIITokenIfNeeded(
+    nonisolated public static func splitGluedASCIITokenIfNeeded(
         _ fragment: RawTextFragment,
         dictionaryService: DictionaryDatabaseService = .shared
     ) -> [RawTextFragment] {
