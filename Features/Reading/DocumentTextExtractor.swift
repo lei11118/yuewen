@@ -268,7 +268,13 @@ public final class DocumentTextExtractor {
                 budget: &perCharQueryBudget
             ), !visualSplit.isEmpty {
                 for frag in visualSplit {
-                    fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(frag))
+                    let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
+                        || fragments.last?.text.hasSuffix("\u{00AD}") == true
+                    if prevEndedHyphen {
+                        fragments.append(frag)
+                    } else {
+                        fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(frag))
+                    }
                 }
                 return
             }
@@ -286,7 +292,13 @@ public final class DocumentTextExtractor {
                     bounds: PDFPageRect(rect),
                     followedByWhitespaceInSource: trailingSpace
                 )
-                fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(baseFrag))
+                let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
+                    || fragments.last?.text.hasSuffix("\u{00AD}") == true
+                if prevEndedHyphen {
+                    fragments.append(baseFrag)
+                } else {
+                    fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(baseFrag))
+                }
             }
         }
 
@@ -342,8 +354,8 @@ public final class DocumentTextExtractor {
         guard clusters.count >= 2 else { return nil }
 
         let sortedHeights = clusters.map(\.rect.height).sorted()
-        let medianH = sortedHeights[sortedHeights.count / 2]
-        let refH = max(6.0, medianH)
+        let p85Index = min(sortedHeights.count - 1, Int(Double(sortedHeights.count - 1) * 0.85))
+        let refH = max(8.0, sortedHeights[p85Index])
 
         var out: [RawTextFragment] = []
         var curText = clusters[0].text
@@ -358,7 +370,7 @@ public final class DocumentTextExtractor {
             let gap = cur.rect.minX - prev.rect.maxX
 
             let isTightPunct = TextNormalizer.isGluedPunctuationPair(prev: prev.text, next: cur.text)
-            let gapThreshold = isTightPunct ? max(1.8, refH * 0.28) : max(0.85, refH * 0.135)
+            let gapThreshold = isTightPunct ? max(1.8, refH * 0.28) : max(1.2, refH * 0.16)
             let hasVisualSpaceGap = !lineBreak && !columnWrap && (gap > gapThreshold)
 
             if lineBreak || columnWrap || hasVisualSpaceGap {
@@ -422,6 +434,10 @@ public final class DocumentTextExtractor {
         let lower = text.lowercased()
         let lowerChars = Array(lower)
         let n = lowerChars.count
+        let nonWordAffixes: Set<String> = [
+            "tion", "sion", "ment", "ness", "able", "ible", "ing", "ed", "er", "est",
+            "ity", "ous", "ive", "ful", "less", "pre", "sub", "non", "trans", "dis", "mis", "un", "re"
+        ]
         let inf = -1_000_000.0
         var dp = [Double](repeating: inf, count: n + 1)
         var back = [Int](repeating: -1, count: n + 1)
@@ -433,12 +449,13 @@ public final class DocumentTextExtractor {
                 let start = i - len
                 guard dp[start] > inf * 0.5 else { continue }
                 let piece = String(lowerChars[start..<i])
+                if nonWordAffixes.contains(piece) { continue }
                 if len == 1 {
                     guard piece == "a" || piece == "i" else { continue }
                 }
                 guard dictionaryService.lookup(wordOrPhrase: piece, pack: .general) != nil else { continue }
                 // 偏向较长真实词、轻度惩罚碎片化单/双字母切分
-                let pieceScore = Double(len * len) - 1.25 - (len == 1 ? 1.6 : 0.0)
+                let pieceScore = Double(len * len) - 1.25 - (len == 1 ? 2.2 : 0.0)
                 let cand = dp[start] + pieceScore
                 if cand > dp[i] {
                     dp[i] = cand
@@ -460,9 +477,9 @@ public final class DocumentTextExtractor {
         ranges.reverse()
         guard ranges.count >= 2 else { return [fragment] }
 
-        // 若切出过多孤立单字母，放弃拆分以防误拆专有词
+        // 短词切分禁止夹带孤立单字母（防止把断行后缀误切为 `sent a tion` 之类碎片）
         let singleCount = ranges.filter { $0.count == 1 }.count
-        if singleCount > max(1, ranges.count / 3) {
+        if (n < 12 && singleCount > 0) || singleCount > max(1, ranges.count / 3) {
             return [fragment]
         }
 
