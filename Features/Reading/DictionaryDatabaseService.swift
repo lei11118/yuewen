@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 
 private let dictSqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -28,7 +29,8 @@ public enum TranslationSanitizer {
 
     private static let noiseSubstrings: [String] = [
         "语义指向", "可点", "支持点按", "点击卡片", "获取更详尽", "接入系统翻译",
-        "在当前句", "需结合邻近名词", "中文词条", "英文基础词汇", "后缀构词"
+        "在当前句", "需结合邻近名词", "中文词条", "英文基础词汇", "后缀构词",
+        "基础直译模式未注入上下文", "配置兼容 API 可开启语境消歧"
     ]
 
     /// 净化成纯翻译结果，绝不输出任何非翻译说明文字、词性标识或引导废话。
@@ -52,7 +54,6 @@ public enum TranslationSanitizer {
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        // 若含残缺括弧则平滑去掉空括弧及多余符号
         text = text.replacingOccurrences(of: "│", with: "")
         let rawPieces = text.components(separatedBy: CharacterSet(charactersIn: ";；,，\n"))
         var result: [String] = []
@@ -97,38 +98,9 @@ public enum TranslationSanitizer {
             && !noiseSubstrings.contains(where: { cleaned.contains($0) })
     }
 
-    /// 极少数生僻专名/造词离线音译保底（绝不输出说明句）。
+    /// 彻底禁用机械字母拼读假音译：未命中词库与词干还原的英文词安全保留原词，绝不编造伪汉字音译。
     public static func transliterateEnglishToken(_ token: String) -> String {
-        let lower = token.lowercased().trimmingCharacters(in: .punctuationCharacters)
-        guard !lower.isEmpty else { return token }
-        if lower.allSatisfy({ $0.isNumber || $0 == "." || $0 == "," || $0 == "-" }) {
-            return lower
-        }
-        let chunks: [(prefix: String, zh: String)] = [
-            ("tion", "申"), ("sion", "森"), ("ment", "门特"), ("ness", "尼斯"), ("less", "莱斯"),
-            ("ph", "夫"), ("ch", "奇"), ("sh", "什"), ("th", "斯"), ("qu", "夸"),
-            ("wh", "怀"), ("kn", "尼"), ("wr", "瑞"), ("ck", "克"), ("ng", "恩"),
-            ("oo", "乌"), ("ee", "伊"), ("ea", "伊"), ("ai", "艾"), ("au", "奥"),
-            ("ou", "奥"), ("ow", "奥"), ("ar", "阿尔"), ("er", "尔"), ("or", "奥尔"),
-            ("a", "阿"), ("b", "布"), ("c", "克"), ("d", "德"), ("e", "埃"),
-            ("f", "弗"), ("g", "格"), ("h", "赫"), ("i", "伊"), ("j", "杰"),
-            ("k", "克"), ("l", "尔"), ("m", "姆"), ("n", "恩"), ("o", "奥"),
-            ("p", "普"), ("q", "库"), ("r", "尔"), ("s", "斯"), ("t", "特"),
-            ("u", "尤"), ("v", "维"), ("w", "瓦"), ("x", "克斯"), ("y", "伊"), ("z", "兹")
-        ]
-        var idx = lower.startIndex
-        var out = ""
-        while idx < lower.endIndex {
-            let slice = lower[idx...]
-            if let hit = chunks.first(where: { slice.hasPrefix($0.prefix) }) {
-                out += hit.zh
-                idx = lower.index(idx, offsetBy: hit.prefix.count)
-            } else {
-                idx = lower.index(after: idx)
-            }
-            if out.count >= 6 { break }
-        }
-        return out.isEmpty ? token : out
+        token.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func replacingMatches(_ regex: NSRegularExpression?, in text: String, with replacement: String) -> String {
@@ -145,6 +117,7 @@ public struct DictionaryEntryMatch: Equatable, Sendable {
     public let generalMeaning: String
     public let candidateSenses: [String]
     public let fromCustomPack: Bool
+    public let structuredDetails: StructuredDictionaryDetails?
 
     public init(
         word: String,
@@ -152,7 +125,8 @@ public struct DictionaryEntryMatch: Equatable, Sendable {
         packPrimaryMeaning: String,
         generalMeaning: String,
         candidateSenses: [String],
-        fromCustomPack: Bool = false
+        fromCustomPack: Bool = false,
+        structuredDetails: StructuredDictionaryDetails? = nil
     ) {
         self.word = word
         self.resolvedLemma = resolvedLemma
@@ -160,22 +134,32 @@ public struct DictionaryEntryMatch: Equatable, Sendable {
         self.generalMeaning = generalMeaning
         self.candidateSenses = candidateSenses
         self.fromCustomPack = fromCustomPack
+        self.structuredDetails = structuredDetails
     }
 }
 
 /// 多领域 29.8 万+ 词条离线词典引擎：
-/// - 首次访问将包内 raw-deflate 压缩词库 `yuewen_dicts_v1.sqlite.zlib` 解压至应用支持目录，以只读 B-Tree 毫秒查询（低内存占用）；
-/// - 支持 7 大通用/专业词库实时切换与用户自定义 CSV/JSON 词表导入；
-/// - 内置 6.1 万+ 词形还原表（`lemmas`）+ 规则词干剥离，确保全词域覆盖。
+/// - 完整保留全部现有公开同步 API 签名，内部升级 `OSAllocatedUnfairLock` + 只读 `SQLITE_OPEN_NOMUTEX` + 预编译 `sqlite3_stmt` 缓存；
+/// - 新增 `prewarmAsync()` 后台低优先级安全解压预热；
+/// - 修复屈折词形投毒（`direct` 与 `lemmas` 原形联合检索并按词频/学科优先级重排），并安全推导 `StructuredDictionaryDetails`。
 public final class DictionaryDatabaseService: @unchecked Sendable {
     public static let shared = DictionaryDatabaseService()
 
-    private let lock = NSLock()
+    private let lock = OSAllocatedUnfairLock<Void>()
     private var mainDB: OpaquePointer?
     private var customDB: OpaquePointer?
+
+    // 预编译 statement 复用缓存（deinit 时先于 sqlite3_close 全部 finalize）
+    private var stmtCustomSingle: OpaquePointer?
+    private var stmtEntryRow: OpaquePointer?
+    private var stmtLemma: OpaquePointer?
+    private var stmtCollocations: OpaquePointer?
+
     private let workingDirectory: URL
     private let customSQLiteURL: URL
+    private let bundleRef: Bundle
     private var isInitialized = false
+    private var prewarmTask: Task<Void, Never>?
     private var hotLookupCache: [String: DictionaryEntryMatch] = [:]
     private let maxHotCacheCount = 2048
 
@@ -194,81 +178,97 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         self.bundleRef = bundle
     }
 
-    private let bundleRef: Bundle
-
     deinit {
-        lock.lock()
+        if let stmt = stmtCustomSingle { sqlite3_finalize(stmt) }
+        if let stmt = stmtEntryRow { sqlite3_finalize(stmt) }
+        if let stmt = stmtLemma { sqlite3_finalize(stmt) }
+        if let stmt = stmtCollocations { sqlite3_finalize(stmt) }
         if let db = mainDB { sqlite3_close(db) }
         if let cdb = customDB { sqlite3_close(cdb) }
-        lock.unlock()
+    }
+
+    /// 后台低优先级异步解压与预热 SQLite 词库（共享初始化栅栏，避免主线程首帧卡顿或重复解压）。
+    public func prewarmAsync() async {
+        let task: Task<Void, Never> = lock.withLock {
+            if isInitialized {
+                return Task {}
+            }
+            if let existing = prewarmTask {
+                return existing
+            }
+            let created = Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                self.lock.withLock {
+                    self.ensureOpenLocked()
+                }
+            }
+            prewarmTask = created
+            return created
+        }
+        await task.value
     }
 
     public var totalEntryCount: Int {
-        lock.lock()
-        ensureOpenLocked()
-        let count = cachedEntryCount
-        lock.unlock()
-        return count
+        lock.withLock {
+            ensureOpenLocked()
+            return cachedEntryCount
+        }
     }
 
     public var totalLemmaCount: Int {
-        lock.lock()
-        ensureOpenLocked()
-        let count = cachedLemmaCount
-        lock.unlock()
-        return count
+        lock.withLock {
+            ensureOpenLocked()
+            return cachedLemmaCount
+        }
     }
 
     public var customEntryCount: Int {
-        lock.lock()
-        ensureOpenLocked()
-        let count = cachedCustomEntryCount
-        lock.unlock()
-        return count
+        lock.withLock {
+            ensureOpenLocked()
+            return cachedCustomEntryCount
+        }
     }
 
     /// 单次加锁返回内置词条、词形还原表与自定义词表统计（避免 SwiftUI 视图反复触发 SQLite 全表计数）。
     public func statsSnapshot() -> (entries: Int, lemmas: Int, custom: Int) {
-        lock.lock()
-        ensureOpenLocked()
-        let snapshot = (cachedEntryCount, cachedLemmaCount, cachedCustomEntryCount)
-        lock.unlock()
-        return snapshot
+        lock.withLock {
+            ensureOpenLocked()
+            return (cachedEntryCount, cachedLemmaCount, cachedCustomEntryCount)
+        }
     }
 
-    /// 严格按当前选定词典分库优先查词；若分库未收录特定释义则回落通用综合大词典与词形还原。
+    /// 严格按当前选定词典分库优先查词；若分库未收录特定释义则回落通用综合大词典与词形还原联合消歧。
     public func lookup(wordOrPhrase raw: String, pack: DictionaryPackKind = .general) -> DictionaryEntryMatch? {
         let key = normalizeKey(raw)
         guard !key.isEmpty else { return nil }
 
         let cacheKey = "\(pack.rawValue)|\(key)"
-        lock.lock()
-        ensureOpenLocked()
-        if let hit = hotLookupCache[cacheKey] {
-            lock.unlock()
-            return hit
-        }
-
-        let match = performLookupLocked(key: key, pack: pack)
-        if let match {
-            if hotLookupCache.count >= maxHotCacheCount {
-                hotLookupCache.removeAll(keepingCapacity: true)
+        return lock.withLock {
+            ensureOpenLocked()
+            if let hit = hotLookupCache[cacheKey] {
+                return hit
             }
-            hotLookupCache[cacheKey] = match
+            let match = performLookupLocked(key: key, pack: pack)
+            if let match {
+                if hotLookupCache.count >= maxHotCacheCount {
+                    hotLookupCache.removeAll(keepingCapacity: true)
+                }
+                hotLookupCache[cacheKey] = match
+            }
+            return match
         }
-        lock.unlock()
-        return match
     }
 
     public func containsMultiWordPhrase(_ phrase: String) -> Bool {
         let key = normalizeKey(phrase)
         guard key.contains(" ") else { return false }
-        lock.lock()
-        ensureOpenLocked()
-        let hitCustom = queryCustomSingleLocked(key: key) != nil
-        let hitMain = hitCustom || queryEntryRowLocked(key: key) != nil
-        lock.unlock()
-        return hitMain
+        return lock.withLock {
+            ensureOpenLocked()
+            if queryCustomSingleLocked(key: key) != nil {
+                return true
+            }
+            return queryEntryRowLocked(key: key) != nil
+        }
     }
 
     /// 精确词表/词形命中检测（不启用启发式去后缀 `ruleStems`，专用于粘连分词 DP 防止如 `placest` 误判为 `place`）。
@@ -280,97 +280,93 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
     public func exactWordSegmentationMeta(_ raw: String) -> (exists: Bool, hasAcademic: Bool, domainCount: Int, glossLength: Int) {
         let key = normalizeKey(raw)
         guard !key.isEmpty else { return (false, false, 0, 0) }
-        lock.lock()
-        ensureOpenLocked()
-        if queryCustomSingleLocked(key: key) != nil {
-            lock.unlock()
-            return (true, true, 1, 16)
+        return lock.withLock {
+            ensureOpenLocked()
+            if queryCustomSingleLocked(key: key) != nil {
+                return (true, true, 1, 16)
+            }
+            if let row = queryEntryRowLocked(key: key) {
+                let hasAcademic = (row.a?.isEmpty == false)
+                var domains = 0
+                if row.a?.isEmpty == false { domains += 1 }
+                if row.c?.isEmpty == false { domains += 1 }
+                if row.s?.isEmpty == false { domains += 1 }
+                if row.f?.isEmpty == false { domains += 1 }
+                if row.m?.isEmpty == false { domains += 1 }
+                if row.l?.isEmpty == false { domains += 1 }
+                return (true, hasAcademic, domains, row.g.count)
+            }
+            if queryLemmaLocked(form: key) != nil {
+                return (true, true, 1, 8)
+            }
+            return (false, false, 0, 0)
         }
-        if let row = queryEntryRowLocked(key: key) {
-            let hasAcademic = (row.a?.isEmpty == false)
-            var domains = 0
-            if row.a?.isEmpty == false { domains += 1 }
-            if row.c?.isEmpty == false { domains += 1 }
-            if row.s?.isEmpty == false { domains += 1 }
-            if row.f?.isEmpty == false { domains += 1 }
-            if row.m?.isEmpty == false { domains += 1 }
-            if row.l?.isEmpty == false { domains += 1 }
-            let glossLen = row.g.count
-            lock.unlock()
-            return (true, hasAcademic, domains, glossLen)
-        }
-        if queryLemmaLocked(form: key) != nil {
-            lock.unlock()
-            return (true, true, 1, 8)
-        }
-        lock.unlock()
-        return (false, false, 0, 0)
     }
 
     public func searchEntries(keyword rawQuery: String, pack: DictionaryPackKind = .general, limit: Int = 50) -> [(word: String, translation: String)] {
         let q = normalizeKey(rawQuery)
         guard !q.isEmpty else { return [] }
         let cappedLimit = max(1, min(200, limit))
-        lock.lock()
-        ensureOpenLocked()
-        var results: [(String, String)] = []
-        var seen = Set<String>()
+        return lock.withLock {
+            ensureOpenLocked()
+            var results: [(String, String)] = []
+            var seen = Set<String>()
 
-        if let cdb = customDB {
-            let csql = "SELECT w, tr FROM custom_entries WHERE w LIKE ? OR tr LIKE ? LIMIT ?;"
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(cdb, csql, -1, &stmt, nil) == SQLITE_OK {
-                let prefixPattern = "\(q)%"
-                let containsPattern = "%\(q)%"
-                sqlite3_bind_text(stmt, 1, prefixPattern, -1, dictSqliteTransient)
-                sqlite3_bind_text(stmt, 2, containsPattern, -1, dictSqliteTransient)
-                sqlite3_bind_int(stmt, 3, Int32(cappedLimit))
-                while sqlite3_step(stmt) == SQLITE_ROW {
-                    if let wPtr = sqlite3_column_text(stmt, 0), let tPtr = sqlite3_column_text(stmt, 1) {
-                        let w = String(cString: wPtr)
-                        let tr = TranslationSanitizer.pureTranslation(String(cString: tPtr))
-                        if !tr.isEmpty, seen.insert(w).inserted {
-                            results.append((w, tr))
+            if let cdb = customDB {
+                let csql = "SELECT w, tr FROM custom_entries WHERE w LIKE ? OR tr LIKE ? LIMIT ?;"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(cdb, csql, -1, &stmt, nil) == SQLITE_OK {
+                    let prefixPattern = "\(q)%"
+                    let containsPattern = "%\(q)%"
+                    sqlite3_bind_text(stmt, 1, prefixPattern, -1, dictSqliteTransient)
+                    sqlite3_bind_text(stmt, 2, containsPattern, -1, dictSqliteTransient)
+                    sqlite3_bind_int(stmt, 3, Int32(cappedLimit))
+                    while sqlite3_step(stmt) == SQLITE_ROW {
+                        if let wPtr = sqlite3_column_text(stmt, 0), let tPtr = sqlite3_column_text(stmt, 1) {
+                            let w = String(cString: wPtr)
+                            let tr = TranslationSanitizer.pureTranslation(String(cString: tPtr))
+                            if !tr.isEmpty, seen.insert(w).inserted {
+                                results.append((w, tr))
+                            }
                         }
                     }
+                    sqlite3_finalize(stmt)
                 }
-                sqlite3_finalize(stmt)
             }
-        }
 
-        if let db = mainDB, results.count < cappedLimit {
-            let remain = cappedLimit - results.count
-            let isASCII = q.unicodeScalars.allSatisfy { $0.isASCII }
-            let sql = isASCII
-                ? "SELECT w, g, a, c, s, f, m, l FROM entries WHERE w >= ? AND w < ? LIMIT ?;"
-                : "SELECT w, g, a, c, s, f, m, l FROM entries WHERE g LIKE ? LIMIT ?;"
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                if isASCII {
-                    let upper = q + "\u{FFFF}"
-                    sqlite3_bind_text(stmt, 1, q, -1, dictSqliteTransient)
-                    sqlite3_bind_text(stmt, 2, upper, -1, dictSqliteTransient)
-                    sqlite3_bind_int(stmt, 3, Int32(remain))
-                } else {
-                    let pat = "%\(q)%"
-                    sqlite3_bind_text(stmt, 1, pat, -1, dictSqliteTransient)
-                    sqlite3_bind_int(stmt, 2, Int32(remain))
-                }
-                while sqlite3_step(stmt) == SQLITE_ROW {
-                    let row = readRawRowLocked(stmt: stmt)
-                    if let row, seen.insert(row.w).inserted {
-                        let chosen = selectMeaning(from: row, pack: pack)
-                        if !chosen.isEmpty {
-                            results.append((row.w, chosen))
+            if let db = mainDB, results.count < cappedLimit {
+                let remain = cappedLimit - results.count
+                let isASCII = q.unicodeScalars.allSatisfy { $0.isASCII }
+                let sql = isASCII
+                    ? "SELECT w, g, a, c, s, f, m, l FROM entries WHERE w >= ? AND w < ? LIMIT ?;"
+                    : "SELECT w, g, a, c, s, f, m, l FROM entries WHERE g LIKE ? LIMIT ?;"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                    if isASCII {
+                        let upper = q + "\u{FFFF}"
+                        sqlite3_bind_text(stmt, 1, q, -1, dictSqliteTransient)
+                        sqlite3_bind_text(stmt, 2, upper, -1, dictSqliteTransient)
+                        sqlite3_bind_int(stmt, 3, Int32(remain))
+                    } else {
+                        let pat = "%\(q)%"
+                        sqlite3_bind_text(stmt, 1, pat, -1, dictSqliteTransient)
+                        sqlite3_bind_int(stmt, 2, Int32(remain))
+                    }
+                    while sqlite3_step(stmt) == SQLITE_ROW {
+                        let row = readRawRowLocked(stmt: stmt)
+                        if let row, seen.insert(row.w).inserted {
+                            let chosen = selectMeaning(from: row, pack: pack)
+                            if !chosen.isEmpty {
+                                results.append((row.w, chosen))
+                            }
                         }
                     }
+                    sqlite3_finalize(stmt)
                 }
-                sqlite3_finalize(stmt)
             }
-        }
 
-        lock.unlock()
-        return results
+            return results
+        }
     }
 
     /// 导入外部开源或用户自备词典文件（支持 JSON `{ "word": "中文" }` / `[{"word":..,"translation":..}]` 或 CSV/TSV）。
@@ -422,40 +418,39 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             throw NSError(domain: "DictionaryDatabaseService", code: 1, userInfo: [NSLocalizedDescriptionKey: "未识别到有效的英汉词条格式（支持 JSON 或 CSV/TSV）。"])
         }
 
-        lock.lock()
-        ensureOpenLocked()
-        guard let cdb = customDB else {
-            lock.unlock()
-            return 0
-        }
-        sqlite3_exec(cdb, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil)
-        let sql = "INSERT OR REPLACE INTO custom_entries (w, tr) VALUES (?, ?);"
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(cdb, sql, -1, &stmt, nil) == SQLITE_OK {
-            for (w, tr) in pairs {
-                sqlite3_reset(stmt)
-                sqlite3_bind_text(stmt, 1, w, -1, dictSqliteTransient)
-                sqlite3_bind_text(stmt, 2, tr, -1, dictSqliteTransient)
-                sqlite3_step(stmt)
+        return lock.withLock {
+            ensureOpenLocked()
+            guard let cdb = customDB else {
+                return 0
             }
-            sqlite3_finalize(stmt)
+            sqlite3_exec(cdb, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil)
+            let sql = "INSERT OR REPLACE INTO custom_entries (w, tr) VALUES (?, ?);"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(cdb, sql, -1, &stmt, nil) == SQLITE_OK {
+                for (w, tr) in pairs {
+                    sqlite3_reset(stmt)
+                    sqlite3_bind_text(stmt, 1, w, -1, dictSqliteTransient)
+                    sqlite3_bind_text(stmt, 2, tr, -1, dictSqliteTransient)
+                    sqlite3_step(stmt)
+                }
+                sqlite3_finalize(stmt)
+            }
+            sqlite3_exec(cdb, "COMMIT;", nil, nil, nil)
+            cachedCustomEntryCount = queryCountLocked(db: cdb, sql: "SELECT COUNT(*) FROM custom_entries;")
+            hotLookupCache.removeAll()
+            return pairs.count
         }
-        sqlite3_exec(cdb, "COMMIT;", nil, nil, nil)
-        cachedCustomEntryCount = queryCountLocked(db: cdb, sql: "SELECT COUNT(*) FROM custom_entries;")
-        hotLookupCache.removeAll()
-        lock.unlock()
-        return pairs.count
     }
 
     public func clearCustomGlossary() {
-        lock.lock()
-        ensureOpenLocked()
-        if let cdb = customDB {
-            sqlite3_exec(cdb, "DELETE FROM custom_entries;", nil, nil, nil)
+        lock.withLock {
+            ensureOpenLocked()
+            if let cdb = customDB {
+                sqlite3_exec(cdb, "DELETE FROM custom_entries;", nil, nil, nil)
+            }
+            cachedCustomEntryCount = 0
+            hotLookupCache.removeAll()
         }
-        cachedCustomEntryCount = 0
-        hotLookupCache.removeAll()
-        lock.unlock()
     }
 
     // MARK: - Private SQLite Operations
@@ -482,9 +477,8 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
 
         try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
 
-        // 打开或初始化用户自定义扩展词库
         var cHandle: OpaquePointer?
-        if sqlite3_open_v2(customSQLiteURL.path, &cHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK {
+        if sqlite3_open_v2(customSQLiteURL.path, &cHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK {
             sqlite3_exec(cHandle, "CREATE TABLE IF NOT EXISTS custom_entries (w TEXT PRIMARY KEY NOT NULL, tr TEXT NOT NULL) WITHOUT ROWID;", nil, nil, nil)
             customDB = cHandle
             cachedCustomEntryCount = queryCountLocked(db: cHandle, sql: "SELECT COUNT(*) FROM custom_entries;")
@@ -492,7 +486,6 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             sqlite3_close(cHandle)
         }
 
-        // 解压并打开内置 29.8 万词多领域开源词典
         let targetSQLite = workingDirectory.appendingPathComponent("yuewen_dicts_v1.sqlite")
         let bundledURL = bundleRef.url(forResource: "yuewen_dicts_v1", withExtension: "sqlite.zlib", subdirectory: "Fixtures")
             ?? bundleRef.url(forResource: "yuewen_dicts_v1", withExtension: "sqlite.zlib")
@@ -510,7 +503,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             }()
 
             if needsUnpack, let compressedData = try? Data(contentsOf: bundledURL) {
-            let compressed = compressedData as NSData
+                let compressed = compressedData as NSData
                 if let plain = try? compressed.decompressed(using: .zlib) as Data {
                     let tempURL = workingDirectory.appendingPathComponent("yuewen_dicts_v1.tmp.sqlite")
                     try? FileManager.default.removeItem(at: tempURL)
@@ -524,7 +517,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
 
         if FileManager.default.fileExists(atPath: targetSQLite.path) {
             var mHandle: OpaquePointer?
-            if sqlite3_open_v2(targetSQLite.path, &mHandle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK {
+            if sqlite3_open_v2(targetSQLite.path, &mHandle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK {
                 mainDB = mHandle
                 cachedEntryCount = queryCountLocked(db: mHandle, sql: "SELECT COUNT(*) FROM entries;")
                 cachedLemmaCount = queryCountLocked(db: mHandle, sql: "SELECT COUNT(*) FROM lemmas;")
@@ -537,54 +530,131 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
     private func performLookupLocked(key: String, pack: DictionaryPackKind) -> DictionaryEntryMatch? {
         if let customHit = queryCustomSingleLocked(key: key) {
             let row = queryEntryRowLocked(key: key)
-            let general = row?.g ?? customHit
+            let general = TranslationSanitizer.pureTranslation(row?.g ?? customHit)
             let senses = mergeCandidateSenses(primary: customHit, row: row)
+            let collocations = queryCollocationsLocked(bases: [key])
+            let primarySense = TranslationSanitizer.firstPrimarySense(from: customHit)
+            let secondary = senses.filter { $0 != primarySense }.prefix(5)
+            let details = StructuredDictionaryDetails(
+                headword: key,
+                lemma: nil,
+                inflectionRelation: nil,
+                phonetic: nil,
+                domainBadge: "自定义词表",
+                frequencyOrLevel: row.map { deriveFrequencyOrLevel(row: $0) } ?? "个人收藏",
+                primarySense: primarySense.isEmpty ? customHit : primarySense,
+                secondarySenses: Array(secondary),
+                collocations: collocations,
+                examplePairs: []
+            )
             return DictionaryEntryMatch(
                 word: key,
                 resolvedLemma: nil,
                 packPrimaryMeaning: customHit,
-                generalMeaning: general,
+                generalMeaning: general.isEmpty ? customHit : general,
                 candidateSenses: senses,
-                fromCustomPack: true
+                fromCustomPack: true,
+                structuredDetails: details
             )
         }
 
         if let direct = queryEntryRowLocked(key: key) {
+            let lemma = queryLemmaLocked(form: key)
+            if let lemma, lemma != key, let lemmaRow = queryEntryRowLocked(key: lemma) {
+                return buildFusedInflectionMatchLocked(
+                    key: key,
+                    direct: direct,
+                    lemma: lemma,
+                    lemmaRow: lemmaRow,
+                    pack: pack
+                )
+            }
+
             let chosen = selectMeaning(from: direct, pack: pack)
             let senses = mergeCandidateSenses(primary: chosen, row: direct)
+            let general = TranslationSanitizer.pureTranslation(direct.g)
+            let collocations = queryCollocationsLocked(bases: [direct.w])
+            let primarySense = TranslationSanitizer.firstPrimarySense(from: chosen)
+            let secondary = Array(senses.filter { $0 != primarySense }.prefix(5))
+            let details = StructuredDictionaryDetails(
+                headword: direct.w,
+                lemma: nil,
+                inflectionRelation: nil,
+                phonetic: nil,
+                domainBadge: resolveDomainBadge(row: direct, pack: pack),
+                frequencyOrLevel: deriveFrequencyOrLevel(row: direct),
+                primarySense: primarySense.isEmpty ? chosen : primarySense,
+                secondarySenses: secondary,
+                collocations: collocations,
+                examplePairs: []
+            )
             return DictionaryEntryMatch(
                 word: direct.w,
                 resolvedLemma: nil,
                 packPrimaryMeaning: chosen,
-                generalMeaning: TranslationSanitizer.pureTranslation(direct.g),
-                candidateSenses: senses
+                generalMeaning: general,
+                candidateSenses: senses,
+                structuredDetails: details
             )
         }
 
-        if let lemma = queryLemmaLocked(form: key) {
-            if let lemmaRow = queryEntryRowLocked(key: lemma) {
-                let chosen = selectMeaning(from: lemmaRow, pack: pack)
-                let senses = mergeCandidateSenses(primary: chosen, row: lemmaRow)
-                return DictionaryEntryMatch(
-                    word: key,
-                    resolvedLemma: lemma,
-                    packPrimaryMeaning: chosen,
-                    generalMeaning: TranslationSanitizer.pureTranslation(lemmaRow.g),
-                    candidateSenses: senses
-                )
-            }
+        if let lemma = queryLemmaLocked(form: key),
+           let lemmaRow = queryEntryRowLocked(key: lemma) {
+            let chosen = selectMeaning(from: lemmaRow, pack: pack)
+            let senses = mergeCandidateSenses(primary: chosen, row: lemmaRow)
+            let general = TranslationSanitizer.pureTranslation(lemmaRow.g)
+            let collocations = queryCollocationsLocked(bases: [key, lemma])
+            let primarySense = TranslationSanitizer.firstPrimarySense(from: chosen)
+            let secondary = Array(senses.filter { $0 != primarySense }.prefix(5))
+            let details = StructuredDictionaryDetails(
+                headword: key,
+                lemma: lemma,
+                inflectionRelation: describeInflectionRelation(form: key, lemma: lemma),
+                phonetic: nil,
+                domainBadge: resolveDomainBadge(row: lemmaRow, pack: pack),
+                frequencyOrLevel: deriveFrequencyOrLevel(row: lemmaRow),
+                primarySense: primarySense.isEmpty ? chosen : primarySense,
+                secondarySenses: secondary,
+                collocations: collocations,
+                examplePairs: []
+            )
+            return DictionaryEntryMatch(
+                word: key,
+                resolvedLemma: lemma,
+                packPrimaryMeaning: chosen,
+                generalMeaning: general,
+                candidateSenses: senses,
+                structuredDetails: details
+            )
         }
 
         for candidateStem in ruleStems(for: key) {
             if let stemRow = queryEntryRowLocked(key: candidateStem) {
                 let chosen = selectMeaning(from: stemRow, pack: pack)
                 let senses = mergeCandidateSenses(primary: chosen, row: stemRow)
+                let general = TranslationSanitizer.pureTranslation(stemRow.g)
+                let collocations = queryCollocationsLocked(bases: [key, candidateStem])
+                let primarySense = TranslationSanitizer.firstPrimarySense(from: chosen)
+                let secondary = Array(senses.filter { $0 != primarySense }.prefix(5))
+                let details = StructuredDictionaryDetails(
+                    headword: key,
+                    lemma: candidateStem,
+                    inflectionRelation: describeInflectionRelation(form: key, lemma: candidateStem),
+                    phonetic: nil,
+                    domainBadge: resolveDomainBadge(row: stemRow, pack: pack),
+                    frequencyOrLevel: deriveFrequencyOrLevel(row: stemRow),
+                    primarySense: primarySense.isEmpty ? chosen : primarySense,
+                    secondarySenses: secondary,
+                    collocations: collocations,
+                    examplePairs: []
+                )
                 return DictionaryEntryMatch(
                     word: key,
                     resolvedLemma: candidateStem,
                     packPrimaryMeaning: chosen,
-                    generalMeaning: TranslationSanitizer.pureTranslation(stemRow.g),
-                    candidateSenses: senses
+                    generalMeaning: general,
+                    candidateSenses: senses,
+                    structuredDetails: details
                 )
             }
         }
@@ -592,8 +662,128 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         return nil
     }
 
-    private func selectMeaning(from row: RawDictRow, pack: DictionaryPackKind) -> String {
-        let domainSpecific: String? = switch pack {
+    /// 修复屈折词形投毒：将 `direct` 与 `lemmaRow` 联合评估，避免偏门词形义项（如 `booking -> 预约演出合同`、`produces -> 过程管理`）覆盖常用核心义；
+    /// 同时保护 `pack != .general` 下的精确专业命中（如 `.finance` 查 `reserves -> 准备金`）。
+    private func buildFusedInflectionMatchLocked(
+        key: String,
+        direct: RawDictRow,
+        lemma: String,
+        lemmaRow: RawDictRow,
+        pack: DictionaryPackKind
+    ) -> DictionaryEntryMatch {
+        let directDomain = domainColumnMeaning(from: direct, pack: pack)
+        let lemmaDomain = domainColumnMeaning(from: lemmaRow, pack: pack)
+        let directSenses = TranslationSanitizer.senseList(from: direct.g)
+        let lemmaSenses = TranslationSanitizer.senseList(from: lemmaRow.g)
+        let directDomains = specializedDomainCount(direct)
+        let lemmaDomains = specializedDomainCount(lemmaRow)
+        let directHasA = (direct.a?.isEmpty == false)
+        let lemmaHasA = (lemmaRow.a?.isEmpty == false)
+
+        let chosenMeaning: String
+        let generalMeaning: String
+        let orderedCandidates: [String]
+        let effectiveRowForStats: RawDictRow
+        let resolvedBadge: String?
+
+        if pack != .general, let directDomain {
+            // 保护精确专业命中：专业义项置顶，原形通用义附后
+            chosenMeaning = directDomain
+            generalMeaning = TranslationSanitizer.pureTranslation(
+                (!directHasA && lemmaHasA) ? lemmaRow.g : direct.g
+            )
+            orderedCandidates = deduplicateSenses(
+                TranslationSanitizer.senseList(from: directDomain)
+                + directSenses
+                + (lemmaDomain.map { TranslationSanitizer.senseList(from: $0) } ?? [])
+                + lemmaSenses
+                + allDomainSenses(direct)
+                + allDomainSenses(lemmaRow)
+            )
+            effectiveRowForStats = direct
+            resolvedBadge = pack.shortBadge
+        } else if pack != .general, let lemmaDomain {
+            // 当前词形缺失目标学科列，但原形存在该学科专有义
+            chosenMeaning = lemmaDomain
+            generalMeaning = TranslationSanitizer.pureTranslation(lemmaRow.g)
+            orderedCandidates = deduplicateSenses(
+                TranslationSanitizer.senseList(from: lemmaDomain)
+                + lemmaSenses
+                + directSenses
+                + allDomainSenses(lemmaRow)
+                + allDomainSenses(direct)
+            )
+            effectiveRowForStats = lemmaRow
+            resolvedBadge = pack.shortBadge
+        } else {
+            // 通用或无目标专业列：检测当前屈折词形是否疑为冷门偏僻释义投毒
+            let firstDirectLen = directSenses.first?.count ?? 0
+            let directLooksPoisonedOrNarrow =
+                (!directHasA && lemmaHasA && directSenses.count <= 2)
+                || (directSenses.count == 1 && lemmaSenses.count >= 3 && (firstDirectLen >= 5 || lemmaDomains > directDomains))
+                || (directSenses.count <= 2 && lemmaSenses.count >= 3 && directDomains <= 1 && lemmaDomains >= 3)
+
+            if directLooksPoisonedOrNarrow {
+                var primaryParts = Array(lemmaSenses.prefix(4))
+                let isLongSingleOutlier = (directSenses.count == 1 && firstDirectLen >= 5)
+                if !isLongSingleOutlier && (key.hasSuffix("ing") || key.hasSuffix("ed")) {
+                    for s in directSenses.prefix(2) where !primaryParts.contains(s) {
+                        primaryParts.append(s)
+                    }
+                }
+                let primaryJoined = primaryParts.prefix(5).joined(separator: "；")
+                chosenMeaning = primaryJoined.isEmpty ? TranslationSanitizer.pureTranslation(lemmaRow.g) : primaryJoined
+                generalMeaning = TranslationSanitizer.pureTranslation(lemmaRow.g)
+                orderedCandidates = deduplicateSenses(
+                    primaryParts
+                    + lemmaSenses
+                    + directSenses
+                    + allDomainSenses(lemmaRow)
+                    + allDomainSenses(direct)
+                )
+                effectiveRowForStats = lemmaRow
+                resolvedBadge = resolveDomainBadge(row: lemmaRow, pack: pack)
+            } else {
+                chosenMeaning = TranslationSanitizer.pureTranslation(direct.g)
+                generalMeaning = chosenMeaning
+                orderedCandidates = deduplicateSenses(
+                    directSenses
+                    + lemmaSenses
+                    + allDomainSenses(direct)
+                    + allDomainSenses(lemmaRow)
+                )
+                effectiveRowForStats = direct
+                resolvedBadge = resolveDomainBadge(row: direct, pack: pack)
+            }
+        }
+
+        let collocations = queryCollocationsLocked(bases: [lemma, direct.w])
+        let primarySense = TranslationSanitizer.firstPrimarySense(from: chosenMeaning)
+        let secondary = Array(orderedCandidates.filter { $0 != primarySense }.prefix(5))
+        let details = StructuredDictionaryDetails(
+            headword: direct.w,
+            lemma: lemma,
+            inflectionRelation: describeInflectionRelation(form: direct.w, lemma: lemma),
+            phonetic: nil,
+            domainBadge: resolvedBadge,
+            frequencyOrLevel: deriveFrequencyOrLevel(row: effectiveRowForStats),
+            primarySense: primarySense.isEmpty ? chosenMeaning : primarySense,
+            secondarySenses: secondary,
+            collocations: collocations,
+            examplePairs: []
+        )
+        return DictionaryEntryMatch(
+            word: direct.w,
+            resolvedLemma: lemma,
+            packPrimaryMeaning: chosenMeaning,
+            generalMeaning: generalMeaning,
+            candidateSenses: orderedCandidates,
+            structuredDetails: details
+        )
+    }
+
+    private func domainColumnMeaning(from row: RawDictRow, pack: DictionaryPackKind) -> String? {
+        let raw: String? = switch pack {
         case .general: nil
         case .academic: row.a
         case .stem: row.s
@@ -602,35 +792,185 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         case .medical: row.m
         case .law: row.l
         }
-        if let domainSpecific {
-            let cleanedDomain = TranslationSanitizer.pureTranslation(domainSpecific)
-            if !cleanedDomain.isEmpty {
-                return cleanedDomain
-            }
+        guard let raw else { return nil }
+        let cleaned = TranslationSanitizer.pureTranslation(raw)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private func selectMeaning(from row: RawDictRow, pack: DictionaryPackKind) -> String {
+        if let domain = domainColumnMeaning(from: row, pack: pack) {
+            return domain
         }
         return TranslationSanitizer.pureTranslation(row.g)
     }
 
+    private func allDomainSenses(_ row: RawDictRow) -> [String] {
+        [row.a, row.s, row.c, row.f, row.m, row.l]
+            .compactMap { $0 }
+            .flatMap { TranslationSanitizer.senseList(from: $0) }
+    }
+
+    private func specializedDomainCount(_ row: RawDictRow) -> Int {
+        var count = 0
+        if row.c?.isEmpty == false { count += 1 }
+        if row.s?.isEmpty == false { count += 1 }
+        if row.f?.isEmpty == false { count += 1 }
+        if row.m?.isEmpty == false { count += 1 }
+        if row.l?.isEmpty == false { count += 1 }
+        return count
+    }
+
+    private func resolveDomainBadge(row: RawDictRow, pack: DictionaryPackKind) -> String? {
+        if pack != .general, domainColumnMeaning(from: row, pack: pack) != nil {
+            return pack.shortBadge
+        }
+        var nonEmptyDomains: [String] = []
+        if row.s?.isEmpty == false { nonEmptyDomains.append(DictionaryPackKind.stem.shortBadge) }
+        if row.c?.isEmpty == false { nonEmptyDomains.append(DictionaryPackKind.computerScience.shortBadge) }
+        if row.f?.isEmpty == false { nonEmptyDomains.append(DictionaryPackKind.finance.shortBadge) }
+        if row.m?.isEmpty == false { nonEmptyDomains.append(DictionaryPackKind.medical.shortBadge) }
+        if row.l?.isEmpty == false { nonEmptyDomains.append(DictionaryPackKind.law.shortBadge) }
+        if nonEmptyDomains.count == 1 {
+            return nonEmptyDomains[0]
+        }
+        if row.a?.isEmpty == false && nonEmptyDomains.isEmpty {
+            return DictionaryPackKind.academic.shortBadge
+        }
+        return nil
+    }
+
+    private func deriveFrequencyOrLevel(row: RawDictRow) -> String {
+        let hasA = (row.a?.isEmpty == false)
+        let specialized = specializedDomainCount(row)
+        if hasA && specialized >= 2 {
+            return "核心高频"
+        }
+        if hasA && specialized >= 1 {
+            return "学术常用"
+        }
+        if hasA {
+            return "通用核心"
+        }
+        if specialized >= 1 {
+            return "专业领域"
+        }
+        return "进阶词汇"
+    }
+
+    private func describeInflectionRelation(form: String, lemma: String) -> String {
+        let f = form.lowercased()
+        let l = lemma.lowercased()
+        if f.hasSuffix("ing") {
+            return "现在分词 / 动名词，原形 \(l)"
+        }
+        if f.hasSuffix("ed") || f.hasSuffix("ied") {
+            return "过去式 / 分词，原形 \(l)"
+        }
+        if f.hasSuffix("s") || f.hasSuffix("es") || f.hasSuffix("ies") {
+            return "复数 / 第三人称单数，原形 \(l)"
+        }
+        if f.hasSuffix("er") || f.hasSuffix("est") {
+            return "比较级 / 最高级，原形 \(l)"
+        }
+        if f.hasSuffix("ly") {
+            return "派生副词，原形 \(l)"
+        }
+        return "词形变体，原形 \(l)"
+    }
+
     private func mergeCandidateSenses(primary: String, row: RawDictRow?) -> [String] {
+        let allStrings = [primary, row?.g, row?.a, row?.s, row?.c, row?.f, row?.m, row?.l].compactMap { $0 }
+        return deduplicateSenses(allStrings.flatMap { TranslationSanitizer.senseList(from: $0) })
+    }
+
+    private func deduplicateSenses(_ rawSenses: [String]) -> [String] {
         var combined: [String] = []
         var seen = Set<String>()
-        let allStrings = [primary, row?.g, row?.a, row?.s, row?.c, row?.f, row?.m, row?.l].compactMap { $0 }
-        for raw in allStrings {
-            for sense in TranslationSanitizer.senseList(from: raw) {
-                if seen.insert(sense).inserted {
-                    combined.append(sense)
-                }
+        for sense in rawSenses where !sense.isEmpty {
+            if seen.insert(sense).inserted {
+                combined.append(sense)
             }
         }
         return combined
     }
 
+    /// 走 SQLite `entries` B-Tree 范围前缀检索（`WHERE w >= "\(base) " AND w < "\(base)!"`）提取最多 3 条真实搭配。
+    private func queryCollocationsLocked(bases: [String]) -> [String] {
+        guard let db = mainDB else { return [] }
+        let sql = "SELECT w, g FROM entries WHERE w >= ? AND w < ? LIMIT 6;"
+        guard let stmt = prepareOrReuseStmtLocked(cache: &stmtCollocations, db: db, sql: sql) else {
+            return []
+        }
+
+        var results: [String] = []
+        var seenPhrases = Set<String>()
+        var seenBases = Set<String>()
+
+        for rawBase in bases {
+            let base = normalizeKey(rawBase)
+            guard base.count >= 2,
+                  !base.contains(" "),
+                  base.unicodeScalars.allSatisfy({ $0.isASCII }),
+                  seenBases.insert(base).inserted else {
+                continue
+            }
+            let lowerBound = "\(base) "
+            let upperBound = "\(base)!"
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_text(stmt, 1, lowerBound, -1, dictSqliteTransient)
+            sqlite3_bind_text(stmt, 2, upperBound, -1, dictSqliteTransient)
+
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let wPtr = sqlite3_column_text(stmt, 0),
+                      let gPtr = sqlite3_column_text(stmt, 1) else {
+                    continue
+                }
+                let phrase = String(cString: wPtr)
+                if phrase.contains("(") || phrase.contains(")") || phrase.contains("[") || phrase.contains("/") {
+                    continue
+                }
+                let cleanGloss = TranslationSanitizer.firstPrimarySense(from: String(cString: gPtr))
+                guard !cleanGloss.isEmpty else { continue }
+                let lowerPhrase = phrase.lowercased()
+                if seenPhrases.insert(lowerPhrase).inserted {
+                    results.append("\(phrase) · \(cleanGloss)")
+                    if results.count >= 3 {
+                        sqlite3_reset(stmt)
+                        return results
+                    }
+                }
+            }
+            sqlite3_reset(stmt)
+        }
+        return results
+    }
+
+    private func prepareOrReuseStmtLocked(
+        cache: inout OpaquePointer?,
+        db: OpaquePointer,
+        sql: String
+    ) -> OpaquePointer? {
+        if let existing = cache {
+            sqlite3_reset(existing)
+            sqlite3_clear_bindings(existing)
+            return existing
+        }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return nil
+        }
+        cache = stmt
+        return stmt
+    }
+
     private func queryCustomSingleLocked(key: String) -> String? {
         guard let cdb = customDB else { return nil }
         let sql = "SELECT tr FROM custom_entries WHERE w = ? LIMIT 1;"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(cdb, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(stmt) }
+        guard let stmt = prepareOrReuseStmtLocked(cache: &stmtCustomSingle, db: cdb, sql: sql) else {
+            return nil
+        }
+        defer { sqlite3_reset(stmt) }
         sqlite3_bind_text(stmt, 1, key, -1, dictSqliteTransient)
         guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else { return nil }
         let clean = TranslationSanitizer.pureTranslation(String(cString: ptr))
@@ -640,9 +980,10 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
     private func queryEntryRowLocked(key: String) -> RawDictRow? {
         guard let db = mainDB else { return nil }
         let sql = "SELECT w, g, a, c, s, f, m, l FROM entries WHERE w = ? LIMIT 1;"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(stmt) }
+        guard let stmt = prepareOrReuseStmtLocked(cache: &stmtEntryRow, db: db, sql: sql) else {
+            return nil
+        }
+        defer { sqlite3_reset(stmt) }
         sqlite3_bind_text(stmt, 1, key, -1, dictSqliteTransient)
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
         return readRawRowLocked(stmt: stmt)
@@ -651,9 +992,10 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
     private func queryLemmaLocked(form: String) -> String? {
         guard let db = mainDB else { return nil }
         let sql = "SELECT lemma FROM lemmas WHERE form = ? LIMIT 1;"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(stmt) }
+        guard let stmt = prepareOrReuseStmtLocked(cache: &stmtLemma, db: db, sql: sql) else {
+            return nil
+        }
+        defer { sqlite3_reset(stmt) }
         sqlite3_bind_text(stmt, 1, form, -1, dictSqliteTransient)
         guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else { return nil }
         return String(cString: ptr)

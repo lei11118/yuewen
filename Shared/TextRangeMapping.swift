@@ -117,6 +117,7 @@ public struct PageTextLayer: Sendable {
     public let readingText: String
     public let normalizedText: String
     public let mappingEntries: [NormalizedMappingEntry]
+    public let extractionMetadata: PageExtractionMetadata?
 
     public init(
         pageIndex: Int,
@@ -124,7 +125,8 @@ public struct PageTextLayer: Sendable {
         originalRuns: [OriginalTextRun],
         readingText: String,
         normalizedText: String,
-        mappingEntries: [NormalizedMappingEntry]
+        mappingEntries: [NormalizedMappingEntry],
+        extractionMetadata: PageExtractionMetadata? = nil
     ) {
         self.pageIndex = pageIndex
         self.sourceKind = sourceKind
@@ -132,6 +134,7 @@ public struct PageTextLayer: Sendable {
         self.readingText = readingText
         self.normalizedText = normalizedText
         self.mappingEntries = mappingEntries
+        self.extractionMetadata = extractionMetadata
     }
 
     /// 从 NormalizedText 的 UTF-16 范围反向查找 ReadingText 范围集合及页面高亮框。
@@ -200,4 +203,30 @@ public enum TextExtractionSource: String, Codable, Sendable {
     case nativePDF = "native_pdf"
     case visionOCR = "vision_ocr"
     case hybrid = "hybrid"
+}
+
+/// 跨 actor / 后台隔离域传递的纯 `Sendable` PDF 文档源标识符。
+public enum PDFExtractionSource: Hashable, Codable, Sendable {
+    case url(URL)
+    case data(Data)
+}
+
+/// 单页提取过程的轻量诊断元数据（纯值类型，严格 `Sendable`）。
+public struct PageExtractionMetadata: Hashable, Codable, Sendable {
+    public let engineUsed: String
+    public let columnCount: Int
+    public let usedSecondaryFallback: Bool
+    public let visualGapSplitCount: Int
+
+    public init(
+        engineUsed: String = "content_stream",
+        columnCount: Int = 1,
+        usedSecondaryFallback: Bool = false,
+        visualGapSplitCount: Int = 0
+    ) {
+        self.engineUsed = engineUsed
+        self.columnCount = max(1, columnCount)
+        self.usedSecondaryFallback = usedSecondaryFallback
+        self.visualGapSplitCount = max(0, visualGapSplitCount)
+    }
 }

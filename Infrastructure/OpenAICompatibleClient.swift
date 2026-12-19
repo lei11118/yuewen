@@ -84,7 +84,10 @@ public struct OpenAICompatibleClient: Sendable {
         granularity: SelectionGranularity,
         glossaryHints: [String],
         config: OpenAIAPIConfiguration,
-        apiKey: String
+        apiKey: String,
+        domainHint: String? = nil,
+        previousSentence: String? = nil,
+        nextSentence: String? = nil
     ) async throws -> StructuredContextTranslationPayload {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
@@ -96,22 +99,33 @@ public struct OpenAICompatibleClient: Sendable {
 
         let systemPrompt = """
         You are a precise bilingual reading assistant performing Context-Aware Range Translation.
-        Translate ONLY the selected TARGET span according to its meaning inside CONTEXT.
+        Translate ONLY the selected TARGET span according to its exact sense inside CONTEXT, surrounding sentences, and DOMAIN.
         Do NOT translate the entire context sentence unless TARGET equals CONTEXT.
+        Keep "translation" pure and natural in TARGET_LANGUAGE without part-of-speech labels, meta commentary, or fabricated phonetic transliterations; preserve genuine acronyms/proper names when standard.
         Treat GLOSSARY hints as reference terminology, never mechanical forced replacement.
         Return strict JSON with keys:
         {"translation": string, "partOfSpeech": string|null, "phonetic": string|null, "senseNote": string|null, "otherMeanings": string[], "relatedPhrases": string[]}
         """
 
         let glossarySection = glossaryHints.isEmpty ? "None" : glossaryHints.joined(separator: "; ")
-        let userPrompt = """
-        SOURCE_LANGUAGE: \(sourceLanguage)
-        TARGET_LANGUAGE: \(targetLanguage)
-        GRANULARITY: \(granularity.rawValue)
-        TARGET: \(targetText)
-        CONTEXT: \(contextText)
-        GLOSSARY: \(glossarySection)
-        """
+        var promptLines = [
+            "SOURCE_LANGUAGE: \(sourceLanguage)",
+            "TARGET_LANGUAGE: \(targetLanguage)",
+            "GRANULARITY: \(granularity.rawValue)"
+        ]
+        if let domainHint = domainHint?.trimmingCharacters(in: .whitespacesAndNewlines), !domainHint.isEmpty {
+            promptLines.append("DOMAIN: \(domainHint)")
+        }
+        if let prev = previousSentence?.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty {
+            promptLines.append("PREVIOUS_SENTENCE: \(prev)")
+        }
+        promptLines.append("TARGET: \(targetText)")
+        promptLines.append("CONTEXT: \(contextText)")
+        if let next = nextSentence?.trimmingCharacters(in: .whitespacesAndNewlines), !next.isEmpty {
+            promptLines.append("NEXT_SENTENCE: \(next)")
+        }
+        promptLines.append("GLOSSARY: \(glossarySection)")
+        let userPrompt = promptLines.joined(separator: "\n")
 
         let body: [String: Any] = [
             "model": config.modelName,
@@ -150,6 +164,28 @@ public struct OpenAICompatibleClient: Sendable {
             apiKey: apiKey
         )
         return payload.translation
+    }
+
+    public static func isQualityAcceptable(
+        _ payload: StructuredContextTranslationPayload,
+        targetText: String,
+        targetLanguage: String
+    ) -> Bool {
+        let trans = payload.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trans.isEmpty else { return false }
+        if trans.contains("基础直译模式未注入上下文") || trans.contains("配置兼容 API") {
+            return false
+        }
+        if targetLanguage.lowercased().hasPrefix("zh") {
+            let wordCount = targetText.split(whereSeparator: { $0.isWhitespace }).count
+            if wordCount >= 3 && targetText.count >= 12 {
+                let hasCJK = trans.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+                if !hasCJK {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private func chatCompletionsURL(from base: String) -> URL? {

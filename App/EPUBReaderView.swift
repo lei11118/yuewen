@@ -72,41 +72,47 @@ public struct EPUBReaderView: View {
                                     )
                                     : UIFont.systemFont(ofSize: model.epubFontSize)
 
-                                let filteredParas = ch.paragraphs.enumerated().compactMap { idx, p -> String? in
-                                    let trimmed = p.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if idx < 2 && trimmed.caseInsensitiveCompare(ch.title.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame {
-                                        return nil
+                                if !ch.blocks.isEmpty {
+                                    ForEach(Array(ch.blocks.enumerated()), id: \.offset) { _, block in
+                                        epubBlockView(block, book: book, chapter: ch, uiFont: uiFont)
                                     }
-                                    return p
-                                }
-
-                                ForEach(Array(filteredParas.enumerated()), id: \.offset) { _, para in
-                                    SelectableEditorialTextView(
-                                        text: para,
-                                        font: uiFont,
-                                        textColor: UIColor(YuewenTheme.PaperLedger.inkPrimary),
-                                        lineSpacing: 8.5,
-                                        onTranslateSelection: { snippet, fullCtx in
-                                            model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: ch.index)
-                                        },
-                                        onSpeakSelection: { txt in
-                                            model.speakSelectionText(txt)
-                                        },
-                                        onEditSelection: { snippet, fullCtx in
-                                            model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: ch.index)
-                                            model.beginEditingCurrentSelection()
-                                        },
-                                        onQuerySelection: { snippet in
-                                            model.selectCustomTextSnippet(snippet, context: para, pageIndex: ch.index)
-                                            model.queryCurrentSelection()
-                                        },
-                                        onSelectionChanged: { snippet, fullCtx in
-                                            liveSnippet = snippet
-                                            if !snippet.isEmpty {
-                                                liveContext = fullCtx
-                                            }
+                                } else {
+                                    let filteredParas = ch.paragraphs.enumerated().compactMap { idx, p -> String? in
+                                        let trimmed = p.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if idx < 2 && trimmed.caseInsensitiveCompare(ch.title.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame {
+                                            return nil
                                         }
-                                    )
+                                        return p
+                                    }
+
+                                    ForEach(Array(filteredParas.enumerated()), id: \.offset) { _, para in
+                                        SelectableEditorialTextView(
+                                            text: para,
+                                            font: uiFont,
+                                            textColor: UIColor(YuewenTheme.PaperLedger.inkPrimary),
+                                            lineSpacing: 8.5,
+                                            onTranslateSelection: { snippet, fullCtx in
+                                                model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: ch.index)
+                                            },
+                                            onSpeakSelection: { txt in
+                                                model.speakSelectionText(txt)
+                                            },
+                                            onEditSelection: { snippet, fullCtx in
+                                                model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: ch.index)
+                                                model.beginEditingCurrentSelection()
+                                            },
+                                            onQuerySelection: { snippet in
+                                                model.selectCustomTextSnippet(snippet, context: para, pageIndex: ch.index)
+                                                model.queryCurrentSelection()
+                                            },
+                                            onSelectionChanged: { snippet, fullCtx in
+                                                liveSnippet = snippet
+                                                if !snippet.isEmpty {
+                                                    liveContext = fullCtx
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
 
                                 Spacer(minLength: 28)
@@ -324,66 +330,174 @@ public struct EPUBReaderView: View {
                             allowsBackgroundInteraction: false,
                             onClose: { showTypographyPopover = false }
                         ) {
-                            VStack(spacing: 14) {
+                            YuewenAtelierSectionCard(
+                                title: "版心排印",
+                                badge: "\(Int(model.epubFontSize.rounded())) PT",
+                                accentTint: YuewenAtelierTokens.vermilionAmber,
+                                padding: 12
+                            ) {
                                 HStack(spacing: 10) {
                                     Button("A-") {
-                                        model.epubFontSize = max(13, model.epubFontSize - 1.5)
+                                        model.updateEPUBTypographyAsync(fontSize: model.epubFontSize - 1.5)
                                     }
                                     .buttonStyle(SwissButtonStyle(.outline, compact: true))
 
-                                    Text("\(Int(model.epubFontSize)) pt")
+                                    Text("\(Int(model.epubFontSize.rounded())) pt")
                                         .font(.system(size: 13, weight: .bold, design: .monospaced))
                                         .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
                                         .frame(minWidth: 54)
 
                                     Button("A+") {
-                                        model.epubFontSize = min(26, model.epubFontSize + 1.5)
+                                        model.updateEPUBTypographyAsync(fontSize: model.epubFontSize + 1.5)
                                     }
                                     .buttonStyle(SwissButtonStyle(.outline, compact: true))
 
                                     Spacer()
 
                                     Button(model.epubUseSerifFont ? "宋体衬线" : "无衬线") {
-                                        model.epubUseSerifFont.toggle()
+                                        model.updateEPUBTypographyAsync(useSerif: !model.epubUseSerifFont)
                                     }
                                     .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
                                 }
                             }
-                            .padding(18)
+                            .padding(14)
+                            .atelierSheetSurface(showsTopAccentBar: false)
                         }
                         .zIndex(32)
                     }
                 }
             } else {
-                ContentUnavailableView(
-                    "未加载 EPUB 书卷",
-                    systemImage: "book.closed",
-                    description: Text("请从首页书架打开或导入 EPUB 图书。")
+                YuewenEmptyState(
+                    icon: "book.closed",
+                    title: "未加载 EPUB 书卷",
+                    subtitle: "请从首页书架打开或导入 EPUB 图书。"
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .atelierSheetSurface(showsTopAccentBar: false)
             }
         }
     }
 
+    @ViewBuilder
+    private func epubBlockView(
+        _ block: EPUBContentBlock,
+        book: EPUBBookContent,
+        chapter: EPUBChapter,
+        uiFont: UIFont
+    ) -> some View {
+        switch block {
+        case .heading(let level, let text):
+            Text(text)
+                .font(.system(size: max(18, 24 - CGFloat(level) * 2), weight: .bold, design: model.epubUseSerifFont ? .serif : .default))
+                .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                .padding(.top, 6)
+        case .paragraph(let text, let isQuote):
+            HStack(alignment: .top, spacing: 10) {
+                if isQuote {
+                    Rectangle()
+                        .fill(YuewenTheme.PaperLedger.marginOrangeRule.opacity(0.7))
+                        .frame(width: 2.5)
+                }
+                SelectableEditorialTextView(
+                    text: text,
+                    font: uiFont,
+                    textColor: UIColor(isQuote ? YuewenTheme.PaperLedger.inkSecondary : YuewenTheme.PaperLedger.inkPrimary),
+                    lineSpacing: 8.5,
+                    onTranslateSelection: { snippet, fullCtx in
+                        model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: chapter.index)
+                    },
+                    onSpeakSelection: { txt in
+                        model.speakSelectionText(txt)
+                    },
+                    onEditSelection: { snippet, fullCtx in
+                        model.selectCustomTextSnippet(snippet, context: fullCtx, pageIndex: chapter.index)
+                        model.beginEditingCurrentSelection()
+                    },
+                    onQuerySelection: { snippet in
+                        model.selectCustomTextSnippet(snippet, context: text, pageIndex: chapter.index)
+                        model.queryCurrentSelection()
+                    },
+                    onSelectionChanged: { snippet, fullCtx in
+                        liveSnippet = snippet
+                        if !snippet.isEmpty {
+                            liveContext = fullCtx
+                        }
+                    }
+                )
+            }
+        case .image(let archivePath, let alt):
+            if let imgData = book.loadResourceData(archivePath: archivePath),
+               let uiImg = UIImage(data: imgData) {
+                VStack(spacing: 6) {
+                    Image(uiImage: uiImg)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: 360)
+                        .clipShape(YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4))
+                    if !alt.isEmpty {
+                        Text(alt)
+                            .font(YuewenFonts.manuscriptHand(size: 11, italic: true))
+                            .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            } else if !alt.isEmpty {
+                Text("[\(alt)]")
+                    .font(.caption)
+                    .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
+                    .padding(8)
+            }
+        case .thematicBreak:
+            SwissRule(axis: .horizontal, weight: 0.8, color: YuewenTheme.PaperLedger.marginOrangeRule.opacity(0.4))
+                .padding(.vertical, 6)
+        }
+    }
+
     private func chapterDirectoryList(chapters: [EPUBChapter], currentIndex: Int) -> some View {
-        List(chapters) { ch in
-            let selected = ch.index == currentIndex
-            Button {
-                liveSnippet = ""
-                model.updateEPUBChapterLayer(chapterIndex: ch.index)
-                showTOCFloatingWindow = false
-            } label: {
-                HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(selected ? YuewenTheme.Colors.botanicalEmerald : Color.clear)
-                        .frame(width: 3.5, height: 18)
-                    Text(ch.title)
-                        .font(.callout.weight(selected ? .bold : .regular))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+        ScrollView {
+            LazyVStack(spacing: 6) {
+                ForEach(chapters) { ch in
+                    let selected = ch.index == currentIndex
+                    let indent = CGFloat(min(4, max(0, ch.level))) * 14.0
+                    Button {
+                        liveSnippet = ""
+                        model.updateEPUBChapterLayer(chapterIndex: ch.index)
+                        showTOCFloatingWindow = false
+                    } label: {
+                        HStack(spacing: 10) {
+                            Rectangle()
+                                .fill(selected ? YuewenAtelierTokens.vermilionAmber : Color.clear)
+                                .frame(width: 3, height: 18)
+                            if ch.level > 0 {
+                                Rectangle()
+                                    .fill(YuewenTheme.Colors.hairlineBorder)
+                                    .frame(width: 6, height: 1)
+                                    .padding(.leading, max(0, indent - 8))
+                            }
+                            Text(ch.title)
+                                .font(ch.level == 0
+                                    ? YuewenFonts.displaySerif(size: 13.5, bold: selected)
+                                    : YuewenFonts.humanistUI(size: 12.5, weight: selected ? .bold : .regular))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                .lineLimit(2)
+                            Spacer()
+                            Text("CH \(ch.index + 1)")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(selected ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.secondaryText)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                .fill(selected ? YuewenTheme.Colors.botanicalVeil : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .listRowBackground(selected ? YuewenTheme.Colors.botanicalVeil.opacity(0.75) : Color.clear)
+            .padding(12)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .atelierSheetSurface(showsTopAccentBar: false)
     }
 }

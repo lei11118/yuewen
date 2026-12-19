@@ -64,6 +64,38 @@ public struct PDFOutlineNode: Identifiable, Hashable, Sendable {
     public let level: Int
 }
 
+public enum ReadingPaperWarmth: String, CaseIterable, Identifiable, Sendable {
+    case dayApricot = "day_apricot"
+    case duskParchment = "dusk_parchment"
+    case nightEmerald = "night_emerald"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .dayApricot: return "日光素杏"
+        case .duskParchment: return "暮纸羊皮"
+        case .nightEmerald: return "深夜墨翠"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .dayApricot: return "日光"
+        case .duskParchment: return "羊皮"
+        case .nightEmerald: return "墨翠"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .dayApricot: return "sun.max"
+        case .duskParchment: return "sunset"
+        case .nightEmerald: return "moon.stars"
+        }
+    }
+}
+
 public struct OpenDocumentTab: Identifiable, Hashable, Sendable {
     public let id: String
     public var title: String
@@ -181,6 +213,36 @@ public final class PrototypeWorkspaceModel {
     public var requestedZoomScale: CGFloat?
     public var importErrorMessage: String?
 
+    // R3 非阻塞异步加载状态
+    public var isLoadingDocument: Bool = false
+    public var loadingStageDescription: String?
+    public var loadingProgress: Double?
+
+    // R4 全行业知识科技树状态（完全独立于阅读文档/生词/书签）
+    public var techTreeGraphs: [TechTreeGraph] = [BuiltInAllIndustryTechTree.graph]
+    public var activeTechTreeID: String = BuiltInAllIndustryTechTree.graphID
+    public var techTreeProgress: TechTreeProgressState = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
+    public var techTreeValidationWarnings: [String] = []
+    public var techTreeImportError: String?
+    public var isPresentingTechTreeAtlas: Bool = false
+
+    public var showTechTreeAtlas: Bool {
+        get { isPresentingTechTreeAtlas }
+        set { isPresentingTechTreeAtlas = newValue }
+    }
+
+    public var activeTechTree: TechTreeGraph {
+        techTreeGraphs.first(where: { $0.id == activeTechTreeID }) ?? BuiltInAllIndustryTechTree.graph
+    }
+
+    // R5 精装阅读实用小巧思状态（丝带双位书签、阅读聚光带、纸温滤镜、章节节奏估算）
+    public var ribbonPrimaryPageIndex: Int?
+    public var ribbonPeekPageIndex: Int?
+    public var readingPaperWarmth: ReadingPaperWarmth = .dayApricot
+    public var isLineSpotlightEnabled: Bool = false
+    public var spotlightVerticalRatio: CGFloat = 0.48
+    public var estimatedSecondsPerPage: Double = 75.0
+
     // 阅读、选区与 Pencil 悬停释义状态
     public var activePageIndex: Int = 0
     public var currentZoomScale: CGFloat = 1.0
@@ -278,6 +340,7 @@ public final class PrototypeWorkspaceModel {
     public let strokeEditor = StrokeEditor()
     public let arcController = ArcPaletteController()
     public let databaseStore: UserDatabaseStore
+    public let techTreeStore: TechTreeStore
     public let assetsDirectory: URL
     public var translationEngine: ContextTranslationEngine
     public let viewportTranslator: ViewportContextTranslator
@@ -291,6 +354,18 @@ public final class PrototypeWorkspaceModel {
     private var annotationSaveTask: Task<Void, Never>?
     private var readingStateSaveTask: Task<Void, Never>?
     private var bannerClearTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var documentLoadTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var typographyDebounceTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var documentLoadToken: Int = 0
+    @ObservationIgnored
+    private var typographyToken: Int = 0
+    @ObservationIgnored
+    private var lastPageTurnTimestamp: Date?
+    @ObservationIgnored
+    private var techTreeProgressByID: [String: TechTreeProgressState] = [:]
     private var shouldPersistDefaults: Bool
 
     public static let availableInkColors: [(name: String, hex: String)] = [
@@ -323,9 +398,11 @@ public final class PrototypeWorkspaceModel {
     public init(
         databaseStore: UserDatabaseStore = UserDatabaseStore(),
         assetsDirectory: URL? = nil,
-        shouldLoadDefaults: Bool = true
+        shouldLoadDefaults: Bool = true,
+        techTreeStore: TechTreeStore = TechTreeStore()
     ) {
         self.databaseStore = databaseStore
+        self.techTreeStore = techTreeStore
         self.assetsDirectory = assetsDirectory ?? LocalPDFImporter.defaultImportDirectory()
         self.shouldPersistDefaults = shouldLoadDefaults
 
@@ -375,16 +452,23 @@ public final class PrototypeWorkspaceModel {
         arcController.currentInkHex = brushHexColor
         loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
 
+        Task(priority: .utility) {
+            await DictionaryDatabaseService.shared.prewarmAsync()
+        }
         Task { @MainActor [weak self] in
             await self?.bootstrapPersistentState()
         }
     }
 
     public func bootstrapPersistentState() async {
+        Task(priority: .utility) {
+            await DictionaryDatabaseService.shared.prewarmAsync()
+        }
         await translationEngine.loadPersistedDictionary()
         let assets = await databaseStore.listAssets()
         libraryAssets = assets
         syncArcControllerUndoFlags()
+        await loadTechTreeStateAsync()
     }
 
     // MARK: - 极简首页 -> 阅读流 & 自定义磨砂底图管理
@@ -678,33 +762,80 @@ public final class PrototypeWorkspaceModel {
         }
     }
 
+    public func importExternalDocumentAsync(from externalURL: URL, folderName: String = "默认资料夹") async {
+        isLoadingDocument = true
+        loadingStageDescription = "正在安全导入文卷…"
+        loadingProgress = 0.08
+        do {
+            let record = try await LocalPDFImporter.importDocumentAsync(from: externalURL, destinationDirectory: assetsDirectory)
+            let asset = LocalPDFImporter.makeLibraryAsset(from: record, folderName: folderName)
+            await databaseStore.upsertAsset(asset)
+            libraryAssets = await databaseStore.listAssets()
+            importErrorMessage = nil
+            isReaderActive = true
+            if record.mediaFormat == .epub {
+                await openLocalEPUBAsync(
+                    url: record.localURL,
+                    title: record.displayName,
+                    assetID: record.fingerprint,
+                    restorePage: 0,
+                    bookmarks: []
+                )
+            } else {
+                await openLocalPDFAsync(
+                    url: record.localURL,
+                    title: record.displayName,
+                    assetID: record.fingerprint,
+                    restorePage: nil,
+                    bookmarks: []
+                )
+            }
+        } catch is CancellationError {
+            isLoadingDocument = false
+            loadingStageDescription = nil
+            loadingProgress = nil
+        } catch {
+            isLoadingDocument = false
+            loadingStageDescription = nil
+            loadingProgress = nil
+            importErrorMessage = error.localizedDescription
+        }
+    }
+
     public func openLibraryAsset(_ asset: LibraryAssetRecord, activateReader: Bool = true) {
         let fileURL = assetsDirectory.appendingPathComponent(asset.localFileName)
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             importErrorMessage = "沙盒文件「\(asset.displayName)」缺失，请尝试从备份恢复或重新导入。"
             return
         }
-        if asset.mediaFormat == .epub || fileURL.pathExtension.lowercased() == "epub" {
-            openLocalEPUB(
-                at: fileURL,
-                title: asset.displayName,
-                precomputedFingerprint: asset.sha256,
-                restoreChapter: asset.lastReadPage,
-                restoreZoom: asset.lastZoomScale > 0.1 ? asset.lastZoomScale : nil,
-                bookmarks: Set(asset.bookmarks)
-            )
-        } else {
-            openLocalPDF(
-                at: fileURL,
-                title: asset.displayName,
-                precomputedFingerprint: asset.sha256,
-                restorePage: asset.lastReadPage,
-                restoreZoom: asset.lastZoomScale > 0.1 ? asset.lastZoomScale : nil,
-                bookmarks: Set(asset.bookmarks)
-            )
-        }
+        let isEPUB = asset.mediaFormat == .epub || fileURL.pathExtension.lowercased() == "epub"
+        let zoom: Double? = asset.lastZoomScale > 0.1 ? asset.lastZoomScale : nil
+        let marks = Set(asset.bookmarks)
         if activateReader {
             isReaderActive = true
+        }
+        documentLoadTask?.cancel()
+        documentLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if isEPUB {
+                await self.openLocalEPUBAsync(
+                    url: fileURL,
+                    title: asset.displayName,
+                    assetID: asset.sha256,
+                    restorePage: asset.lastReadPage,
+                    restoreZoom: zoom,
+                    bookmarks: marks
+                )
+            } else {
+                await self.openLocalPDFAsync(
+                    url: fileURL,
+                    title: asset.displayName,
+                    assetID: asset.sha256,
+                    restorePage: asset.lastReadPage,
+                    restoreZoom: zoom,
+                    bookmarks: marks
+                )
+            }
         }
     }
 
@@ -716,6 +847,8 @@ public final class PrototypeWorkspaceModel {
         restoreZoom: Double? = nil,
         bookmarks: Set<Int> = []
     ) {
+        documentLoadTask?.cancel()
+        typographyDebounceTask?.cancel()
         annotationSaveTask?.cancel()
         readingStateSaveTask?.cancel()
         do {
@@ -725,47 +858,21 @@ public final class PrototypeWorkspaceModel {
                 for: book,
                 fingerprint: fingerprint,
                 fontSize: epubFontSize,
-                useSerif: epubUseSerifFont
+                useSerif: epubUseSerifFont,
+                imageProvider: { archivePath in
+                    book.loadResourceData(archivePath: archivePath)
+                }
             )
             let pdfDoc = PDFDocument(url: rendered.pdfURL)
-            currentSourceEPUBURL = url
-            currentPDFURL = rendered.pdfURL
-            currentMediaFormat = .epub
-            currentEPUBBook = book
-            epubChapterStartPages = rendered.chapterStartPages
-            cachedPDFDocument = pdfDoc
-            currentDocumentTitle = book.title.isEmpty ? title : book.title
-            currentDocumentFingerprint = fingerprint
-            currentDocumentPageCount = max(1, pdfDoc?.pageCount ?? rendered.pageCount)
-            pdfOutlineItems = book.chapters.enumerated().map { idx, ch in
-                let startPage = rendered.chapterStartPages.indices.contains(idx) ? rendered.chapterStartPages[idx] : 0
-                return PDFOutlineNode(id: "epub_\(idx)_\(ch.id)", title: ch.title, pageIndex: startPage, level: 0)
-            }
-            currentBookmarks = bookmarks
-            let clampedPage = max(0, min(currentDocumentPageCount - 1, restoreChapter))
-            activePageIndex = clampedPage
-            restorePageIndex = clampedPage
-            restoreZoomScale = restoreZoom
-            currentPageLayer = nil
-            activeSelection = nil
-            hoverLookupTarget = nil
-            translationResult = nil
-            translationErrorMessage = nil
-            savedHighlights = []
-            ocrCorrectionsByPage = [:]
-            isTOCWindowOpen = false
-            isEPUBTypographyOpen = false
-            strokeEditor.replaceAllStrokes([])
-            diagnostics.updateStrokeStats(strokes: 0, samples: 0)
-            syncArcControllerUndoFlags()
-            canvasRevisionToken += 1
-            registerOrActivateTab(
+            commitOpenedEPUB(
                 url: url,
-                title: currentDocumentTitle,
-                format: .epub,
+                title: title,
+                book: book,
                 fingerprint: fingerprint,
-                pageIndex: activePageIndex,
-                zoomScale: restoreZoom ?? 1.0,
+                rendered: rendered,
+                pdfDoc: pdfDoc,
+                restorePage: restoreChapter,
+                restoreZoom: restoreZoom,
                 bookmarks: bookmarks
             )
             Task { @MainActor [weak self] in
@@ -776,6 +883,176 @@ public final class PrototypeWorkspaceModel {
         } catch {
             importErrorMessage = error.localizedDescription
         }
+    }
+
+    public func openLocalEPUBAsync(
+        url: URL,
+        title: String,
+        assetID: String? = nil,
+        restorePage: Int = 0,
+        restoreZoom: Double? = nil,
+        bookmarks: Set<Int> = []
+    ) async {
+        await openLocalEPUBAsync(
+            at: url,
+            title: title,
+            precomputedFingerprint: assetID,
+            restoreChapter: restorePage,
+            restoreZoom: restoreZoom,
+            bookmarks: bookmarks
+        )
+    }
+
+    public func openLocalEPUBAsync(
+        at url: URL,
+        title: String,
+        precomputedFingerprint: String? = nil,
+        restoreChapter: Int = 0,
+        restoreZoom: Double? = nil,
+        bookmarks: Set<Int> = []
+    ) async {
+        documentLoadTask?.cancel()
+        typographyDebounceTask?.cancel()
+        annotationSaveTask?.cancel()
+        readingStateSaveTask?.cancel()
+
+        documentLoadToken &+= 1
+        let token = documentLoadToken
+        let targetFontSize = epubFontSize
+        let targetUseSerif = epubUseSerifFont
+
+        isLoadingDocument = true
+        loadingStageDescription = "正在解析精装书卷与目录…"
+        loadingProgress = 0.08
+
+        do {
+            try Task.checkCancellation()
+            let book = try await EPUBDocumentService.parseBookAsync(at: url)
+            try Task.checkCancellation()
+            guard token == documentLoadToken else { return }
+
+            let fingerprint: String
+            if let precomputedFingerprint, !precomputedFingerprint.isEmpty {
+                fingerprint = precomputedFingerprint
+            } else {
+                loadingStageDescription = "正在校验书卷指纹…"
+                loadingProgress = 0.20
+                fingerprint = try await LocalPDFImporter.computeSHA256HexAsync(for: url)
+            }
+            try Task.checkCancellation()
+            guard token == documentLoadToken else { return }
+
+            loadingStageDescription = "正在排印矢量书页（\(book.chapters.count) 章）…"
+            loadingProgress = 0.30
+
+            let rendered = try await EPUBToPDFRenderer.renderPDFAsync(
+                for: book,
+                fingerprint: fingerprint,
+                fontSize: targetFontSize,
+                useSerif: targetUseSerif,
+                imageProvider: { archivePath in
+                    book.loadResourceData(archivePath: archivePath)
+                },
+                onProgress: { [weak self] frac in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.documentLoadToken == token else { return }
+                        self.loadingProgress = min(0.95, 0.30 + frac * 0.62)
+                    }
+                }
+            )
+            try Task.checkCancellation()
+            guard token == documentLoadToken else { return }
+
+            let pdfDoc = PDFDocument(url: rendered.pdfURL)
+            commitOpenedEPUB(
+                url: url,
+                title: title,
+                book: book,
+                fingerprint: fingerprint,
+                rendered: rendered,
+                pdfDoc: pdfDoc,
+                restorePage: restoreChapter,
+                restoreZoom: restoreZoom,
+                bookmarks: bookmarks
+            )
+
+            isLoadingDocument = false
+            loadingStageDescription = nil
+            loadingProgress = nil
+
+            await loadAnnotationsAndCorrections(forDocumentID: fingerprint)
+            guard token == documentLoadToken else { return }
+            await loadPageLayer(pageIndex: activePageIndex)
+        } catch is CancellationError {
+            if token == documentLoadToken {
+                isLoadingDocument = false
+                loadingStageDescription = nil
+                loadingProgress = nil
+            }
+        } catch {
+            if token == documentLoadToken {
+                isLoadingDocument = false
+                loadingStageDescription = nil
+                loadingProgress = nil
+                importErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func commitOpenedEPUB(
+        url: URL,
+        title: String,
+        book: EPUBBookContent,
+        fingerprint: String,
+        rendered: EPUBRenderedPDFResult,
+        pdfDoc: PDFDocument?,
+        restorePage: Int,
+        restoreZoom: Double?,
+        bookmarks: Set<Int>
+    ) {
+        currentSourceEPUBURL = url
+        currentPDFURL = rendered.pdfURL
+        currentMediaFormat = .epub
+        currentEPUBBook = book
+        epubChapterStartPages = rendered.chapterStartPages
+        cachedPDFDocument = pdfDoc
+        currentDocumentTitle = book.title.isEmpty ? title : book.title
+        currentDocumentFingerprint = fingerprint
+        currentDocumentPageCount = max(1, pdfDoc?.pageCount ?? rendered.pageCount)
+        pdfOutlineItems = book.chapters.enumerated().map { idx, ch in
+            let startPage = rendered.chapterStartPages.indices.contains(idx) ? rendered.chapterStartPages[idx] : 0
+            return PDFOutlineNode(id: "epub_\(idx)_\(ch.id)", title: ch.title, pageIndex: startPage, level: ch.level)
+        }
+        currentBookmarks = bookmarks
+        let clampedPage = max(0, min(currentDocumentPageCount - 1, restorePage))
+        activePageIndex = clampedPage
+        restorePageIndex = clampedPage
+        restoreZoomScale = restoreZoom
+        ribbonPrimaryPageIndex = nil
+        ribbonPeekPageIndex = nil
+        lastPageTurnTimestamp = Date()
+        currentPageLayer = nil
+        activeSelection = nil
+        hoverLookupTarget = nil
+        translationResult = nil
+        translationErrorMessage = nil
+        savedHighlights = []
+        ocrCorrectionsByPage = [:]
+        isTOCWindowOpen = false
+        isEPUBTypographyOpen = false
+        strokeEditor.replaceAllStrokes([])
+        diagnostics.updateStrokeStats(strokes: 0, samples: 0)
+        syncArcControllerUndoFlags()
+        canvasRevisionToken += 1
+        registerOrActivateTab(
+            url: url,
+            title: currentDocumentTitle,
+            format: .epub,
+            fingerprint: fingerprint,
+            pageIndex: activePageIndex,
+            zoomScale: restoreZoom ?? 1.0,
+            bookmarks: bookmarks
+        )
     }
 
     public func updateEPUBChapterLayer(chapterIndex: Int) {
@@ -800,42 +1077,157 @@ public final class PrototypeWorkspaceModel {
         if let useSerif { epubUseSerifFont = useSerif }
         guard currentMediaFormat == .epub, let book = currentEPUBBook else { return }
         let currentChapterIdx = epubChapterStartPages.lastIndex(where: { $0 <= activePageIndex }) ?? 0
+        let chStart = epubChapterStartPages.indices.contains(currentChapterIdx) ? epubChapterStartPages[currentChapterIdx] : 0
+        let chEnd = epubChapterStartPages.indices.contains(currentChapterIdx + 1) ? epubChapterStartPages[currentChapterIdx + 1] : currentDocumentPageCount
+        let chSpan = max(1, chEnd - chStart)
+        let relativeInChapter = max(0.0, min(0.999, Double(activePageIndex - chStart) / Double(chSpan)))
         let hadStrokes = !strokeEditor.strokes.isEmpty
         do {
             let rendered = try EPUBToPDFRenderer.renderPDF(
                 for: book,
                 fingerprint: currentDocumentFingerprint,
                 fontSize: epubFontSize,
-                useSerif: epubUseSerifFont
+                useSerif: epubUseSerifFont,
+                imageProvider: { archivePath in
+                    book.loadResourceData(archivePath: archivePath)
+                }
             )
             let pdfDoc = PDFDocument(url: rendered.pdfURL)
-            currentPDFURL = rendered.pdfURL
-            cachedPDFDocument = pdfDoc
-            epubChapterStartPages = rendered.chapterStartPages
-            currentDocumentPageCount = max(1, pdfDoc?.pageCount ?? rendered.pageCount)
-            pdfOutlineItems = book.chapters.enumerated().map { idx, ch in
-                let startPage = rendered.chapterStartPages.indices.contains(idx) ? rendered.chapterStartPages[idx] : 0
-                return PDFOutlineNode(id: "epub_\(idx)_\(ch.id)", title: ch.title, pageIndex: startPage, level: 0)
-            }
-            let targetPage = rendered.chapterStartPages.indices.contains(currentChapterIdx)
-                ? rendered.chapterStartPages[currentChapterIdx]
-                : 0
-            activePageIndex = targetPage
-            restorePageIndex = targetPage
-            restoreZoomScale = Double(currentZoomScale > 0.15 ? currentZoomScale : 1.0)
-            currentPageLayer = nil
-            activeSelection = nil
-            hoverLookupTarget = nil
-            canvasRevisionToken += 1
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.loadPageLayer(pageIndex: targetPage)
-            }
-            if hadStrokes {
-                showSelectionBanner("字号已调整（已有批注位置请核对）")
-            }
+            applyTypographyRenderedResult(
+                rendered,
+                pdfDoc: pdfDoc,
+                book: book,
+                chapterIndex: currentChapterIdx,
+                relativeInChapter: relativeInChapter,
+                hadStrokes: hadStrokes
+            )
         } catch {
             importErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func updateEPUBTypographyAsync(fontSize: CGFloat? = nil, useSerif: Bool? = nil) {
+        if let fontSize { epubFontSize = max(12.0, min(26.0, fontSize)) }
+        if let useSerif { epubUseSerifFont = useSerif }
+        guard currentMediaFormat == .epub, let book = currentEPUBBook else { return }
+
+        let targetFontSize = epubFontSize
+        let targetUseSerif = epubUseSerifFont
+        let docFingerprint = currentDocumentFingerprint
+        let currentChapterIdx = epubChapterStartPages.lastIndex(where: { $0 <= activePageIndex }) ?? 0
+        let chStart = epubChapterStartPages.indices.contains(currentChapterIdx) ? epubChapterStartPages[currentChapterIdx] : 0
+        let chEnd = epubChapterStartPages.indices.contains(currentChapterIdx + 1) ? epubChapterStartPages[currentChapterIdx + 1] : currentDocumentPageCount
+        let chSpan = max(1, chEnd - chStart)
+        let relativeInChapter = max(0.0, min(0.999, Double(activePageIndex - chStart) / Double(chSpan)))
+        let hadStrokes = !strokeEditor.strokes.isEmpty
+
+        typographyDebounceTask?.cancel()
+        typographyToken &+= 1
+        let token = typographyToken
+
+        typographyDebounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled, let self,
+                      token == self.typographyToken,
+                      self.currentDocumentFingerprint == docFingerprint,
+                      self.currentMediaFormat == .epub else {
+                    return
+                }
+
+                self.isLoadingDocument = true
+                self.loadingStageDescription = "正在重排精装版心…"
+                self.loadingProgress = 0.25
+
+                let rendered = try await EPUBToPDFRenderer.renderPDFAsync(
+                    for: book,
+                    fingerprint: docFingerprint,
+                    fontSize: targetFontSize,
+                    useSerif: targetUseSerif,
+                    imageProvider: { archivePath in
+                        book.loadResourceData(archivePath: archivePath)
+                    },
+                    onProgress: { [weak self] frac in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.typographyToken == token else { return }
+                            self.loadingProgress = min(0.96, 0.25 + frac * 0.70)
+                        }
+                    }
+                )
+                guard !Task.isCancelled,
+                      token == self.typographyToken,
+                      self.currentDocumentFingerprint == docFingerprint else {
+                    return
+                }
+
+                let pdfDoc = PDFDocument(url: rendered.pdfURL)
+                self.applyTypographyRenderedResult(
+                    rendered,
+                    pdfDoc: pdfDoc,
+                    book: book,
+                    chapterIndex: currentChapterIdx,
+                    relativeInChapter: relativeInChapter,
+                    hadStrokes: hadStrokes
+                )
+                self.isLoadingDocument = false
+                self.loadingStageDescription = nil
+                self.loadingProgress = nil
+            } catch is CancellationError {
+                if let self, self.typographyToken == token {
+                    self.isLoadingDocument = false
+                    self.loadingStageDescription = nil
+                    self.loadingProgress = nil
+                }
+            } catch {
+                if let self, self.typographyToken == token {
+                    self.isLoadingDocument = false
+                    self.loadingStageDescription = nil
+                    self.loadingProgress = nil
+                    self.importErrorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func applyTypographyRenderedResult(
+        _ rendered: EPUBRenderedPDFResult,
+        pdfDoc: PDFDocument?,
+        book: EPUBBookContent,
+        chapterIndex: Int,
+        relativeInChapter: Double,
+        hadStrokes: Bool
+    ) {
+        let totalPages = max(1, pdfDoc?.pageCount ?? rendered.pageCount)
+        let newChStart = rendered.chapterStartPages.indices.contains(chapterIndex)
+            ? rendered.chapterStartPages[chapterIndex]
+            : 0
+        let newChEnd = rendered.chapterStartPages.indices.contains(chapterIndex + 1)
+            ? rendered.chapterStartPages[chapterIndex + 1]
+            : totalPages
+        let newChSpan = max(1, newChEnd - newChStart)
+        let targetPage = max(0, min(totalPages - 1, newChStart + Int((Double(newChSpan) * relativeInChapter).rounded(.down))))
+
+        currentPDFURL = rendered.pdfURL
+        cachedPDFDocument = pdfDoc
+        epubChapterStartPages = rendered.chapterStartPages
+        currentDocumentPageCount = totalPages
+        pdfOutlineItems = book.chapters.enumerated().map { idx, ch in
+            let startPage = rendered.chapterStartPages.indices.contains(idx) ? rendered.chapterStartPages[idx] : 0
+            return PDFOutlineNode(id: "epub_\(idx)_\(ch.id)", title: ch.title, pageIndex: startPage, level: ch.level)
+        }
+        activePageIndex = targetPage
+        restorePageIndex = targetPage
+        restoreZoomScale = Double(currentZoomScale > 0.15 ? currentZoomScale : 1.0)
+        currentPageLayer = nil
+        activeSelection = nil
+        hoverLookupTarget = nil
+        canvasRevisionToken += 1
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.loadPageLayer(pageIndex: targetPage)
+        }
+        if hadStrokes {
+            showSelectionBanner("字号已调整（已有批注位置请核对）")
         }
     }
 
@@ -908,11 +1300,139 @@ public final class PrototypeWorkspaceModel {
         restoreZoom: Double? = nil,
         bookmarks: Set<Int> = []
     ) {
+        documentLoadTask?.cancel()
+        typographyDebounceTask?.cancel()
         annotationSaveTask?.cancel()
         readingStateSaveTask?.cancel()
 
         let doc = PDFDocument(url: url)
         let fingerprint = precomputedFingerprint ?? DocumentTextExtractor.fingerprint(for: url)
+        let outline = Self.extractPDFOutline(from: doc)
+        commitOpenedPDF(
+            url: url,
+            title: title,
+            fingerprint: fingerprint,
+            pageCount: max(1, doc?.pageCount ?? 1),
+            outline: outline,
+            pdfDoc: doc,
+            restorePage: restorePage,
+            restoreZoom: restoreZoom,
+            bookmarks: bookmarks
+        )
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.loadAnnotationsAndCorrections(forDocumentID: fingerprint)
+            await self.loadPageLayer(pageIndex: self.activePageIndex)
+        }
+    }
+
+    public func openLocalPDFAsync(
+        url: URL,
+        title: String,
+        assetID: String? = nil,
+        restorePage: Int? = nil,
+        restoreZoom: Double? = nil,
+        bookmarks: Set<Int> = []
+    ) async {
+        await openLocalPDFAsync(
+            at: url,
+            title: title,
+            precomputedFingerprint: assetID,
+            restorePage: restorePage,
+            restoreZoom: restoreZoom,
+            bookmarks: bookmarks
+        )
+    }
+
+    public func openLocalPDFAsync(
+        at url: URL,
+        title: String,
+        precomputedFingerprint: String? = nil,
+        restorePage: Int? = nil,
+        restoreZoom: Double? = nil,
+        bookmarks: Set<Int> = []
+    ) async {
+        documentLoadTask?.cancel()
+        typographyDebounceTask?.cancel()
+        annotationSaveTask?.cancel()
+        readingStateSaveTask?.cancel()
+
+        documentLoadToken &+= 1
+        let token = documentLoadToken
+
+        isLoadingDocument = true
+        loadingStageDescription = "正在载入 PDF 文档与目录…"
+        loadingProgress = 0.15
+
+        do {
+            try Task.checkCancellation()
+            let fingerprint: String
+            if let precomputedFingerprint, !precomputedFingerprint.isEmpty {
+                fingerprint = precomputedFingerprint
+            } else {
+                fingerprint = try await LocalPDFImporter.computeSHA256HexAsync(for: url)
+            }
+            try Task.checkCancellation()
+            guard token == documentLoadToken else { return }
+
+            loadingProgress = 0.55
+            let metadata = await Task.detached(priority: .userInitiated) { () -> (pageCount: Int, outline: [PDFOutlineNode]) in
+                let doc = PDFDocument(url: url)
+                let count = max(1, doc?.pageCount ?? 1)
+                let outline = Self.extractPDFOutlineOffMainThread(from: doc)
+                return (count, outline)
+            }.value
+            try Task.checkCancellation()
+            guard token == documentLoadToken else { return }
+
+            let doc = PDFDocument(url: url)
+            commitOpenedPDF(
+                url: url,
+                title: title,
+                fingerprint: fingerprint,
+                pageCount: metadata.pageCount,
+                outline: metadata.outline,
+                pdfDoc: doc,
+                restorePage: restorePage,
+                restoreZoom: restoreZoom,
+                bookmarks: bookmarks
+            )
+
+            isLoadingDocument = false
+            loadingStageDescription = nil
+            loadingProgress = nil
+
+            await loadAnnotationsAndCorrections(forDocumentID: fingerprint)
+            guard token == documentLoadToken else { return }
+            await loadPageLayer(pageIndex: activePageIndex)
+        } catch is CancellationError {
+            if token == documentLoadToken {
+                isLoadingDocument = false
+                loadingStageDescription = nil
+                loadingProgress = nil
+            }
+        } catch {
+            if token == documentLoadToken {
+                isLoadingDocument = false
+                loadingStageDescription = nil
+                loadingProgress = nil
+                importErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func commitOpenedPDF(
+        url: URL,
+        title: String,
+        fingerprint: String,
+        pageCount: Int,
+        outline: [PDFOutlineNode],
+        pdfDoc: PDFDocument?,
+        restorePage: Int?,
+        restoreZoom: Double?,
+        bookmarks: Set<Int>
+    ) {
         currentSourceEPUBURL = nil
         currentPDFURL = url
         currentMediaFormat = .pdf
@@ -920,13 +1440,16 @@ public final class PrototypeWorkspaceModel {
         epubChapterStartPages = []
         currentDocumentTitle = title
         currentDocumentFingerprint = fingerprint
-        cachedPDFDocument = doc
-        currentDocumentPageCount = max(1, doc?.pageCount ?? 1)
-        pdfOutlineItems = Self.extractPDFOutline(from: doc)
+        cachedPDFDocument = pdfDoc
+        currentDocumentPageCount = max(1, pageCount)
+        pdfOutlineItems = outline
         currentBookmarks = bookmarks
         restorePageIndex = restorePage
         restoreZoomScale = restoreZoom
-        activePageIndex = restorePage ?? 0
+        activePageIndex = max(0, min(currentDocumentPageCount - 1, restorePage ?? 0))
+        ribbonPrimaryPageIndex = nil
+        ribbonPeekPageIndex = nil
+        lastPageTurnTimestamp = Date()
         currentPageLayer = nil
         activeSelection = nil
         hoverLookupTarget = nil
@@ -947,36 +1470,35 @@ public final class PrototypeWorkspaceModel {
             zoomScale: restoreZoom ?? 1.0,
             bookmarks: bookmarks
         )
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.loadAnnotationsAndCorrections(forDocumentID: fingerprint)
-            await self.loadPageLayer(pageIndex: self.activePageIndex)
-        }
     }
 
     public func switchTab(to tabID: String) {
         guard let tab = openTabs.first(where: { $0.id == tabID }), tabID != activeTabID else { return }
-        if tab.mediaFormat == .epub {
-            openLocalEPUB(
-                at: tab.fileURL,
-                title: tab.title,
-                precomputedFingerprint: tab.fingerprint,
-                restoreChapter: tab.pageIndex,
-                restoreZoom: tab.zoomScale > 0.1 ? tab.zoomScale : nil,
-                bookmarks: tab.bookmarks
-            )
-        } else {
-            openLocalPDF(
-                at: tab.fileURL,
-                title: tab.title,
-                precomputedFingerprint: tab.fingerprint,
-                restorePage: tab.pageIndex,
-                restoreZoom: tab.zoomScale > 0.1 ? tab.zoomScale : nil,
-                bookmarks: tab.bookmarks
-            )
-        }
         isReaderActive = true
+        let zoom: Double? = tab.zoomScale > 0.1 ? tab.zoomScale : nil
+        documentLoadTask?.cancel()
+        documentLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if tab.mediaFormat == .epub {
+                await self.openLocalEPUBAsync(
+                    url: tab.fileURL,
+                    title: tab.title,
+                    assetID: tab.fingerprint,
+                    restorePage: tab.pageIndex,
+                    restoreZoom: zoom,
+                    bookmarks: tab.bookmarks
+                )
+            } else {
+                await self.openLocalPDFAsync(
+                    url: tab.fileURL,
+                    title: tab.title,
+                    assetID: tab.fingerprint,
+                    restorePage: tab.pageIndex,
+                    restoreZoom: zoom,
+                    bookmarks: tab.bookmarks
+                )
+            }
+        }
     }
 
     public func closeTab(id tabID: String) {
@@ -1068,10 +1590,27 @@ public final class PrototypeWorkspaceModel {
     public func updateReadingPosition(pageIndex: Int, zoomScale: CGFloat) {
         let clampedPage = max(0, min(currentDocumentPageCount - 1, pageIndex))
         let pageChanged = clampedPage != activePageIndex
+        if pageChanged {
+            let now = Date()
+            if let prevTs = lastPageTurnTimestamp {
+                let delta = now.timeIntervalSince(prevTs)
+                if delta >= 6.0 && delta <= 240.0 {
+                    estimatedSecondsPerPage = estimatedSecondsPerPage * 0.7 + delta * 0.3
+                }
+            }
+            lastPageTurnTimestamp = now
+        }
         activePageIndex = clampedPage
         currentZoomScale = zoomScale
-        if pageChanged && currentPDFURL != nil {
+        if pageChanged, let pdfURL = currentPDFURL {
             Task { await loadPageLayer(pageIndex: clampedPage) }
+            textExtractor.prefetchPages(
+                around: clampedPage,
+                totalPageCount: currentDocumentPageCount,
+                source: .url(pdfURL),
+                documentFingerprint: currentDocumentFingerprint,
+                recognitionLanguages: ocrLanguages
+            )
         }
         if let tabIdx = openTabs.firstIndex(where: { $0.id == activeTabID }) {
             openTabs[tabIdx].pageIndex = clampedPage
@@ -1106,6 +1645,77 @@ public final class PrototypeWorkspaceModel {
             currentBookmarks.insert(activePageIndex)
         }
         updateReadingPosition(pageIndex: activePageIndex, zoomScale: currentZoomScale)
+    }
+
+    // MARK: - R5 实用小巧思：丝带双位书签 & 章节阅读节奏估算
+
+    public func pinCurrentPageAsPrimaryRibbon() {
+        ribbonPrimaryPageIndex = activePageIndex
+        if ribbonPeekPageIndex == activePageIndex {
+            ribbonPeekPageIndex = nil
+        }
+        showSelectionBanner("已将第 \(activePageIndex + 1) 页钉为主阅读丝带")
+    }
+
+    public func toggleRibbonPeekJump() {
+        guard let primary = ribbonPrimaryPageIndex else {
+            ribbonPrimaryPageIndex = activePageIndex
+            ribbonPeekPageIndex = nil
+            showSelectionBanner("已钉住主阅读丝带 P\(activePageIndex + 1)，翻阅他处后可一键回溯")
+            return
+        }
+        if activePageIndex != primary {
+            ribbonPeekPageIndex = activePageIndex
+            jumpToPage(primary)
+            showSelectionBanner("已回溯主阅读页 P\(primary + 1)（再点返回 P\(activePageIndex + 1)）")
+        } else if let peek = ribbonPeekPageIndex, peek != primary {
+            jumpToPage(peek)
+            showSelectionBanner("已跳回参考页 P\(peek + 1)")
+        } else {
+            showSelectionBanner("当前位于主丝带页 P\(primary + 1)")
+        }
+    }
+
+    public func clearRibbonBookmarks() {
+        ribbonPrimaryPageIndex = nil
+        ribbonPeekPageIndex = nil
+    }
+
+    public var currentOutlineSectionRange: (title: String, startPage: Int, endPage: Int)? {
+        if !pdfOutlineItems.isEmpty {
+            let sorted = pdfOutlineItems.sorted { $0.pageIndex < $1.pageIndex }
+            if let idx = sorted.lastIndex(where: { $0.pageIndex <= activePageIndex }) {
+                let current = sorted[idx]
+                let nextStart = sorted.dropFirst(idx + 1).first(where: { $0.pageIndex > current.pageIndex })?.pageIndex
+                let endPage = max(current.pageIndex, (nextStart ?? currentDocumentPageCount) - 1)
+                return (current.title, current.pageIndex, endPage)
+            }
+        }
+        if currentMediaFormat == .epub, !epubChapterStartPages.isEmpty {
+            if let idx = epubChapterStartPages.lastIndex(where: { $0 <= activePageIndex }) {
+                let start = epubChapterStartPages[idx]
+                let nextStart = epubChapterStartPages.indices.contains(idx + 1) ? epubChapterStartPages[idx + 1] : currentDocumentPageCount
+                let endPage = max(start, nextStart - 1)
+                let title = currentEPUBBook?.chapters.indices.contains(idx) == true
+                    ? currentEPUBBook!.chapters[idx].title
+                    : "第 \(idx + 1) 章"
+                return (title, start, endPage)
+            }
+        }
+        return nil
+    }
+
+    public var remainingPagesInCurrentChapter: Int {
+        guard let range = currentOutlineSectionRange else {
+            return max(0, currentDocumentPageCount - 1 - activePageIndex)
+        }
+        return max(0, range.endPage - activePageIndex)
+    }
+
+    public var estimatedMinutesRemainingInCurrentChapter: Int {
+        let rem = remainingPagesInCurrentChapter
+        guard rem > 0 else { return 0 }
+        return max(1, Int((Double(rem) * estimatedSecondsPerPage / 60.0).rounded(.up)))
     }
 
     public func jumpToPage(_ pageIndex: Int) {
@@ -1156,6 +1766,10 @@ public final class PrototypeWorkspaceModel {
 
     @MainActor
     private static func extractPDFOutline(from document: PDFDocument?) -> [PDFOutlineNode] {
+        extractPDFOutlineOffMainThread(from: document)
+    }
+
+    private nonisolated static func extractPDFOutlineOffMainThread(from document: PDFDocument?) -> [PDFOutlineNode] {
         guard let doc = document, let root = doc.outlineRoot else { return [] }
         let pageCount = doc.pageCount
         var nodes: [PDFOutlineNode] = []
@@ -1194,15 +1808,35 @@ public final class PrototypeWorkspaceModel {
     // MARK: - 文字提取、OCR 纠错、Pencil 悬停识别与手指选词工具条
 
     public func loadPageLayer(pageIndex: Int) async {
-        guard let doc = cachedPDFDocument ?? currentPDFURL.flatMap({ PDFDocument(url: $0) }) else { return }
-        cachedPDFDocument = doc
-        let layer = await textExtractor.pageTextLayer(
-            for: doc,
-            documentFingerprint: currentDocumentFingerprint,
-            pageIndex: pageIndex,
-            recognitionLanguages: ocrLanguages,
-            diagnostics: diagnostics
-        )
+        let docFP = currentDocumentFingerprint
+        let layer: PageTextLayer?
+        if let pdfURL = currentPDFURL {
+            layer = await textExtractor.pageTextLayer(
+                for: .url(pdfURL),
+                documentFingerprint: docFP,
+                pageIndex: pageIndex,
+                recognitionLanguages: ocrLanguages,
+                diagnostics: diagnostics
+            )
+            textExtractor.prefetchPages(
+                around: pageIndex,
+                totalPageCount: currentDocumentPageCount,
+                source: .url(pdfURL),
+                documentFingerprint: docFP,
+                recognitionLanguages: ocrLanguages
+            )
+        } else if let doc = cachedPDFDocument {
+            layer = await textExtractor.pageTextLayer(
+                for: doc,
+                documentFingerprint: docFP,
+                pageIndex: pageIndex,
+                recognitionLanguages: ocrLanguages,
+                diagnostics: diagnostics
+            )
+        } else {
+            return
+        }
+        guard docFP == currentDocumentFingerprint else { return }
         if pageIndex == activePageIndex || currentPageLayer == nil {
             currentPageLayer = layer
         }
@@ -1212,15 +1846,28 @@ public final class PrototypeWorkspaceModel {
         if let cur = currentPageLayer, cur.pageIndex == pageIndex {
             return cur
         }
-        guard let doc = cachedPDFDocument ?? currentPDFURL.flatMap({ PDFDocument(url: $0) }) else { return nil }
-        cachedPDFDocument = doc
-        let layer = await textExtractor.pageTextLayer(
-            for: doc,
-            documentFingerprint: currentDocumentFingerprint,
-            pageIndex: pageIndex,
-            recognitionLanguages: ocrLanguages,
-            diagnostics: diagnostics
-        )
+        let docFP = currentDocumentFingerprint
+        let layer: PageTextLayer?
+        if let pdfURL = currentPDFURL {
+            layer = await textExtractor.pageTextLayer(
+                for: .url(pdfURL),
+                documentFingerprint: docFP,
+                pageIndex: pageIndex,
+                recognitionLanguages: ocrLanguages,
+                diagnostics: diagnostics
+            )
+        } else if let doc = cachedPDFDocument {
+            layer = await textExtractor.pageTextLayer(
+                for: doc,
+                documentFingerprint: docFP,
+                pageIndex: pageIndex,
+                recognitionLanguages: ocrLanguages,
+                diagnostics: diagnostics
+            )
+        } else {
+            return nil
+        }
+        guard docFP == currentDocumentFingerprint else { return nil }
         if pageIndex == activePageIndex {
             currentPageLayer = layer
         }
@@ -1255,10 +1902,19 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func updateVisibleViewport(clipsByPage: [Int: PDFPageRect]) {
-        guard currentPDFURL != nil, !currentDocumentFingerprint.isEmpty, !clipsByPage.isEmpty else { return }
+        guard let pdfURL = currentPDFURL, !currentDocumentFingerprint.isEmpty, !clipsByPage.isEmpty else { return }
         let docID = currentDocumentFingerprint
         let targetLang = targetLanguage
-        let pageIndices = Array(clipsByPage.keys)
+        let pageIndices = Array(clipsByPage.keys).sorted()
+        if let centerPage = pageIndices.first {
+            textExtractor.prefetchPages(
+                around: centerPage,
+                totalPageCount: currentDocumentPageCount,
+                source: .url(pdfURL),
+                documentFingerprint: docID,
+                recognitionLanguages: ocrLanguages
+            )
+        }
         Task { @MainActor [weak self] in
             guard let self, docID == self.currentDocumentFingerprint else { return }
             var layers: [Int: PageTextLayer] = [:]
@@ -1497,8 +2153,8 @@ public final class PrototypeWorkspaceModel {
         let context = ContextTranslationEngine.extractDeterministicContext(from: selection)
         let glossaryHints = translationEngine.matchingGlossaryHints(for: selection)
 
-        // 0ms 即时兜底：立刻展示离线多领域词典/逐词对照结果，彻底杜绝「解析语境释义中…」无限转圈
-        translationResult = Self.cleanOfflineSelectionTranslation(
+        // 0ms 即时兜底：统一走 ContextTranslationEngine 离线语境对齐，彻底杜绝截断拼接与假音译
+        translationResult = ContextTranslationEngine.offlineContextResult(
             for: selection,
             targetLanguage: targetLanguage,
             savedEntries: translationEngine.savedEntries,
@@ -1520,161 +2176,103 @@ public final class PrototypeWorkspaceModel {
             sourceLanguage: detectedSource,
             targetLanguage: targetLanguage,
             granularity: selection.granularity,
-            glossaryHints: glossaryHints
+            glossaryHints: glossaryHints,
+            domainHint: activeDictionaryPack.title
         )
 
-        do {
-            if engineKind == .openAICompatible {
-                let result = try await translationEngine.translate(
-                    request: request,
-                    engineKind: engineKind,
-                    openAIConfig: openAIConfig
-                )
-                if reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision {
-                    translationResult = result
-                    translationErrorMessage = nil
-                }
-                return
+        if engineKind == .openAICompatible {
+            if let result = await translationEngine.translateWithOfflineFallback(
+                request: request,
+                engineKind: engineKind,
+                openAIConfig: openAIConfig,
+                dictionaryPack: activeDictionaryPack,
+                dictionaryService: dictionaryService,
+                diagnostics: diagnostics
+            ), reqToken == translationRequestToken, selection.selectionRevision == activeSelection?.selectionRevision {
+                translationResult = result
+                translationErrorMessage = nil
             }
+            return
+        }
 
-            let sentenceTrans = await viewportTranslator.resolveSentenceTranslationOnDemand(
-                sentence: context,
+        let sentenceTrans = await viewportTranslator.resolveSentenceTranslationOnDemand(
+            sentence: context,
+            sourceLanguage: detectedSource,
+            targetLanguage: targetLanguage,
+            documentFingerprint: selection.documentFingerprint,
+            pageIndex: selection.pageIndex
+        )
+        guard reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision else { return }
+
+        let directTranslation = try? await translationEngine.translate(
+            request: request,
+            engineKind: .systemAppleTranslation,
+            openAIConfig: openAIConfig
+        )
+        guard reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision else { return }
+
+        let isWordOrPhrase = (selection.granularity == .word || selection.granularity == .phrase || !selection.selectedNormalizedText.contains(" "))
+        if isWordOrPhrase {
+            let dual = HoverLookupEngine.dualMeanings(
+                for: selection.selectedNormalizedText,
+                contextSentence: context,
+                savedEntries: translationEngine.savedEntries,
+                dictionaryPack: activeDictionaryPack,
+                sentenceTranslation: sentenceTrans,
+                directWordTranslation: directTranslation?.primaryTranslation,
+                dictionaryService: dictionaryService
+            )
+            let dbDetails = dictionaryService.lookup(wordOrPhrase: selection.selectedNormalizedText, pack: activeDictionaryPack)?.structuredDetails
+            let summaryText = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning ? nil : dual.dictionarySummary
+            translationResult = ContextTranslationResult(
+                selectionRevision: selection.selectionRevision,
+                targetText: selection.selectedNormalizedText,
+                contextText: context,
                 sourceLanguage: detectedSource,
                 targetLanguage: targetLanguage,
-                documentFingerprint: selection.documentFingerprint,
-                pageIndex: selection.pageIndex
+                primaryTranslation: dual.contextMeaning,
+                partOfSpeech: nil,
+                phonetic: dbDetails?.phonetic,
+                senseNote: summaryText,
+                otherMeanings: dbDetails?.secondarySenses ?? [],
+                relatedPhrases: dbDetails?.collocations ?? [],
+                mode: .contextAware,
+                engineName: sentenceTrans != nil ? "系统神经语境对齐 · \(activeDictionaryPack.shortBadge)" : activeDictionaryPack.title,
+                fromCache: directTranslation?.fromCache ?? false,
+                elapsedMs: directTranslation?.elapsedMs ?? 0.5
             )
-            guard reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision else { return }
-
-            let directTranslation = try? await translationEngine.translate(
-                request: request,
-                engineKind: .systemAppleTranslation,
-                openAIConfig: openAIConfig
+            translationErrorMessage = nil
+        } else if let directTranslation, !directTranslation.primaryTranslation.isEmpty {
+            translationResult = ContextTranslationResult(
+                selectionRevision: selection.selectionRevision,
+                targetText: selection.selectedNormalizedText,
+                contextText: context,
+                sourceLanguage: detectedSource,
+                targetLanguage: targetLanguage,
+                primaryTranslation: directTranslation.primaryTranslation,
+                senseNote: nil,
+                mode: .contextAware,
+                engineName: "Apple 系统翻译",
+                fromCache: directTranslation.fromCache,
+                elapsedMs: directTranslation.elapsedMs
             )
-            guard reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision else { return }
-
-            let isWordOrPhrase = (selection.granularity == .word || selection.granularity == .phrase || !selection.selectedNormalizedText.contains(" "))
-            if isWordOrPhrase {
-                let dual = HoverLookupEngine.dualMeanings(
-                    for: selection.selectedNormalizedText,
-                    contextSentence: context,
-                    savedEntries: translationEngine.savedEntries,
-                    dictionaryPack: activeDictionaryPack,
-                    sentenceTranslation: sentenceTrans,
-                    directWordTranslation: directTranslation?.primaryTranslation,
-                    dictionaryService: dictionaryService
-                )
-                translationResult = ContextTranslationResult(
-                    selectionRevision: selection.selectionRevision,
-                    targetText: selection.selectedNormalizedText,
-                    contextText: context,
-                    sourceLanguage: detectedSource,
-                    targetLanguage: targetLanguage,
-                    primaryTranslation: dual.contextMeaning,
-                    partOfSpeech: nil,
-                    phonetic: nil,
-                    senseNote: dual.dictionarySummary,
-                    otherMeanings: [dual.dictionarySummary],
-                    relatedPhrases: [],
-                    mode: .contextAware,
-                    engineName: sentenceTrans != nil ? "系统神经语境对齐 · \(activeDictionaryPack.shortBadge)" : activeDictionaryPack.title,
-                    fromCache: directTranslation?.fromCache ?? false,
-                    elapsedMs: directTranslation?.elapsedMs ?? 0.5
-                )
-                translationErrorMessage = nil
-            } else if let directTranslation, !directTranslation.primaryTranslation.isEmpty {
-                translationResult = ContextTranslationResult(
-                    selectionRevision: selection.selectionRevision,
-                    targetText: selection.selectedNormalizedText,
-                    contextText: context,
-                    sourceLanguage: detectedSource,
-                    targetLanguage: targetLanguage,
-                    primaryTranslation: directTranslation.primaryTranslation,
-                    senseNote: nil,
-                    mode: .contextAware,
-                    engineName: "Apple 系统翻译",
-                    fromCache: directTranslation.fromCache,
-                    elapsedMs: directTranslation.elapsedMs
-                )
-                translationErrorMessage = nil
-            } else if let sentenceTrans {
-                translationResult = ContextTranslationResult(
-                    selectionRevision: selection.selectionRevision,
-                    targetText: selection.selectedNormalizedText,
-                    contextText: context,
-                    sourceLanguage: detectedSource,
-                    targetLanguage: targetLanguage,
-                    primaryTranslation: sentenceTrans,
-                    mode: .contextAware,
-                    engineName: "Apple 系统整句翻译",
-                    fromCache: true,
-                    elapsedMs: 0.4
-                )
-                translationErrorMessage = nil
-            }
-        } catch {
-            // 保留已即时显示的离线释义，不覆盖成空白错误
+            translationErrorMessage = nil
+        } else if let sentenceTrans, !sentenceTrans.isEmpty {
+            translationResult = ContextTranslationResult(
+                selectionRevision: selection.selectionRevision,
+                targetText: selection.selectedNormalizedText,
+                contextText: context,
+                sourceLanguage: detectedSource,
+                targetLanguage: targetLanguage,
+                primaryTranslation: sentenceTrans,
+                senseNote: nil,
+                mode: .contextAware,
+                engineName: "Apple 系统整句翻译",
+                fromCache: true,
+                elapsedMs: 0.4
+            )
+            translationErrorMessage = nil
         }
-    }
-
-    private static func cleanOfflineSelectionTranslation(
-        for selection: PrototypeTextSelection,
-        targetLanguage: String,
-        savedEntries: [SavedDictionaryEntry],
-        pack: DictionaryPackKind,
-        dictionaryService: DictionaryDatabaseService
-    ) -> ContextTranslationResult {
-        let trimmed = selection.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dual = HoverLookupEngine.dualMeanings(
-            for: trimmed,
-            contextSentence: selection.contextSentence,
-            savedEntries: savedEntries,
-            dictionaryPack: pack,
-            dictionaryService: dictionaryService
-        )
-        var primary = dual.contextMeaning
-        var sense: String? = dual.dictionarySummary
-
-        let words = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        if words.count >= 2 && dictionaryService.lookup(wordOrPhrase: trimmed, pack: pack) == nil {
-            let glossParts: [String] = words.compactMap { rawWord in
-                let clean = rawWord.trimmingCharacters(in: .punctuationCharacters)
-                guard !clean.isEmpty else { return nil }
-                if let entry = dictionaryService.lookup(wordOrPhrase: clean, pack: pack)
-                    ?? dictionaryService.lookup(wordOrPhrase: clean, pack: .general) {
-                    let g = TranslationSanitizer.pureTranslation(entry.packPrimaryMeaning, maxSegments: 1)
-                    return g.isEmpty ? nil : "\(clean): \(g)"
-                }
-                return nil
-            }
-            if !glossParts.isEmpty {
-                let joined = glossParts.prefix(8).joined(separator: " · ")
-                sense = joined
-                if primary.isEmpty || primary.caseInsensitiveCompare(trimmed) == .orderedSame {
-                    primary = glossParts.prefix(6).map { part in
-                        part.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? part
-                    }.joined(separator: " ")
-                }
-            }
-        }
-
-        return ContextTranslationResult(
-            selectionRevision: selection.selectionRevision,
-            targetText: selection.selectedNormalizedText,
-            contextText: selection.contextSentence,
-            sourceLanguage: "en",
-            targetLanguage: targetLanguage,
-            primaryTranslation: primary,
-            partOfSpeech: nil,
-            phonetic: nil,
-            senseNote: sense,
-            otherMeanings: sense.map { [$0] } ?? [],
-            relatedPhrases: [],
-            mode: .contextAware,
-            engineName: pack.title,
-            fromCache: false,
-            elapsedMs: 0.4
-        )
     }
 
     // MARK: - 选区编辑浮条动作（复制 / 翻译 / 编辑 / 查询 / 共享）
@@ -1821,8 +2419,37 @@ public final class PrototypeWorkspaceModel {
 
     public func saveCurrentTranslationToDictionary(note: String? = nil) {
         guard let sel = activeSelection, let res = translationResult else { return }
-        translationEngine.saveUserTranslation(from: sel, result: res, note: note)
-        showSelectionBanner("已收录到个人词典")
+        let context = ContextTranslationEngine.extractDeterministicContext(from: sel)
+        let entry = SavedDictionaryEntry(
+            wordOrPhrase: sel.selectedNormalizedText,
+            translation: res.primaryTranslation,
+            contextSentence: context.isEmpty ? sel.contextSentence : context,
+            sourceLanguage: res.sourceLanguage,
+            targetLanguage: res.targetLanguage,
+            documentFingerprint: sel.documentFingerprint,
+            pageIndex: sel.pageIndex,
+            note: note
+        )
+        translationEngine.upsertEntry(entry)
+        showSelectionBanner("已附带语境例句收录到个人词典")
+    }
+
+    public func saveHoverLookupToDictionary(_ hover: HoverLookupResult, note: String? = nil) {
+        let word = hover.spokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty else { return }
+        let preferredMeaning = hover.structuredDetails?.primarySense ?? hover.contextualTranslation
+        let entry = SavedDictionaryEntry(
+            wordOrPhrase: word,
+            translation: preferredMeaning,
+            contextSentence: hover.contextSentence,
+            sourceLanguage: hover.sourceLanguage,
+            targetLanguage: targetLanguage,
+            documentFingerprint: currentDocumentFingerprint,
+            pageIndex: hover.pageIndex,
+            note: note ?? hover.structuredDetails?.inflectionRelation
+        )
+        translationEngine.upsertEntry(entry)
+        showSelectionBanner("已收藏「\(word)」及语境例句")
     }
 
     public func dismissActiveTranslation() {
@@ -2219,6 +2846,203 @@ public final class PrototypeWorkspaceModel {
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled, let self else { return }
             await self.databaseStore.saveAnnotations(documentID: docID, strokes: strokesCopy, highlights: highlightsCopy)
+        }
+    }
+
+    // MARK: - R4 全行业知识科技树独立状态桥接（完全独立于阅读文档/生词/书签）
+
+    public func loadTechTreeStateAsync() async {
+        let snapshot = await techTreeStore.loadSnapshot()
+        var mergedGraphs: [TechTreeGraph] = [BuiltInAllIndustryTechTree.graph]
+        for custom in snapshot.customGraphs where custom.id != BuiltInAllIndustryTechTree.graphID {
+            mergedGraphs.append(custom)
+        }
+        techTreeGraphs = mergedGraphs
+        let resolvedActiveID = mergedGraphs.contains(where: { $0.id == snapshot.activeGraphID })
+            ? snapshot.activeGraphID
+            : BuiltInAllIndustryTechTree.graphID
+        activeTechTreeID = resolvedActiveID
+        techTreeProgressByID = snapshot.progressByGraphID
+        techTreeProgress = snapshot.progressByGraphID[resolvedActiveID] ?? TechTreeProgressState(graphID: resolvedActiveID)
+    }
+
+    public func selectTechTree(id: String) {
+        guard techTreeGraphs.contains(where: { $0.id == id }) else { return }
+        activeTechTreeID = id
+        techTreeImportError = nil
+        techTreeValidationWarnings = []
+        if let cached = techTreeProgressByID[id] {
+            techTreeProgress = cached
+        } else {
+            techTreeProgress = TechTreeProgressState(graphID: id)
+        }
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            try? await store.setActiveGraphID(id)
+            let state = await store.progressState(for: id)
+            guard let self, self.activeTechTreeID == id else { return }
+            self.techTreeProgressByID[id] = state
+            self.techTreeProgress = state
+        }
+    }
+
+    @discardableResult
+    public func importTechTreeOutline(
+        data: Data,
+        fileNameHint: String? = nil,
+        graphTitle: String? = nil
+    ) async -> Result<TechTreeGraph, Error> {
+        techTreeImportError = nil
+        techTreeValidationWarnings = []
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try TechTreeOutlineImporter.importOutline(
+                    data: data,
+                    fileNameHint: fileNameHint,
+                    graphTitle: graphTitle
+                )
+            }.value
+
+            try await techTreeStore.upsertCustomGraph(result.graph, activate: true)
+            let freshProgress = await techTreeStore.progressState(for: result.graph.id)
+
+            if let existingIdx = techTreeGraphs.firstIndex(where: { $0.id == result.graph.id }) {
+                techTreeGraphs[existingIdx] = result.graph
+            } else {
+                techTreeGraphs.append(result.graph)
+            }
+            activeTechTreeID = result.graph.id
+            techTreeProgressByID[result.graph.id] = freshProgress
+            techTreeProgress = freshProgress
+            techTreeValidationWarnings = result.warnings
+            techTreeImportError = nil
+            return .success(result.graph)
+        } catch {
+            techTreeImportError = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
+    public func deleteCustomTechTree(id: String) {
+        guard id != BuiltInAllIndustryTechTree.graphID else { return }
+        techTreeGraphs.removeAll { $0.id == id }
+        techTreeProgressByID.removeValue(forKey: id)
+        if activeTechTreeID == id {
+            activeTechTreeID = BuiltInAllIndustryTechTree.graphID
+            techTreeProgress = techTreeProgressByID[activeTechTreeID] ?? TechTreeProgressState(graphID: activeTechTreeID)
+        }
+        let store = techTreeStore
+        Task {
+            try? await store.deleteCustomGraph(id: id)
+        }
+    }
+
+    public func techTreeNodeStatus(for nodeID: String) -> TechTreeNodeStatus {
+        activeTechTree.unlockState(
+            for: nodeID,
+            masteredIDs: techTreeProgress.masteredNodeIDs,
+            inProgressIDs: techTreeProgress.inProgressNodeIDs
+        )
+    }
+
+    public func setTechTreeNodeStatus(_ status: TechTreeNodeStatus, nodeID: String) {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        switch status {
+        case .mastered:
+            updated.masteredNodeIDs.insert(nodeID)
+            updated.inProgressNodeIDs.remove(nodeID)
+        case .inProgress:
+            updated.masteredNodeIDs.remove(nodeID)
+            updated.inProgressNodeIDs.insert(nodeID)
+        case .available, .locked:
+            updated.masteredNodeIDs.remove(nodeID)
+            updated.inProgressNodeIDs.remove(nodeID)
+        }
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.setNodeStatus(status, nodeID: nodeID, in: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
+            }
+        }
+    }
+
+    public func toggleTechTreeNodeMastered(_ nodeID: String) {
+        if techTreeProgress.masteredNodeIDs.contains(nodeID) {
+            setTechTreeNodeStatus(.available, nodeID: nodeID)
+        } else {
+            setTechTreeNodeStatus(.mastered, nodeID: nodeID)
+        }
+    }
+
+    public func toggleTechTreeNodeInProgress(_ nodeID: String) {
+        if techTreeProgress.inProgressNodeIDs.contains(nodeID) {
+            setTechTreeNodeStatus(.available, nodeID: nodeID)
+        } else {
+            setTechTreeNodeStatus(.inProgress, nodeID: nodeID)
+        }
+    }
+
+    public func toggleTechTreeGoalBookmark(_ nodeID: String) {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        if updated.bookmarkedGoalNodeIDs.contains(nodeID) {
+            updated.bookmarkedGoalNodeIDs.remove(nodeID)
+        } else {
+            updated.bookmarkedGoalNodeIDs.insert(nodeID)
+        }
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.toggleBookmarkedGoal(nodeID: nodeID, in: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
+            }
+        }
+    }
+
+    public func updateTechTreeNodeNote(_ note: String, nodeID: String) {
+        let graphID = activeTechTreeID
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        var updated = techTreeProgress
+        if trimmed.isEmpty {
+            updated.personalNotes.removeValue(forKey: nodeID)
+        } else {
+            updated.personalNotes[nodeID] = trimmed
+        }
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.updatePersonalNote(note, nodeID: nodeID, in: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
+            }
+        }
+    }
+
+    public func resetActiveTechTreeProgress() {
+        let graphID = activeTechTreeID
+        let fresh = TechTreeProgressState(graphID: graphID, updatedAt: Date())
+        techTreeProgress = fresh
+        techTreeProgressByID[graphID] = fresh
+
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.resetProgress(for: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
+            }
         }
     }
 }

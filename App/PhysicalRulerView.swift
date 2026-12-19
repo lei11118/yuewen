@@ -11,22 +11,38 @@ public struct PhysicalRulerOverlay: View {
     @Binding public var rulerState: PhysicalRulerState
     public let snapshotSourceViewProvider: () -> UIView?
     public let refreshToken: Int
+    @Binding public var isSpotlightEnabled: Bool
+    @Binding public var spotlightVerticalRatio: CGFloat
+    public let showsSpotlightToggle: Bool
 
     public init(
         rulerState: Binding<PhysicalRulerState>,
         snapshotSourceViewProvider: @escaping () -> UIView?,
-        refreshToken: Int
+        refreshToken: Int,
+        isSpotlightEnabled: Binding<Bool> = .constant(false),
+        spotlightVerticalRatio: Binding<CGFloat> = .constant(0.48),
+        showsSpotlightToggle: Bool = false
     ) {
         self._rulerState = rulerState
         self.snapshotSourceViewProvider = snapshotSourceViewProvider
         self.refreshToken = refreshToken
+        self._isSpotlightEnabled = isSpotlightEnabled
+        self._spotlightVerticalRatio = spotlightVerticalRatio
+        self.showsSpotlightToggle = showsSpotlightToggle
     }
 
     public var body: some View {
         GeometryReader { geo in
-            if rulerState.isVisible {
-                ZStack(alignment: .topLeading) {
-                    // 1. 无限光学折射玻璃尺本体（含 Metal 折射器、精密刻度线、1 指拖 + 2 指旋转交互）
+            ZStack(alignment: .topLeading) {
+                // 0. 阅读专注聚光带（启用时柔暗压暗上下 12% 区域聚焦当前阅读行，100% 透传触控）
+                if isSpotlightEnabled {
+                    spotlightDimOverlay(in: geo.size)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+
+                if rulerState.isVisible {
+                    // 1. 无限光学折射玻璃尺本体（含 Metal 折射器、铜蚀刻刻度线、1 指拖 + 2 指旋转交互）
                     PhysicalRulerHostRepresentable(
                         rulerState: $rulerState,
                         snapshotSourceViewProvider: snapshotSourceViewProvider,
@@ -34,57 +50,138 @@ public struct PhysicalRulerOverlay: View {
                     )
                     .allowsHitTesting(true)
 
-                    // 2. 两指实时中点液态角度水滴窗（双指操作时显示于两指中心；平时停留在尺中心上方，支持轻量单手读数）
+                    // 2. 两指实时中点液态角度水滴窗 + 专注行聚光带开关
                     let badgeCenter = rulerState.twoFingerMidpoint
                         ?? CGPoint(
                             x: rulerState.center.x - rulerState.normalVector.x * (rulerState.rulerThickness * 0.5 + 32),
                             y: rulerState.center.y - rulerState.normalVector.y * (rulerState.rulerThickness * 0.5 + 32)
                         )
                     let clampedBadgePos = CGPoint(
-                        x: max(70, min(geo.size.width - 70, badgeCenter.x)),
+                        x: max(96, min(geo.size.width - 96, badgeCenter.x)),
                         y: max(46, min(geo.size.height - 46, badgeCenter.y))
                     )
 
                     HStack(spacing: 6) {
-                        Image(systemName: "angle")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
-                        Text(rulerState.formattedAngleText)
-                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        LiquidPuddleSurface(
-                            cornerRadius: YuewenMath.fib8,
-                            accentTint: YuewenTheme.Colors.sunflowerGold,
-                            seed: 0x5255_4C45_5201
+                        HStack(spacing: 6) {
+                            Image(systemName: "angle")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                            Text(rulerState.formattedAngleText)
+                                .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            LiquidPuddleSurface(
+                                cornerRadius: YuewenMath.fib8,
+                                accentTint: YuewenAtelierTokens.vermilionAmber,
+                                seed: 0x5255_4C45_5201
+                            )
                         )
-                    )
-                    .allowsHitTesting(false)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("直尺角度 \(rulerState.formattedAngleText)")
-                    .accessibilityIdentifier("ruler.angleBadge")
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("直尺角度 \(rulerState.formattedAngleText)")
+                        .accessibilityIdentifier("ruler.angleBadge")
+
+                        if showsSpotlightToggle && !rulerState.isInteractingTwoFingers {
+                            let chipShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 1, bottomLeading: YuewenMath.fib5)
+                            Button {
+                                withAnimation(YuewenMotion.snappyTap) {
+                                    isSpotlightEnabled.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: isSpotlightEnabled ? "light.beacon.max.fill" : "light.beacon.max")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("聚光")
+                                        .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
+                                }
+                                .foregroundStyle(isSpotlightEnabled ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    chipShape
+                                        .fill(isSpotlightEnabled ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.porcelainSurface.opacity(0.94))
+                                        .overlay(
+                                            chipShape.strokeBorder(
+                                                isSpotlightEnabled ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.strongBorder,
+                                                lineWidth: 1.0
+                                            )
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isSpotlightEnabled ? "关闭专注行聚光带" : "开启专注行聚光带")
+                            .accessibilityIdentifier("ruler.spotlightToggle")
+                        }
+                    }
                     .transition(.asymmetric(
                         insertion: .offset(x: 68, y: -24).combined(with: .opacity),
                         removal: .opacity
                     ))
                     .position(clampedBadgePos)
                 }
-                .transition(.asymmetric(
-                    insertion: .offset(x: 96, y: -32).combined(with: .opacity),
-                    removal: .opacity
-                ))
-                .onAppear {
-                    if rulerState.center == CGPoint(x: 520, y: 420) || !CGRect(origin: .zero, size: geo.size).contains(rulerState.center) {
-                        rulerState.center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.52)
-                    }
+            }
+            .transition(.asymmetric(
+                insertion: .offset(x: 96, y: -32).combined(with: .opacity),
+                removal: .opacity
+            ))
+            .onAppear {
+                if rulerState.center == CGPoint(x: 520, y: 420) || !CGRect(origin: .zero, size: geo.size).contains(rulerState.center) {
+                    rulerState.center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.52)
+                }
+            }
+            .onChange(of: rulerState.center) { _, nextCenter in
+                if geo.size.height > 20 {
+                    spotlightVerticalRatio = max(0.15, min(0.85, nextCenter.y / geo.size.height))
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.physicalRuler")
+    }
+
+    @ViewBuilder
+    private func spotlightDimOverlay(in size: CGSize) -> some View {
+        Canvas { ctx, canvasSize in
+            let bounds = CGRect(origin: .zero, size: canvasSize)
+            var maskPath = Path()
+            maskPath.addRect(bounds)
+
+            if rulerState.isVisible {
+                let topRail = rulerState.infiniteRailEndpoints(inside: bounds, edge: .top)
+                let bottomRail = rulerState.infiniteRailEndpoints(inside: bounds, edge: .bottom)
+                maskPath.move(to: topRail.start)
+                maskPath.addLine(to: topRail.end)
+                maskPath.addLine(to: bottomRail.end)
+                maskPath.addLine(to: bottomRail.start)
+                maskPath.closeSubpath()
+
+                ctx.fill(maskPath, with: .color(Color.black.opacity(0.12)), style: FillStyle(eoFill: true))
+
+                var copperGuide = Path()
+                copperGuide.move(to: topRail.start)
+                copperGuide.addLine(to: topRail.end)
+                copperGuide.move(to: bottomRail.start)
+                copperGuide.addLine(to: bottomRail.end)
+                ctx.stroke(copperGuide, with: .color(YuewenAtelierTokens.vermilionAmber.opacity(0.38)), lineWidth: 0.9)
+            } else {
+                let bandHalfH: CGFloat = 28.0
+                let centerY = max(bandHalfH + 16, min(canvasSize.height - bandHalfH - 16, canvasSize.height * spotlightVerticalRatio))
+                let bandRect = CGRect(x: 0, y: centerY - bandHalfH, width: canvasSize.width, height: bandHalfH * 2)
+                maskPath.addRect(bandRect)
+
+                ctx.fill(maskPath, with: .color(Color.black.opacity(0.12)), style: FillStyle(eoFill: true))
+
+                var copperRails = Path()
+                copperRails.move(to: CGPoint(x: 0, y: bandRect.minY))
+                copperRails.addLine(to: CGPoint(x: canvasSize.width, y: bandRect.minY))
+                copperRails.move(to: CGPoint(x: 0, y: bandRect.maxY))
+                copperRails.addLine(to: CGPoint(x: canvasSize.width, y: bandRect.maxY))
+                ctx.stroke(copperRails, with: .color(YuewenAtelierTokens.vermilionAmber.opacity(0.42)), lineWidth: 0.85)
+            }
+        }
     }
 }
 
@@ -472,9 +569,9 @@ private final class RulerEtchedTicksView: UIView {
             ctx.fillPath()
         }
 
-        // 双棱镜高亮边线（植物翡翠折射边框）
-        ctx.setLineWidth(1.25)
-        ctx.setStrokeColor(UIColor(red: 0.106, green: 0.369, blue: 0.259, alpha: 0.58).cgColor)
+        // 双棱镜高亮边线（深林翠骨线 + 铜蚀刻内嵌细线）
+        ctx.setLineWidth(1.35)
+        ctx.setStrokeColor(UIColor(red: 0.086, green: 0.294, blue: 0.208, alpha: 0.68).cgColor)
         ctx.beginPath()
         ctx.move(to: topRail.start)
         ctx.addLine(to: topRail.end)
@@ -482,30 +579,44 @@ private final class RulerEtchedTicksView: UIView {
         ctx.addLine(to: bottomRail.end)
         ctx.strokePath()
 
-        // 中轴虚线准星
-        ctx.setLineWidth(0.7)
-        ctx.setLineDash(phase: 0, lengths: [6, 5])
-        ctx.setStrokeColor(UIColor(red: 0.14, green: 0.32, blue: 0.22, alpha: 0.26).cgColor)
         let t = rulerState.tangentVector
         let n = rulerState.normalVector
         let halfSpan = hypot(rect.width, rect.height) * 1.4 + 280
+        let insetHalfH = max(4.0, rulerState.rulerThickness * 0.5 - 3.0)
+        ctx.setLineWidth(0.75)
+        ctx.setStrokeColor(UIColor(red: 0.851, green: 0.486, blue: 0.220, alpha: 0.52).cgColor)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: rulerState.center.x - t.x * halfSpan - n.x * insetHalfH, y: rulerState.center.y - t.y * halfSpan - n.y * insetHalfH))
+        ctx.addLine(to: CGPoint(x: rulerState.center.x + t.x * halfSpan - n.x * insetHalfH, y: rulerState.center.y + t.y * halfSpan - n.y * insetHalfH))
+        ctx.move(to: CGPoint(x: rulerState.center.x - t.x * halfSpan + n.x * insetHalfH, y: rulerState.center.y - t.y * halfSpan + n.y * insetHalfH))
+        ctx.addLine(to: CGPoint(x: rulerState.center.x + t.x * halfSpan + n.x * insetHalfH, y: rulerState.center.y + t.y * halfSpan + n.y * insetHalfH))
+        ctx.strokePath()
+
+        // 中轴铜蚀刻虚线准星
+        ctx.setLineWidth(0.75)
+        ctx.setLineDash(phase: 0, lengths: [6, 5])
+        ctx.setStrokeColor(UIColor(red: 0.780, green: 0.443, blue: 0.200, alpha: 0.34).cgColor)
         ctx.beginPath()
         ctx.move(to: CGPoint(x: rulerState.center.x - t.x * halfSpan, y: rulerState.center.y - t.y * halfSpan))
         ctx.addLine(to: CGPoint(x: rulerState.center.x + t.x * halfSpan, y: rulerState.center.y + t.y * halfSpan))
         ctx.strokePath()
 
-        // 无限刻蚀刻度线（沿整段无限长度每 10pt 小刻、50pt 大刻、25pt 中刻）
+        // 无限铜蚀刻刻度线（沿整段无限长度每 10pt 细刻、50pt 铜刻主标）
         ctx.setLineDash(phase: 0, lengths: [])
         let halfH = rulerState.rulerThickness * 0.5
         let stepCount = Int(halfSpan / 10.0)
         for step in (-stepCount)...stepCount {
             let offsetAlong = CGFloat(step) * 10.0
             let isMajor = (step % 5 == 0)
-            let tickLen: CGFloat = isMajor ? 14.0 : 7.0
-            let alpha: CGFloat = isMajor ? 0.58 : 0.28
-            let lineW: CGFloat = isMajor ? 1.1 : 0.7
+            let isHalf = (step % 5 == 2 || step % 5 == -3)
+            let tickLen: CGFloat = isMajor ? 14.5 : (isHalf ? 9.5 : 6.5)
+            let lineW: CGFloat = isMajor ? 1.15 : 0.7
 
-            ctx.setStrokeColor(UIColor(red: 0.08, green: 0.24, blue: 0.16, alpha: alpha).cgColor)
+            if isMajor {
+                ctx.setStrokeColor(UIColor(red: 0.812, green: 0.443, blue: 0.192, alpha: 0.68).cgColor)
+            } else {
+                ctx.setStrokeColor(UIColor(red: 0.075, green: 0.235, blue: 0.165, alpha: isHalf ? 0.38 : 0.26).cgColor)
+            }
             ctx.setLineWidth(lineW)
 
             let edgeTop = CGPoint(

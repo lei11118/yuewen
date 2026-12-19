@@ -9,9 +9,9 @@ public enum TranslationMode: String, Codable, Sendable {
     public var badgeTitle: String {
         switch self {
         case .basicDirect:
-            return "基础直译（未注入上下文）"
+            return "离线语境直译"
         case .contextAware:
-            return "语境释义（已结合上下文）"
+            return "语境释义"
         }
     }
 }
@@ -48,6 +48,9 @@ public struct ContextTranslationRequest: Sendable {
     public let targetLanguage: String
     public let granularity: SelectionGranularity
     public let glossaryHints: [String]
+    public let domainHint: String?
+    public let previousSentence: String?
+    public let nextSentence: String?
 
     public init(
         requestID: UUID = UUID(),
@@ -57,7 +60,10 @@ public struct ContextTranslationRequest: Sendable {
         sourceLanguage: String,
         targetLanguage: String,
         granularity: SelectionGranularity,
-        glossaryHints: [String] = []
+        glossaryHints: [String] = [],
+        domainHint: String? = nil,
+        previousSentence: String? = nil,
+        nextSentence: String? = nil
     ) {
         self.requestID = requestID
         self.selectionRevision = selectionRevision
@@ -67,6 +73,9 @@ public struct ContextTranslationRequest: Sendable {
         self.targetLanguage = targetLanguage
         self.granularity = granularity
         self.glossaryHints = glossaryHints
+        self.domainHint = domainHint
+        self.previousSentence = previousSentence
+        self.nextSentence = nextSentence
     }
 }
 
@@ -399,7 +408,7 @@ public final class ContextTranslationEngine {
                         sourceLanguage: request.sourceLanguage,
                         targetLanguage: request.targetLanguage,
                         primaryTranslation: translated,
-                        senseNote: "基础直译模式未注入上下文；配置兼容 API 可开启语境消歧。",
+                        senseNote: nil,
                         mode: .basicDirect,
                         engineName: engineKind.displayName,
                         fromCache: false,
@@ -415,8 +424,26 @@ public final class ContextTranslationEngine {
                         granularity: request.granularity,
                         glossaryHints: request.glossaryHints,
                         config: openAIConfig,
-                        apiKey: key
+                        apiKey: key,
+                        domainHint: request.domainHint,
+                        previousSentence: request.previousSentence,
+                        nextSentence: request.nextSentence
                     )
+                    guard OpenAICompatibleClient.isQualityAcceptable(
+                        payload,
+                        targetText: request.targetText,
+                        targetLanguage: request.targetLanguage
+                    ) else {
+                        throw OpenAIClientError.emptyResponse
+                    }
+                    let cleanNote: String? = {
+                        guard let note = payload.senseNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !note.isEmpty,
+                              !note.contains("基础直译模式未注入上下文") else {
+                            return nil
+                        }
+                        return note
+                    }()
                     let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
                     result = ContextTranslationResult(
                         selectionRevision: request.selectionRevision,
@@ -424,10 +451,10 @@ public final class ContextTranslationEngine {
                         contextText: effectiveContext,
                         sourceLanguage: request.sourceLanguage,
                         targetLanguage: request.targetLanguage,
-                        primaryTranslation: payload.translation,
+                        primaryTranslation: payload.translation.trimmingCharacters(in: .whitespacesAndNewlines),
                         partOfSpeech: payload.partOfSpeech,
                         phonetic: payload.phonetic,
-                        senseNote: payload.senseNote,
+                        senseNote: cleanNote,
                         otherMeanings: payload.otherMeanings ?? [],
                         relatedPhrases: payload.relatedPhrases ?? [],
                         mode: .contextAware,
@@ -525,6 +552,179 @@ public final class ContextTranslationEngine {
 
     public func replaceAllSavedEntries(_ entries: [SavedDictionaryEntry]) {
         savedEntries = entries
+    }
+
+    /// 离线增强语境翻译快捷入口（短语最长匹配 + 上下文词义重排 + 结构平滑，零假音译/零提示废话）。
+    public static func offlineContextTranslate(
+        text: String,
+        contextText: String = "",
+        pack: DictionaryPackKind = .general,
+        dictionaryService: DictionaryDatabaseService = .shared
+    ) -> String {
+        ContextualWordAligner.translateOfflineContextually(
+            text: text,
+            contextText: contextText,
+            pack: pack,
+            dictionaryService: dictionaryService
+        ).translation
+    }
+
+    /// 离线选区语境翻译结果构造器（与词卡首选义严格对齐，无截断与占位提示）。
+    public static func offlineContextResult(
+        for selection: PrototypeTextSelection,
+        targetLanguage: String = "zh-Hans",
+        savedEntries: [SavedDictionaryEntry] = [],
+        pack: DictionaryPackKind = .general,
+        dictionaryService: DictionaryDatabaseService = .shared
+    ) -> ContextTranslationResult {
+        let trimmed = selection.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let context = extractDeterministicContext(from: selection)
+        let isWordOrSinglePhrase = selection.granularity == .word
+            || !trimmed.contains(" ")
+            || HoverLookupEngine.knownCollocations[trimmed.lowercased()] != nil
+            || dictionaryService.containsMultiWordPhrase(trimmed)
+
+        let primary: String
+        let senseNote: String?
+        let otherMeanings: [String]
+        let relatedPhrases: [String]
+
+        if isWordOrSinglePhrase {
+            let dual = HoverLookupEngine.dualMeanings(
+                for: trimmed,
+                contextSentence: context,
+                savedEntries: savedEntries,
+                dictionaryPack: pack,
+                dictionaryService: dictionaryService
+            )
+            primary = dual.contextMeaning
+            senseNote = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning
+                ? nil
+                : dual.dictionarySummary
+            let dbDetails = dictionaryService.lookup(wordOrPhrase: trimmed, pack: pack)?.structuredDetails
+            otherMeanings = dbDetails?.secondarySenses ?? []
+            relatedPhrases = dbDetails?.collocations ?? []
+        } else {
+            let offline = ContextualWordAligner.translateOfflineContextually(
+                text: trimmed,
+                contextText: context,
+                pack: pack,
+                dictionaryService: dictionaryService
+            )
+            primary = offline.translation.isEmpty ? trimmed : offline.translation
+            senseNote = nil
+            otherMeanings = []
+            relatedPhrases = []
+        }
+
+        return ContextTranslationResult(
+            selectionRevision: selection.selectionRevision,
+            targetText: selection.selectedNormalizedText,
+            contextText: context,
+            sourceLanguage: detectLanguageCode(for: trimmed),
+            targetLanguage: targetLanguage,
+            primaryTranslation: primary,
+            partOfSpeech: nil,
+            phonetic: nil,
+            senseNote: senseNote,
+            otherMeanings: otherMeanings,
+            relatedPhrases: relatedPhrases,
+            mode: .contextAware,
+            engineName: pack.title,
+            fromCache: false,
+            elapsedMs: 0.4
+        )
+    }
+
+    /// 优先调用指定引擎；在网络超时、接口错误或输出质量校验未通过时安全降级至离线语境增强引擎。
+    public func translateWithOfflineFallback(
+        request: ContextTranslationRequest,
+        engineKind: TranslationEngineKind,
+        openAIConfig: OpenAIAPIConfiguration,
+        dictionaryPack: DictionaryPackKind = .general,
+        dictionaryService: DictionaryDatabaseService = .shared,
+        apiKeyOverride: String? = nil,
+        diagnostics: DiagnosticsTracker? = nil
+    ) async -> ContextTranslationResult? {
+        do {
+            if let online = try await translate(
+                request: request,
+                engineKind: engineKind,
+                openAIConfig: openAIConfig,
+                apiKeyOverride: apiKeyOverride,
+                diagnostics: diagnostics
+            ) {
+                return online
+            }
+            if Task.isCancelled || request.selectionRevision != activeSelectionRevision {
+                return nil
+            }
+        } catch is CancellationError {
+            return nil
+        } catch {
+            if Task.isCancelled || request.selectionRevision != activeSelectionRevision {
+                return nil
+            }
+        }
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let trimmed = request.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isWordOrKnownPhrase = request.granularity == .word
+            || !trimmed.contains(" ")
+            || HoverLookupEngine.knownCollocations[trimmed.lowercased()] != nil
+            || dictionaryService.containsMultiWordPhrase(trimmed)
+
+        let primary: String
+        let senseNote: String?
+        let otherMeanings: [String]
+        let relatedPhrases: [String]
+
+        if isWordOrKnownPhrase {
+            let dual = HoverLookupEngine.dualMeanings(
+                for: trimmed,
+                contextSentence: request.contextText,
+                savedEntries: savedEntries,
+                dictionaryPack: dictionaryPack,
+                dictionaryService: dictionaryService
+            )
+            primary = dual.contextMeaning
+            senseNote = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning
+                ? nil
+                : dual.dictionarySummary
+            let dbDetails = dictionaryService.lookup(wordOrPhrase: trimmed, pack: dictionaryPack)?.structuredDetails
+            otherMeanings = dbDetails?.secondarySenses ?? []
+            relatedPhrases = dbDetails?.collocations ?? []
+        } else {
+            let offline = ContextualWordAligner.translateOfflineContextually(
+                text: trimmed,
+                contextText: request.contextText,
+                pack: dictionaryPack,
+                dictionaryService: dictionaryService
+            )
+            primary = offline.translation.isEmpty ? trimmed : offline.translation
+            senseNote = nil
+            otherMeanings = []
+            relatedPhrases = []
+        }
+
+        let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        return ContextTranslationResult(
+            selectionRevision: request.selectionRevision,
+            targetText: request.targetText,
+            contextText: request.contextText,
+            sourceLanguage: request.sourceLanguage,
+            targetLanguage: request.targetLanguage,
+            primaryTranslation: primary,
+            partOfSpeech: nil,
+            phonetic: nil,
+            senseNote: senseNote,
+            otherMeanings: otherMeanings,
+            relatedPhrases: relatedPhrases,
+            mode: .contextAware,
+            engineName: "\(dictionaryPack.title) · 离线语境对齐",
+            fromCache: false,
+            elapsedMs: elapsed
+        )
     }
 
     public func purgeTemporaryCacheOnly() async {

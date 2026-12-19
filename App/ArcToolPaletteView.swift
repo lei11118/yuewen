@@ -193,7 +193,9 @@ public struct ArcToolPaletteOverlayView: View {
     private static var discFill: Color { YuewenTheme.Colors.porcelainSurface }
     private static var discStroke: Color { YuewenTheme.Colors.strongBorder }
     private static var hoverFill: Color { YuewenTheme.Colors.botanicalVeil }
-    private static var activeFill: Color { Color(red: 0.067, green: 0.278, blue: 0.192) }
+    private static var activeFill: Color { YuewenAtelierTokens.deepAtelierEmerald }
+    private static var patinaCopper: Color { YuewenAtelierTokens.vermilionAmber }
+    private static var warmApricotInk: Color { YuewenAtelierTokens.warmApricotPaper }
 
     private static let overlaySide: CGFloat = 368
     private static let crescentInnerR: CGFloat = ArcPaletteStateMachine.innerRadius - 20.0 // 70pt
@@ -234,12 +236,18 @@ public struct ArcToolPaletteOverlayView: View {
                 .zIndex(0)
 
                 ZStack {
-                    // 0. 中心笔尖极坐标锚点细环（视觉锚定无遮挡，不吞点击）
-                    Circle()
-                        .strokeBorder(Self.discStroke.opacity(0.32), style: StrokeStyle(lineWidth: 1.0, dash: [3, 3]))
-                        .frame(width: 16, height: 16)
-                        .allowsHitTesting(false)
-                        .opacity(Double(unfurlProgress))
+                    // 0. 中心笔尖极坐标铜绿金属锚点星标（视觉锚定无遮挡，不吞点击）
+                    ZStack {
+                        Circle()
+                            .strokeBorder(Self.patinaCopper.opacity(0.42), style: StrokeStyle(lineWidth: 1.0, dash: [3, 3]))
+                            .frame(width: 18, height: 18)
+                        Circle()
+                            .fill(Self.activeFill.opacity(0.85))
+                            .frame(width: 5, height: 5)
+                            .overlay(Circle().strokeBorder(Self.patinaCopper.opacity(0.75), lineWidth: 0.7))
+                    }
+                    .allowsHitTesting(false)
+                    .opacity(Double(unfurlProgress))
 
                     // 1. 外圈左上方 5 枚辅助圆钮（R = 146pt，沿 [-178°, -161°, -144°, -127°, -110°] 精准对齐状态机）
                     ForEach(Array(ArcPaletteStateMachine.outerSlots.enumerated()), id: \.element.id) { idx, slot in
@@ -260,7 +268,7 @@ public struct ArcToolPaletteOverlayView: View {
                             )
                     }
 
-                    // 2. 左上方连续弯月工具弧带底托（沿 currentStartDegrees ... currentEndDegrees 谐波伸展）
+                    // 2. 左上方连续弯月工具弧带底托（精装铜绿 × 暖杏金属雕刻质感，沿 currentStartDegrees ... currentEndDegrees 谐波伸展）
                     let outerCradle = CrescentSectorShape(
                         innerRadius: Self.crescentInnerR - 3,
                         outerRadius: Self.crescentOuterR + 3,
@@ -268,10 +276,27 @@ public struct ArcToolPaletteOverlayView: View {
                         endAngleDeg: crescentEnd + 2.2
                     )
                     outerCradle
-                        .fill(Self.discFill.opacity(0.96))
-                        .overlay(
-                            outerCradle.strokeBorder(Self.discStroke, lineWidth: 1.15)
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    Self.discFill.opacity(0.98),
+                                    YuewenTheme.Colors.botanicalVeil.opacity(0.94)
+                                ],
+                                center: .center,
+                                startRadius: Self.crescentInnerR - 4,
+                                endRadius: Self.crescentOuterR + 6
+                            )
                         )
+                        .overlay(
+                            outerCradle.strokeBorder(Self.discStroke, lineWidth: 1.2)
+                        )
+                        .overlay(
+                            outerCradle.inset(by: 3.2).strokeBorder(Self.patinaCopper.opacity(0.38), lineWidth: 0.75)
+                        )
+                        .overlay(
+                            engravedScaleTicks(startDeg: crescentStart, endDeg: crescentEnd)
+                        )
+                        .shadow(color: Color.black.opacity(0.24), radius: 4, x: 1, y: 2)
                         .scaleEffect(crescentScale)
                         .allowsHitTesting(false)
 
@@ -390,9 +415,16 @@ public struct ArcToolPaletteOverlayView: View {
                     .fill(isSelected ? Self.activeFill : (isHovered ? Self.hoverFill : Color.clear))
                     .overlay(
                         wedge.strokeBorder(
-                            isSelected || isHovered ? YuewenTheme.Colors.sunflowerGold : Self.discStroke.opacity(0.45),
+                            isSelected || isHovered ? Self.patinaCopper : Self.discStroke.opacity(0.45),
                             lineWidth: isSelected || isHovered ? 1.5 : 0.75
                         )
+                    )
+                    .overlay(
+                        Group {
+                            if isSelected {
+                                wedge.inset(by: 2.2).strokeBorder(Self.warmApricotInk.opacity(0.32), lineWidth: 0.6)
+                            }
+                        }
                     )
 
                 innerGlyph(for: slot.kind, isSelected: isSelected)
@@ -431,10 +463,19 @@ public struct ArcToolPaletteOverlayView: View {
                     .frame(width: d, height: d)
                     .overlay(
                         Circle().strokeBorder(
-                            (isOuterActive || (isHovered && !disabledAction)) ? YuewenTheme.Colors.sunflowerGold : Self.discStroke,
-                            lineWidth: (isHovered || isOuterActive) && !disabledAction ? 1.5 : 1.0
+                            (isOuterActive || (isHovered && !disabledAction)) ? Self.patinaCopper : Self.discStroke,
+                            lineWidth: (isHovered || isOuterActive) && !disabledAction ? 1.5 : 1.05
                         )
                     )
+                    .overlay(
+                        Circle()
+                            .inset(by: 2.5)
+                            .strokeBorder(
+                                isOuterActive ? Self.warmApricotInk.opacity(0.35) : Self.patinaCopper.opacity(disabledAction ? 0.12 : 0.25),
+                                lineWidth: 0.65
+                            )
+                    )
+                    .shadow(color: Color.black.opacity(0.20), radius: 2.5, x: 0.5, y: 1.5)
 
                 outerGlyph(for: slot.kind, disabled: disabledAction, active: isOuterActive)
             }
@@ -453,7 +494,7 @@ public struct ArcToolPaletteOverlayView: View {
 
     @ViewBuilder
     private func innerGlyph(for kind: ArcPaletteSlotKind, isSelected: Bool) -> some View {
-        let inkColor = isSelected ? Color(red: 0.984, green: 0.941, blue: 0.882) : YuewenTheme.Colors.primaryText
+        let inkColor = isSelected ? Self.warmApricotInk : YuewenTheme.Colors.primaryText
         switch kind {
         case .fountainPen:
             // 视频经典双叉钢笔尖 ∧
@@ -516,7 +557,7 @@ public struct ArcToolPaletteOverlayView: View {
 
     @ViewBuilder
     private func outerGlyph(for kind: ArcPaletteOuterSlotKind, disabled: Bool, active: Bool) -> some View {
-        let fg = active ? Color(red: 0.984, green: 0.941, blue: 0.882) : YuewenTheme.Colors.primaryText.opacity(disabled ? 0.28 : 0.92)
+        let fg = active ? Self.warmApricotInk : YuewenTheme.Colors.primaryText.opacity(disabled ? 0.28 : 0.92)
         switch kind {
         case .undo:
             Image(systemName: "arrow.uturn.backward")
@@ -549,6 +590,25 @@ public struct ArcToolPaletteOverlayView: View {
     private func inkUIColor(hex: String) -> Color {
         let c = StrokeGeometryBuilder.simdColor(hex: hex, alpha: 1.0)
         return Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z))
+    }
+
+    private func engravedScaleTicks(startDeg: Double, endDeg: Double) -> some View {
+        Canvas { ctx, size in
+            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+            let rOuter = Self.crescentOuterR + 2.0
+            let rInner = Self.crescentOuterR - 2.5
+            var ticks = Path()
+            let step = 4.5
+            var deg = startDeg
+            while deg <= endDeg {
+                let rad = deg * .pi / 180.0
+                ticks.move(to: CGPoint(x: center.x + CGFloat(cos(rad)) * rInner, y: center.y + CGFloat(sin(rad)) * rInner))
+                ticks.addLine(to: CGPoint(x: center.x + CGFloat(cos(rad)) * rOuter, y: center.y + CGFloat(sin(rad)) * rOuter))
+                deg += step
+            }
+            ctx.stroke(ticks, with: .color(Self.patinaCopper.opacity(0.32)), lineWidth: 0.7)
+        }
+        .allowsHitTesting(false)
     }
 }
 

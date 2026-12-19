@@ -242,6 +242,20 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "07_hover_single_word_dual_popups")
 
+        // 场景 A 扩展（R2/R5）：展开结构化词典卡片（词形/领域/搭配/例句）并收藏一条入个人生词本
+        let expandExtrasBtn = app.buttons["hover.expandExtrasBtn"]
+        if expandExtrasBtn.waitForExistence(timeout: 2.0) {
+            expandExtrasBtn.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+            XCTAssertTrue(app.descendants(matching: .any)["hover.extrasSection"].firstMatch.waitForExistence(timeout: 2.0))
+            attachScreenshot(named: "19_hover_structured_dict_card")
+        }
+        let saveHoverDictBtn = app.buttons["hover.saveDictBtn"]
+        if saveHoverDictBtn.exists && saveHoverDictBtn.isHittable {
+            saveHoverDictBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+
         // 场景 B：Pencil 悬停识别词组（river bank）-> 逐词上方小窗 + 统领大窗
         let phraseTrigger = app.buttons["test.scene.phraseHover"]
         XCTAssertTrue(phraseTrigger.waitForExistence(timeout: 3.0))
@@ -275,6 +289,211 @@ final class YuewenUITests: XCTestCase {
         if cleanupTrigger.exists {
             cleanupTrigger.tap()
             Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
+    @MainActor
+    func testTechTreeAtlasNavigationImportAndMasteryFlow() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let techTreeEntry = app.buttons["home.techTreeButton"]
+        XCTAssertTrue(techTreeEntry.waitForExistence(timeout: 8.0), "Home TechTree entry pill must exist")
+        techTreeEntry.tap()
+
+        let atlas = app.descendants(matching: .any)["techtree.atlas"].firstMatch
+        XCTAssertTrue(atlas.waitForExistence(timeout: 6.0), "TechTreeAtlasView must present cleanly")
+        Thread.sleep(forTimeInterval: 0.65)
+        attachScreenshot(named: "11_tech_tree_full_atlas")
+
+        // 领域过滤 + 打开节点详情抽屉 + 标记学习状态/前驱后继跳转
+        let computingDomain = app.buttons["techtree.domain.computing_ai"]
+        if computingDomain.waitForExistence(timeout: 3.0) {
+            computingDomain.tap()
+            Thread.sleep(forTimeInterval: 0.45)
+        }
+
+        let firstNodeBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.node.'")).firstMatch
+        XCTAssertTrue(firstNodeBtn.waitForExistence(timeout: 4.0), "At least one TechTree node must be hittable")
+        firstNodeBtn.tap()
+
+        let drawer = app.descendants(matching: .any)["techtree.detailDrawer"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Node detail drawer must open")
+
+        let inProgressBtn = app.buttons["techtree.status.inProgress"]
+        if inProgressBtn.waitForExistence(timeout: 2.0) {
+            inProgressBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let bookmarkGoalBtn = app.buttons["techtree.detail.bookmarkBtn"]
+        if bookmarkGoalBtn.exists {
+            bookmarkGoalBtn.tap()
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        Thread.sleep(forTimeInterval: 0.35)
+        attachScreenshot(named: "12_tech_tree_domain_detail")
+
+        let nextStepRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.nextStep.'")).firstMatch
+        if nextStepRow.exists && nextStepRow.isHittable {
+            nextStepRow.tap()
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+
+        let closeDrawer = app.buttons["techtree.detailCloseBtn"]
+        if closeDrawer.exists {
+            closeDrawer.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+
+        // 打开大纲导入向导 -> 点击 Markdown 示例 -> 预览校验 -> 确认导入
+        let importBtn = app.buttons["techtree.importButton"]
+        XCTAssertTrue(importBtn.waitForExistence(timeout: 3.0))
+        importBtn.tap()
+
+        let mdSampleBtn = app.buttons["techtree.import.sample.markdown"]
+        XCTAssertTrue(mdSampleBtn.waitForExistence(timeout: 4.0), "Markdown template sample button must exist")
+        mdSampleBtn.tap()
+        Thread.sleep(forTimeInterval: 0.45)
+
+        let previewCard = app.descendants(matching: .any)["techtree.import.previewCard"].firstMatch
+        XCTAssertTrue(previewCard.waitForExistence(timeout: 3.0), "Import validation preview card must appear")
+        attachScreenshot(named: "13_tech_tree_import_flow")
+
+        let confirmImport = app.buttons["techtree.import.confirmBtn"]
+        if confirmImport.exists && confirmImport.isEnabled {
+            confirmImport.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        } else {
+            let closeImport = app.buttons["techtree.import.closeBtn"]
+            if closeImport.exists { closeImport.tap() }
+        }
+
+        let closeAtlas = app.buttons["techtree.closeBtn"]
+        XCTAssertTrue(closeAtlas.waitForExistence(timeout: 3.0))
+        closeAtlas.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+    }
+
+    @MainActor
+    func testR5AtelierDelightsEPUBTocRibbonAndStructuredDict() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        // 1. 打开示例 EPUB 验证多级目录抽屉 + 章节阅读节奏胶囊
+        let epubBtn = app.buttons["home.sample.epub"]
+        XCTAssertTrue(epubBtn.waitForExistence(timeout: 8.0))
+        epubBtn.tap()
+
+        let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch
+        XCTAssertTrue(capsule.waitForExistence(timeout: 10.0), "EPUB reader must settle cleanly")
+        capsule.tap()
+
+        let tocBtn = app.buttons["reader.tocBtn"]
+        XCTAssertTrue(tocBtn.waitForExistence(timeout: 3.0))
+        tocBtn.tap()
+        Thread.sleep(forTimeInterval: 0.45)
+        XCTAssertTrue(app.descendants(matching: .any)["reader.toc.pacePill"].firstMatch.waitForExistence(timeout: 3.0))
+        attachScreenshot(named: "14_epub_toc_illustrations_clean")
+
+        let closeTOC = app.buttons["readerTOC.closeBtn"]
+        if closeTOC.exists {
+            closeTOC.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+
+        // 2. 验证丝带双位书签 + 直尺聚光带实用巧思
+        let ribbonBtn = app.buttons["reader.ribbon.peek"]
+        if ribbonBtn.waitForExistence(timeout: 2.5) {
+            ribbonBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let rulerPetal = app.buttons["capsule.petal.ruler"]
+        if rulerPetal.waitForExistence(timeout: 2.5) {
+            rulerPetal.tap()
+            let spotlightToggle = app.buttons["ruler.spotlightToggle"]
+            if spotlightToggle.waitForExistence(timeout: 3.0) {
+                spotlightToggle.tap()
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            attachScreenshot(named: "15_ribbon_bookmark_spotlight")
+            // 还原关闭聚光带与直尺
+            if spotlightToggle.exists { spotlightToggle.tap() }
+            if !rulerPetal.exists {
+                capsule.tap()
+            }
+            if rulerPetal.waitForExistence(timeout: 2.0) {
+                rulerPetal.tap()
+            }
+        }
+
+        if !app.buttons["capsule.petal.home"].exists {
+            capsule.tap()
+        }
+        let returnHome = app.buttons["capsule.petal.home"]
+        XCTAssertTrue(returnHome.waitForExistence(timeout: 3.0))
+        returnHome.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+
+        // 3. 个人词典与生词书摘遮挡自测（确保至少收藏 1 条后再切换遮挡自测）
+        let dictBtn = app.buttons["home.dictionaryBtn"]
+        XCTAssertTrue(dictBtn.waitForExistence(timeout: 4.0))
+        dictBtn.tap()
+
+        let searchField = app.textFields["dict.searchField"].firstMatch
+        if searchField.waitForExistence(timeout: 3.0) {
+            searchField.tap()
+            Thread.sleep(forTimeInterval: 0.3)
+            if (searchField.value(forKey: "hasKeyboardFocus") as? Bool) == true {
+                searchField.typeText("function\n")
+                Thread.sleep(forTimeInterval: 0.6)
+                let saveHit0 = app.buttons["dict.hit.save.0"]
+                if saveHit0.waitForExistence(timeout: 2.5) {
+                    saveHit0.tap()
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+            }
+        }
+
+        let savedTab = app.buttons["dict.tab.saved"]
+        if savedTab.waitForExistence(timeout: 2.5) {
+            savedTab.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+            let flashcardToggle = app.buttons["dict.flashcard.modeToggle"]
+            if flashcardToggle.waitForExistence(timeout: 2.5) {
+                flashcardToggle.tap()
+                Thread.sleep(forTimeInterval: 0.3)
+                let revealBtn = app.buttons["dict.flashcard.reveal"]
+                if revealBtn.exists {
+                    revealBtn.tap()
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+            }
+        }
+        attachScreenshot(named: "16_personal_dictionary_flashcard")
+        let closeDict = app.descendants(matching: .any)["dictionary.closeBtn"].firstMatch
+        if closeDict.exists { closeDict.tap() }
+        Thread.sleep(forTimeInterval: 0.3)
+
+        // 4. 全局检索与备份设置精装书斋皮肤统一检查
+        let searchBtn = app.buttons["home.searchBtn"]
+        if searchBtn.waitForExistence(timeout: 3.0) {
+            searchBtn.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["search.sheet"].firstMatch.waitForExistence(timeout: 3.0))
+            Thread.sleep(forTimeInterval: 0.35)
+            attachScreenshot(named: "17_global_search_atelier")
+            let closeSearch = app.descendants(matching: .any)["search.closeBtn"].firstMatch
+            if closeSearch.exists { closeSearch.tap() }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+
+        let settingsBtn = app.buttons["home.accountSettingsBtn"]
+        if settingsBtn.waitForExistence(timeout: 3.0) {
+            settingsBtn.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["settings.sheet"].firstMatch.waitForExistence(timeout: 3.0))
+            Thread.sleep(forTimeInterval: 0.35)
+            attachScreenshot(named: "18_backup_settings_atelier")
+            let closeSettings = app.descendants(matching: .any)["settings.closeBtn"].firstMatch
+            if closeSettings.exists { closeSettings.tap() }
         }
     }
 

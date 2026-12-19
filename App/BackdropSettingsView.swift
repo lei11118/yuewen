@@ -73,17 +73,12 @@ public struct BackdropSettingsView: View {
                     }
 
                     // 1. 严选双色视觉配色方案（深色优先：默认 墨绿 · 暖杏白）
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(scope == .home ? "首页硬壳双色配色（深色优先）" : "文内阅读桌面双色配色")
-                                .font(YuewenFonts.displaySerif(size: 14, bold: true))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            Spacer()
-                            Text("DUOTONE")
-                                .font(YuewenFonts.humanistUI(size: 10, weight: .bold))
-                                .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
-                        }
-
+                    YuewenAtelierSectionCard(
+                        title: scope == .home ? "首页硬壳双色配色（深色优先）" : "文内阅读桌面双色配色",
+                        badge: "DUOTONE",
+                        accentTint: YuewenAtelierTokens.vermilionAmber,
+                        padding: 12
+                    ) {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 8)], spacing: 8) {
                             ForEach(YuewenPalettePreset.allCases) { palette in
                                 paletteTile(palette)
@@ -92,14 +87,13 @@ public struct BackdropSettingsView: View {
                     }
 
                     if scope == .home {
-                        SwissRule()
-
                         // 2. 右下角阴刻雕版意象选印（专属首页硬壳封面）
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("硬壳封面阴刻镂空意象")
-                                .font(YuewenFonts.displaySerif(size: 14, bold: true))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-
+                        YuewenAtelierSectionCard(
+                            title: "硬壳封面阴刻镂空意象",
+                            badge: "CARVED MOTIF",
+                            accentTint: YuewenTheme.Colors.botanicalEmerald,
+                            padding: 12
+                        ) {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 8)], spacing: 8) {
                                 ForEach(CarvedMotifKind.allCases) { motif in
                                     motifTile(motif)
@@ -108,71 +102,71 @@ public struct BackdropSettingsView: View {
                         }
                     }
 
-                    SwissRule()
-
                     // 3. 底布材质与自选照片（首页与文内独立保存）
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(scope == .home ? "首页底布与自选映衬" : "文内读桌底布与自选映衬")
-                                .font(YuewenFonts.displaySerif(size: 14, bold: true))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            Spacer()
-                            PhotosPicker(
-                                selection: $selectedPhotoItem,
-                                matching: .images,
-                                photoLibrary: .shared()
-                            ) {
-                                Label("相册选图", systemImage: "photo.on.rectangle.angled")
-                                    .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
-                            }
-                            .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
-                            .accessibilityIdentifier("backdrop.pickPhotoBtn")
-                        }
-
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
-                            ForEach(BackdropPreset.allCases) { preset in
-                                presetTile(preset)
-                            }
-                        }
-
-                        if model.customBackdropFileName(for: scope) != nil {
+                    YuewenAtelierSectionCard(
+                        title: scope == .home ? "首页底布与自选映衬" : "文内读桌底布与自选映衬",
+                        accentTint: YuewenAtelierTokens.vermilionAmber,
+                        padding: 12
+                    ) {
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text(scope == .home ? "已应用首页本地自定义照片" : "已应用文内本地自定义照片")
-                                    .font(.system(size: 11))
+                                Text("材质基底与相册映衬")
+                                    .font(YuewenFonts.humanistUI(size: 12, weight: .semibold))
                                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 Spacer()
-                                Button("移除自定义图片", role: .destructive) {
-                                    model.clearCustomBackdropImage(scope: scope)
+                                PhotosPicker(
+                                    selection: $selectedPhotoItem,
+                                    matching: .images,
+                                    photoLibrary: .shared()
+                                ) {
+                                    Label("相册选图", systemImage: "photo.on.rectangle.angled")
+                                        .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
                                 }
-                                .font(.system(size: 11, weight: .semibold))
+                                .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+                                .accessibilityIdentifier("backdrop.pickPhotoBtn")
                             }
+
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
+                                ForEach(BackdropPreset.allCases) { preset in
+                                    presetTile(preset)
+                                }
+                            }
+
+                            if model.customBackdropFileName(for: scope) != nil {
+                                HStack {
+                                    Text(scope == .home ? "已应用首页本地自定义照片" : "已应用文内本地自定义照片")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    Spacer()
+                                    Button("移除自定义图片", role: .destructive) {
+                                        model.clearCustomBackdropImage(scope: scope)
+                                    }
+                                    .font(.system(size: 11, weight: .semibold))
+                                }
+                            }
+
+                            SwissRule(axis: .horizontal, weight: 0.7, color: YuewenTheme.Colors.hairlineBorder)
+
+                            let curDensity = model.frostDensity(for: scope)
+                            HStack {
+                                Text(scope == .home ? "首页纸纤浓淡" : "文内桌境纸纤浓淡")
+                                    .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                Spacer()
+                                Text("\(Int(curDensity * 100))%")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { model.frostDensity(for: scope) },
+                                    set: { model.setFrostDensity($0, scope: scope) }
+                                ),
+                                in: 0.25...1.0
+                            )
+                            .tint(YuewenTheme.Colors.botanicalEmerald)
                         }
                     }
-
-                    SwissRule()
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        let curDensity = model.frostDensity(for: scope)
-                        HStack {
-                            Text(scope == .home ? "首页纸纤浓淡" : "文内桌境纸纤浓淡")
-                                .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            Spacer()
-                            Text("\(Int(curDensity * 100))%")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { model.frostDensity(for: scope) },
-                                set: { model.setFrostDensity($0, scope: scope) }
-                            ),
-                            in: 0.25...1.0
-                        )
-                        .tint(YuewenTheme.Colors.botanicalEmerald)
-                    }
-
-                    SwissRule()
 
                     HStack(spacing: 10) {
                         Button {
@@ -188,6 +182,7 @@ public struct BackdropSettingsView: View {
                 }
                 .padding(YuewenMath.fib13)
             }
+            .atelierSheetSurface(showsTopAccentBar: false)
             .onChange(of: selectedPhotoItem) { _, newItem in
                 guard let newItem else { return }
                 let targetScope = scope

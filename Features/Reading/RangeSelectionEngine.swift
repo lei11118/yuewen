@@ -174,11 +174,36 @@ public final class RangeSelectionEngine {
     }
 
     private func nearestRun(to point: PDFPagePoint, in runs: [OriginalTextRun]) -> OriginalTextRun? {
-        // 先检查精确命中或轻微容差命中（4 pt）
-        if let exact = runs.first(where: { $0.bounds.cgRect.insetBy(dx: -4, dy: -4).contains(point.cgPoint) }) {
-            return exact
+        // 1. 优先严格包含命中的词框（避免紧邻切词框在 +/-4pt 扩张后抢占邻近词点选）
+        let strictHits = runs.filter { $0.bounds.cgRect.contains(point.cgPoint) }
+        if !strictHits.isEmpty {
+            return strictHits.min { a, b in
+                let da = hypot(a.bounds.cgRect.midX - point.x, a.bounds.cgRect.midY - point.y)
+                let db = hypot(b.bounds.cgRect.midX - point.x, b.bounds.cgRect.midY - point.y)
+                return da < db
+            }
         }
-        // 次选同行最近词（仅当垂直距离 <= 18 pt 且水平距离 <= 32 pt 时吸附，避免跨大空白误选）
+
+        // 2. 次选轻微容差命中（4 pt），并按距点击点距离最近择优
+        let softHits = runs.filter { $0.bounds.cgRect.insetBy(dx: -4, dy: -4).contains(point.cgPoint) }
+        if !softHits.isEmpty {
+            return softHits.min { a, b in
+                let ra = a.bounds.cgRect
+                let rb = b.bounds.cgRect
+                let dxa = max(0, max(ra.minX - point.x, point.x - ra.maxX))
+                let dya = max(0, max(ra.minY - point.y, point.y - ra.maxY))
+                let dxb = max(0, max(rb.minX - point.x, point.x - rb.maxX))
+                let dyb = max(0, max(rb.minY - point.y, point.y - rb.maxY))
+                let distA = hypot(dxa, dya)
+                let distB = hypot(dxb, dyb)
+                if abs(distA - distB) > 0.25 {
+                    return distA < distB
+                }
+                return hypot(ra.midX - point.x, ra.midY - point.y) < hypot(rb.midX - point.x, rb.midY - point.y)
+            }
+        }
+
+        // 3. 兜底同行最近词（仅当垂直距离 <= 18 pt 且水平距离 <= 32 pt 时吸附，避免跨大空白误选）
         var bestRun: OriginalTextRun?
         var bestDist: CGFloat = .greatestFiniteMagnitude
         for run in runs {

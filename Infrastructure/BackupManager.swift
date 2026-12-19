@@ -250,6 +250,39 @@ public enum BackupManager {
     }
 }
 
+/// ZIP 中央目录条目元数据（支持按需目录扫描与单条目偏移流式解压）。
+public struct ZIPCentralDirectoryEntry: Hashable, Codable, Sendable {
+    public let path: String
+    public let compressionMethod: UInt16
+    public let generalPurposeBitFlag: UInt16
+    public let crc32: UInt32
+    public let compressedSize: Int
+    public let uncompressedSize: Int
+    public let localHeaderOffset: Int
+
+    public init(
+        path: String,
+        compressionMethod: UInt16,
+        generalPurposeBitFlag: UInt16,
+        crc32: UInt32,
+        compressedSize: Int,
+        uncompressedSize: Int,
+        localHeaderOffset: Int
+    ) {
+        self.path = path
+        self.compressionMethod = compressionMethod
+        self.generalPurposeBitFlag = generalPurposeBitFlag
+        self.crc32 = crc32
+        self.compressedSize = compressedSize
+        self.uncompressedSize = uncompressedSize
+        self.localHeaderOffset = localHeaderOffset
+    }
+
+    public var isDirectory: Bool {
+        path.hasSuffix("/")
+    }
+}
+
 /// 纯 Swift 无外部依赖的标准 ZIP（Store + DEFLATE 解压 + IEEE 802.3 CRC-32 + UTF-8）编解码器，
 /// 统一服务完整安全备份归档与商业级 EPUB 文档容器解析。
 public enum PureZIPArchive {
@@ -332,80 +365,277 @@ public enum PureZIPArchive {
         return archive
     }
 
-    public static func decode(_ data: Data) throws -> [String: Data] {
+    /// 解析内存中的 ZIP 中央目录条目列表（不解压文件内容，O(CD) 开销）。
+    public static func listEntries(_ data: Data) throws -> [ZIPCentralDirectoryEntry] {
         guard data.count >= 22 else {
             throw BackupError.invalidArchiveFormat("文件过短")
         }
-        // Locate End of Central Directory (PK\x05\x06) scanning backwards from tail
-        let minScan = max(0, data.count - 65557)
-        var eocdPos: Int?
-        var i = data.count - 22
-        while i >= minScan {
-            if readUInt32(data, at: i) == 0x06054B50 {
-                eocdPos = i
-                break
+        let eocd = try locateEOCD(inTail: data, tailOffsetFromFileStart: 0, totalFileSize: data.count)
+        let totalEntries = Int(readUInt16(data, at: eocd + 10))
+        let cdSize = Int(readUInt32(data, at: eocd + 12))
+        let cdOffset = Int(readUInt32(data, at: eocd + 16))
+        guard cdOffset >= 0, cdOffset <= eocd else {
+            throw BackupError.invalidArchiveFormat("ZIP 偏移越界")
+        }
+        let cdEnd = min(eocd, cdOffset + max(cdSize, 0))
+        let cdSlice = data.subdata(in: (data.startIndex + cdOffset)..<(data.startIndex + cdEnd))
+        return try parseCentralDirectory(cdSlice, expectedEntries: totalEntries)
+    }
+
+    /// 仅读取磁盘 ZIP 文件尾部与中央目录，返回全部条目元信息（不将大归档全量读入内存）。
+    public static func listEntries(at archiveURL: URL) throws -> [ZIPCentralDirectoryEntry] {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: archiveURL)
+        } catch {
+            throw BackupError.invalidArchiveFormat("无法打开归档文件：\(error.localizedDescription)")
+        }
+        defer { try? handle.close() }
+
+        let fileSizeUInt64 = try handle.seekToEnd()
+        guard fileSizeUInt64 >= 22, fileSizeUInt64 <= UInt64(Int.max) else {
+            throw BackupError.invalidArchiveFormat("文件过短或体积越界")
+        }
+        let fileSize = Int(fileSizeUInt64)
+        let tailReadCount = min(fileSize, 65557)
+        let tailOffset = fileSize - tailReadCount
+        try handle.seek(toOffset: UInt64(tailOffset))
+        let tailData = try handle.read(upToCount: tailReadCount) ?? Data()
+
+        let eocdInTail = try locateEOCD(
+            inTail: tailData,
+            tailOffsetFromFileStart: tailOffset,
+            totalFileSize: fileSize
+        )
+        let totalEntries = Int(readUInt16(tailData, at: eocdInTail + 10))
+        let cdSizeRaw = Int(readUInt32(tailData, at: eocdInTail + 12))
+        let cdOffset = Int(readUInt32(tailData, at: eocdInTail + 16))
+        let eocdAbsolute = tailOffset + eocdInTail
+
+        guard cdOffset >= 0, cdOffset <= eocdAbsolute else {
+            throw BackupError.invalidArchiveFormat("ZIP 偏移越界")
+        }
+        let bytesToRead = cdSizeRaw > 0 ? min(cdSizeRaw, eocdAbsolute - cdOffset) : (eocdAbsolute - cdOffset)
+        try handle.seek(toOffset: UInt64(cdOffset))
+        let cdData = try handle.read(upToCount: bytesToRead) ?? Data()
+        return try parseCentralDirectory(cdData, expectedEntries: totalEntries)
+    }
+
+    /// 按路径从内存 ZIP 数据中按需解压单个条目（仅解压目标条目并校验 CRC-32）。
+    public static func extractEntry(at path: String, archiveData: Data) throws -> Data {
+        let entries = try listEntries(archiveData)
+        guard let target = resolveEntry(matching: path, in: entries) else {
+            throw BackupError.missingRequiredEntry(path)
+        }
+        return try extractEntry(target, archiveData: archiveData)
+    }
+
+    /// 便捷重载：与 `SPEC.md` 1.3 节命名一致的按需单条目解压接口。
+    public static func extractEntry(_ archiveData: Data, path: String) throws -> Data {
+        try extractEntry(at: path, archiveData: archiveData)
+    }
+
+    /// 根据已知中央目录条目从内存 ZIP 数据中解压单个条目。
+    public static func extractEntry(_ entry: ZIPCentralDirectoryEntry, archiveData: Data) throws -> Data {
+        try validateSupportedEntry(entry)
+        let base = archiveData.startIndex
+        let localOffset = entry.localHeaderOffset
+        guard localOffset >= 0,
+              localOffset + 30 <= archiveData.count,
+              readUInt32(archiveData, at: localOffset) == 0x04034B50 else {
+            throw BackupError.invalidArchiveFormat("本地文件头损坏: \(entry.path)")
+        }
+        let lNameLen = Int(readUInt16(archiveData, at: localOffset + 26))
+        let lExtraLen = Int(readUInt16(archiveData, at: localOffset + 28))
+        let payloadStart = localOffset + 30 + lNameLen + lExtraLen
+        let payloadEnd = payloadStart + entry.compressedSize
+        guard payloadStart >= 0, payloadEnd <= archiveData.count else {
+            throw BackupError.invalidArchiveFormat("文件数据区截断: \(entry.path)")
+        }
+        let rawSlice = archiveData.subdata(in: (base + payloadStart)..<(base + payloadEnd))
+        return try decompressAndVerify(rawSlice, entry: entry)
+    }
+
+    /// 按路径从磁盘 ZIP 文件中按需 seek 读取并解压单个条目（避免整包加载）。
+    public static func extractEntry(at path: String, archiveURL: URL) throws -> Data {
+        let entries = try listEntries(at: archiveURL)
+        guard let target = resolveEntry(matching: path, in: entries) else {
+            throw BackupError.missingRequiredEntry(path)
+        }
+        return try extractEntry(target, archiveURL: archiveURL)
+    }
+
+    /// 根据已知中央目录条目从磁盘 ZIP 文件中按需 seek 读取并解压。
+    public static func extractEntry(_ entry: ZIPCentralDirectoryEntry, archiveURL: URL) throws -> Data {
+        try validateSupportedEntry(entry)
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: archiveURL)
+        } catch {
+            throw BackupError.invalidArchiveFormat("无法打开归档文件：\(error.localizedDescription)")
+        }
+        defer { try? handle.close() }
+
+        let localOffset = UInt64(max(0, entry.localHeaderOffset))
+        try handle.seek(toOffset: localOffset)
+        guard let localHeader = try handle.read(upToCount: 30),
+              localHeader.count == 30,
+              readUInt32(localHeader, at: 0) == 0x04034B50 else {
+            throw BackupError.invalidArchiveFormat("本地文件头损坏: \(entry.path)")
+        }
+        let lNameLen = Int(readUInt16(localHeader, at: 26))
+        let lExtraLen = Int(readUInt16(localHeader, at: 28))
+        let payloadOffset = localOffset + UInt64(30 + lNameLen + lExtraLen)
+        try handle.seek(toOffset: payloadOffset)
+
+        let rawSlice: Data
+        if entry.compressedSize == 0 {
+            rawSlice = Data()
+        } else {
+            guard let readData = try handle.read(upToCount: entry.compressedSize),
+                  readData.count == entry.compressedSize else {
+                throw BackupError.invalidArchiveFormat("文件数据区截断: \(entry.path)")
+            }
+            rawSlice = readData
+        }
+        return try decompressAndVerify(rawSlice, entry: entry)
+    }
+
+    public static func decode(_ data: Data) throws -> [String: Data] {
+        let entries = try listEntries(data)
+        var result: [String: Data] = [:]
+        result.reserveCapacity(entries.count)
+        for entry in entries {
+            result[entry.path] = try extractEntry(entry, archiveData: data)
+        }
+        return result
+    }
+
+    private static func locateEOCD(
+        inTail tailData: Data,
+        tailOffsetFromFileStart: Int,
+        totalFileSize: Int
+    ) throws -> Int {
+        guard tailData.count >= 22 else {
+            throw BackupError.invalidArchiveFormat("文件过短")
+        }
+        var fallbackMatch: Int?
+        var i = tailData.count - 22
+        while i >= 0 {
+            if readUInt32(tailData, at: i) == 0x06054B50 {
+                let commentLen = Int(readUInt16(tailData, at: i + 20))
+                if tailOffsetFromFileStart + i + 22 + commentLen == totalFileSize {
+                    return i
+                }
+                if fallbackMatch == nil {
+                    fallbackMatch = i
+                }
             }
             i -= 1
         }
-        guard let eocd = eocdPos else {
-            throw BackupError.invalidArchiveFormat("找不到 ZIP 中央目录结束标记")
+        if let fallbackMatch {
+            return fallbackMatch
         }
+        throw BackupError.invalidArchiveFormat("找不到 ZIP 中央目录结束标记")
+    }
 
-        let totalEntries = Int(readUInt16(data, at: eocd + 10))
-        let cdOffset = Int(readUInt32(data, at: eocd + 16))
-        guard cdOffset >= 0, cdOffset < eocd else {
-            throw BackupError.invalidArchiveFormat("ZIP 偏移越界")
-        }
+    private static func parseCentralDirectory(
+        _ cdData: Data,
+        expectedEntries: Int
+    ) throws -> [ZIPCentralDirectoryEntry] {
+        var cursor = 0
+        var entries: [ZIPCentralDirectoryEntry] = []
+        entries.reserveCapacity(expectedEntries)
 
-        var cursor = cdOffset
-        var result: [String: Data] = [:]
-
-        for _ in 0..<totalEntries {
-            guard cursor + 46 <= data.count, readUInt32(data, at: cursor) == 0x02014B50 else {
+        for _ in 0..<expectedEntries {
+            guard cursor + 46 <= cdData.count, readUInt32(cdData, at: cursor) == 0x02014B50 else {
                 throw BackupError.invalidArchiveFormat("中央目录条目损坏")
             }
-            let method = readUInt16(data, at: cursor + 10)
-            guard method == 0 || method == 8 else {
-                throw BackupError.invalidArchiveFormat("不支持的 ZIP 压缩方式(\(method))")
-            }
-            let expectedCRC = readUInt32(data, at: cursor + 16)
-            let compSize = Int(readUInt32(data, at: cursor + 20))
-            let uncompSize = Int(readUInt32(data, at: cursor + 24))
-            let nameLen = Int(readUInt16(data, at: cursor + 28))
-            let extraLen = Int(readUInt16(data, at: cursor + 30))
-            let commentLen = Int(readUInt16(data, at: cursor + 32))
-            let localOffset = Int(readUInt32(data, at: cursor + 42))
+            let flags = readUInt16(cdData, at: cursor + 8)
+            let method = readUInt16(cdData, at: cursor + 10)
+            let expectedCRC = readUInt32(cdData, at: cursor + 16)
+            let compSize = Int(readUInt32(cdData, at: cursor + 20))
+            let uncompSize = Int(readUInt32(cdData, at: cursor + 24))
+            let nameLen = Int(readUInt16(cdData, at: cursor + 28))
+            let extraLen = Int(readUInt16(cdData, at: cursor + 30))
+            let commentLen = Int(readUInt16(cdData, at: cursor + 32))
+            let localOffset = Int(readUInt32(cdData, at: cursor + 42))
 
-            guard cursor + 46 + nameLen <= data.count else {
+            guard cursor + 46 + nameLen <= cdData.count else {
                 throw BackupError.invalidArchiveFormat("条目文件名越界")
             }
-            let nameData = data.subdata(in: (cursor + 46)..<(cursor + 46 + nameLen))
-            let entryName = String(data: nameData, encoding: .utf8) ?? ""
+            let base = cdData.startIndex
+            let nameData = cdData.subdata(in: (base + cursor + 46)..<(base + cursor + 46 + nameLen))
+            let entryName = String(data: nameData, encoding: .utf8)
+                ?? String(data: nameData, encoding: .isoLatin1)
+                ?? ""
             cursor += 46 + nameLen + extraLen + commentLen
 
-            guard localOffset + 30 <= data.count, readUInt32(data, at: localOffset) == 0x04034B50 else {
-                throw BackupError.invalidArchiveFormat("本地文件头损坏: \(entryName)")
-            }
-            let lNameLen = Int(readUInt16(data, at: localOffset + 26))
-            let lExtraLen = Int(readUInt16(data, at: localOffset + 28))
-            let payloadStart = localOffset + 30 + lNameLen + lExtraLen
-            let payloadEnd = payloadStart + compSize
-            guard payloadEnd <= data.count else {
-                throw BackupError.invalidArchiveFormat("文件数据区截断: \(entryName)")
-            }
-            let rawSlice = data.subdata(in: payloadStart..<payloadEnd)
-            let payload: Data
-            if method == 0 {
-                payload = rawSlice
-            } else {
-                payload = try inflateDeflateRaw(rawSlice, expectedUncompressedSize: uncompSize, entryName: entryName)
-            }
-            guard crc32(payload) == expectedCRC else {
-                throw BackupError.checksumMismatch(entry: entryName)
-            }
-            result[entryName] = payload
+            entries.append(
+                ZIPCentralDirectoryEntry(
+                    path: entryName,
+                    compressionMethod: method,
+                    generalPurposeBitFlag: flags,
+                    crc32: expectedCRC,
+                    compressedSize: compSize,
+                    uncompressedSize: uncompSize,
+                    localHeaderOffset: localOffset
+                )
+            )
         }
-        return result
+        return entries
+    }
+
+    private static func resolveEntry(
+        matching path: String,
+        in entries: [ZIPCentralDirectoryEntry]
+    ) -> ZIPCentralDirectoryEntry? {
+        if let exact = entries.first(where: { $0.path == path }) {
+            return exact
+        }
+        let normalized = normalizeArchivePath(path)
+        if let normalizedExact = entries.first(where: { normalizeArchivePath($0.path) == normalized }) {
+            return normalizedExact
+        }
+        let lower = normalized.lowercased()
+        return entries.first(where: { normalizeArchivePath($0.path).lowercased() == lower })
+    }
+
+    private static func normalizeArchivePath(_ raw: String) -> String {
+        var cleaned = raw.replacingOccurrences(of: "\\", with: "/")
+        while cleaned.hasPrefix("./") {
+            cleaned.removeFirst(2)
+        }
+        while cleaned.hasPrefix("/") {
+            cleaned.removeFirst()
+        }
+        return cleaned
+    }
+
+    private static func validateSupportedEntry(_ entry: ZIPCentralDirectoryEntry) throws {
+        if (entry.generalPurposeBitFlag & 0x0001) != 0 {
+            throw BackupError.invalidArchiveFormat("不支持加密的 ZIP 条目: \(entry.path)")
+        }
+        guard entry.compressionMethod == 0 || entry.compressionMethod == 8 else {
+            throw BackupError.invalidArchiveFormat("不支持的 ZIP 压缩方式(\(entry.compressionMethod))")
+        }
+    }
+
+    private static func decompressAndVerify(_ rawSlice: Data, entry: ZIPCentralDirectoryEntry) throws -> Data {
+        let payload: Data
+        if entry.compressionMethod == 0 {
+            payload = rawSlice
+        } else {
+            payload = try inflateDeflateRaw(
+                rawSlice,
+                expectedUncompressedSize: entry.uncompressedSize,
+                entryName: entry.path
+            )
+        }
+        guard crc32(payload) == entry.crc32 else {
+            throw BackupError.checksumMismatch(entry: entry.path)
+        }
+        return payload
     }
 
     private static func inflateDeflateRaw(_ compressed: Data, expectedUncompressedSize: Int, entryName: String) throws -> Data {
@@ -413,7 +643,10 @@ public enum PureZIPArchive {
             throw BackupError.invalidArchiveFormat("解压体积异常: \(entryName)")
         }
         if expectedUncompressedSize == 0 {
-            return Data()
+            if compressed.isEmpty {
+                return Data()
+            }
+            return try inflateDeflateStreaming(compressed, entryName: entryName)
         }
         var output = Data(count: expectedUncompressedSize)
         let decodedCount: Int = output.withUnsafeMutableBytes { outPtr in
@@ -429,6 +662,57 @@ public enum PureZIPArchive {
         return output
     }
 
+    private static func inflateDeflateStreaming(_ compressed: Data, entryName: String) throws -> Data {
+        let dummyDst = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        let dummySrc = UnsafePointer<UInt8>(dummyDst)
+        defer { dummyDst.deallocate() }
+
+        var stream = compression_stream(
+            dst_ptr: dummyDst,
+            dst_size: 0,
+            src_ptr: dummySrc,
+            src_size: 0,
+            state: nil
+        )
+        let initStatus = compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
+        guard initStatus != COMPRESSION_STATUS_ERROR else {
+            throw BackupError.invalidArchiveFormat("无法初始化 DEFLATE 解压流: \(entryName)")
+        }
+        defer { compression_stream_destroy(&stream) }
+
+        let chunkSize = 64 * 1024
+        var output = Data()
+        let outBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { outBuffer.deallocate() }
+
+        try compressed.withUnsafeBytes { rawIn in
+            guard let baseSrc = rawIn.bindMemory(to: UInt8.self).baseAddress else { return }
+            stream.src_ptr = baseSrc
+            stream.src_size = compressed.count
+
+            while true {
+                stream.dst_ptr = outBuffer
+                stream.dst_size = chunkSize
+                let flags = stream.src_size == 0 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+                let status = compression_stream_process(&stream, flags)
+                let produced = chunkSize - stream.dst_size
+                if produced > 0 {
+                    output.append(outBuffer, count: produced)
+                }
+                if status == COMPRESSION_STATUS_END {
+                    break
+                }
+                if status == COMPRESSION_STATUS_ERROR {
+                    throw BackupError.invalidArchiveFormat("DEFLATE 流式解压失败: \(entryName)")
+                }
+                if output.count > 256 * 1024 * 1024 {
+                    throw BackupError.invalidArchiveFormat("解压体积超限: \(entryName)")
+                }
+            }
+        }
+        return output
+    }
+
     private static func appendUInt16(_ v: UInt16, to data: inout Data) {
         var le = v.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
@@ -440,13 +724,15 @@ public enum PureZIPArchive {
     }
 
     private static func readUInt16(_ data: Data, at offset: Int) -> UInt16 {
-        UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+        let i = data.startIndex + offset
+        return UInt16(data[i]) | (UInt16(data[i + 1]) << 8)
     }
 
     private static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
-        UInt32(data[offset])
-            | (UInt32(data[offset + 1]) << 8)
-            | (UInt32(data[offset + 2]) << 16)
-            | (UInt32(data[offset + 3]) << 24)
+        let i = data.startIndex + offset
+        return UInt32(data[i])
+            | (UInt32(data[i + 1]) << 8)
+            | (UInt32(data[i + 2]) << 16)
+            | (UInt32(data[i + 3]) << 24)
     }
 }

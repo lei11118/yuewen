@@ -69,6 +69,7 @@ public struct HomeLibraryView: View {
     public let onOpenDictionary: (_ anchor: CGRect?) -> Void
     public let onOpenBackupSettings: (_ anchor: CGRect?) -> Void
     public let onOpenSearch: (_ anchor: CGRect?) -> Void
+    public let onOpenTechTree: ((_ anchor: CGRect?) -> Void)?
     public let onOpenBookWithTransition: ((BookOpeningDescriptor, @escaping @MainActor () -> Void) -> Void)?
     public let isSunflowerGlidingAway: Bool
 
@@ -96,6 +97,7 @@ public struct HomeLibraryView: View {
         onOpenDictionary: @escaping (_ anchor: CGRect?) -> Void,
         onOpenBackupSettings: @escaping (_ anchor: CGRect?) -> Void,
         onOpenSearch: @escaping (_ anchor: CGRect?) -> Void = { _ in },
+        onOpenTechTree: ((_ anchor: CGRect?) -> Void)? = nil,
         onOpenBookWithTransition: ((BookOpeningDescriptor, @escaping @MainActor () -> Void) -> Void)? = nil,
         isSunflowerGlidingAway: Bool = false
     ) {
@@ -105,6 +107,7 @@ public struct HomeLibraryView: View {
         self.onOpenDictionary = onOpenDictionary
         self.onOpenBackupSettings = onOpenBackupSettings
         self.onOpenSearch = onOpenSearch
+        self.onOpenTechTree = onOpenTechTree
         self.onOpenBookWithTransition = onOpenBookWithTransition
         self.isSunflowerGlidingAway = isSunflowerGlidingAway
     }
@@ -879,7 +882,7 @@ public struct HomeLibraryView: View {
         isEPUB: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let cardShape = ArchitecturalChamferShape(uniform: 5)
+        let cardShape = YuewenAtelierTokens.chamferShape(topLeading: 1.5, topTrailing: 8, bottomTrailing: 1.5, bottomLeading: 5)
         return HStack(spacing: 9) {
             content()
         }
@@ -887,16 +890,22 @@ public struct HomeLibraryView: View {
         .padding(.vertical, 8)
         .background(
             cardShape
-                .fill(isHovered ? YuewenTheme.PaperLedger.paperBase : YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.32))
+                .fill(isHovered ? YuewenTheme.PaperLedger.paperBase : YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.36))
                 .overlay(
                     cardShape.strokeBorder(
                         isAccentHighlight || isHovered
-                            ? YuewenTheme.PaperLedger.marginOrangeRule.opacity(isHovered ? 0.85 : 0.45)
-                            : YuewenTheme.PaperLedger.inkPrimary.opacity(0.15),
+                            ? YuewenTheme.PaperLedger.marginOrangeRule.opacity(isHovered ? 0.88 : 0.48)
+                            : YuewenTheme.PaperLedger.inkPrimary.opacity(0.18),
                         lineWidth: isAccentHighlight || isHovered ? 1.05 : 0.85
                     )
                 )
         )
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(isEPUB ? YuewenTheme.PaperLedger.marginOrangeRule.opacity(0.85) : YuewenTheme.PaperLedger.spineLeather.opacity(0.82))
+                .frame(width: 2.5)
+                .padding(.vertical, 7)
+        }
         .overlay(alignment: .trailing) {
             if isAccentHighlight || isHovered {
                 Rectangle()
@@ -996,6 +1005,7 @@ public struct HomeLibraryView: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: 6) {
+                        techTreeAtlasEntryPill(tokens: tokens)
                         monolithGlassUtilityPill(
                             title: "光影",
                             icon: "sun.max",
@@ -1176,6 +1186,53 @@ public struct HomeLibraryView: View {
         }
     }
 
+    private func techTreeAtlasEntryPill(tokens: YuewenPaletteTokens) -> some View {
+        let total = model.activeTechTree.nodes.count
+        let mastered = model.activeTechTree.nodes.filter {
+            model.techTreeProgress.masteredNodeIDs.contains($0.id)
+        }.count
+        let pillShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+        let btnID = "home.techTreeButton"
+
+        return Button {
+            if let onOpenTechTree {
+                onOpenTechTree(anchorCache.rects[btnID])
+            } else {
+                model.showTechTreeAtlas = true
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(tokens.sparkColor)
+                Text("星图")
+                    .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
+                    .foregroundStyle(tokens.primaryColor)
+                Text("\(mastered)/\(total)")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(tokens.groundColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        ArchitecturalChamferShape(topLeading: 0, topTrailing: 3, bottomTrailing: 0, bottomLeading: 2)
+                            .fill(tokens.sparkColor)
+                    )
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                pillShape
+                    .fill(tokens.elevatedColor.opacity(0.72))
+                    .overlay(pillShape.strokeBorder(tokens.sparkColor.opacity(0.58), lineWidth: 0.95))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .trackYuewenAnchor(btnID)
+        .accessibilityLabel("知识星图科技树，已掌握 \(mastered) 共 \(total) 节点")
+        .accessibilityIdentifier(btnID)
+    }
+
     private func monolithGlassUtilityPill(
         title: String,
         icon: String,
@@ -1183,7 +1240,8 @@ public struct HomeLibraryView: View {
         tokens: YuewenPaletteTokens,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let pillShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+        return Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -1195,11 +1253,11 @@ public struct HomeLibraryView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5.5)
             .background(
-                Capsule()
+                pillShape
                     .fill(tokens.elevatedColor.opacity(0.56))
-                    .overlay(Capsule().strokeBorder(tokens.sparkColor.opacity(0.30), lineWidth: 0.8))
+                    .overlay(pillShape.strokeBorder(tokens.sparkColor.opacity(0.32), lineWidth: 0.85))
             )
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .trackYuewenAnchor(id)

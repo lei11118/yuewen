@@ -72,6 +72,45 @@ jobs:
           (cd build/ipa_stage && zip -r ../YuewenPrototype-unsigned.ipa Payload)
           ls -lh build/YuewenPrototype-unsigned.ipa
 
+      - name: Verify IPA Dictionary Integrity
+        run: |
+          python3 - <<'PY'
+          import os, sqlite3, tempfile, zipfile, zlib
+
+          ipa_path = "build/YuewenPrototype-unsigned.ipa"
+          dict_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_dicts_v1.sqlite.zlib"
+          expected_size = 7233253
+
+          with zipfile.ZipFile(ipa_path, "r") as zf:
+              names = set(zf.namelist())
+              assert dict_entry in names, f"Missing {dict_entry} in IPA"
+              raw_zlib = zf.read(dict_entry)
+              assert len(raw_zlib) == expected_size, f"Dictionary byte size mismatch: {len(raw_zlib)} != {expected_size}"
+
+              for sample in (
+                  "Payload/YuewenPrototype.app/Fixtures/TestSamples/synthetic_openstax_kerning.pdf",
+                  "Payload/YuewenPrototype.app/Fixtures/TestSamples/synthetic_scanned_table_multicol.pdf",
+                  "Payload/YuewenPrototype.app/Fixtures/TestSamples/synthetic_commercial_long.epub",
+              ):
+                  assert sample in names, f"Missing bundled test sample in IPA: {sample}"
+                  assert len(zf.read(sample)) > 0, f"Empty test sample in IPA: {sample}"
+
+          raw_sqlite = zlib.decompress(raw_zlib)
+          with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:
+              tf.write(raw_sqlite)
+              db_path = tf.name
+          try:
+              conn = sqlite3.connect(db_path)
+              entries_cnt = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+              lemmas_cnt = conn.execute("SELECT COUNT(*) FROM lemmas").fetchone()[0]
+              conn.close()
+              print(f"Verified IPA dictionary: size={len(raw_zlib)} bytes, entries={entries_cnt}, lemmas={lemmas_cnt}")
+              assert entries_cnt > 200000, f"Unexpected entries count: {entries_cnt}"
+              assert lemmas_cnt > 50000, f"Unexpected lemmas count: {lemmas_cnt}"
+          finally:
+              os.remove(db_path)
+          PY
+
       - name: Upload Unsigned IPA
         uses: actions/upload-artifact@v4
         if: success()

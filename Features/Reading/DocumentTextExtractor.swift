@@ -24,7 +24,7 @@ public struct PageTextReliabilityReport: Hashable, Sendable {
         if totalCharacters == 0 {
             return true
         }
-        // 只要 PDF 自带文字层存在 >= 20 个真实字符且绝大多数不是 0xFFFD/非法控制符，就严禁误触发 OCR
+        // 只要 PDF 自带文字层存在 >= 12 个真实字符且绝大多数不是 0xFFFD/非法控制符，就严禁误触发 OCR
         if totalCharacters < 12 && hasRasterContentHint {
             return true
         }
@@ -93,7 +93,6 @@ public enum PageTextReliabilityEvaluator {
         let v = scalar.value
         if v == 0xFFFD { return true } // Replacement character
         if (0xE000...0xF8FF).contains(v) {
-            // 仅将非列表项目符号的未知 PUA 字符计入可疑乱码，杜绝把带圆点的目录/正文 PDF 误判为乱码
             return !benignPUABullets.contains(v)
         }
         if (0x0000...0x001F).contains(v) && v != 0x0009 && v != 0x000A && v != 0x000D { return true }
@@ -102,16 +101,549 @@ public enum PageTextReliabilityEvaluator {
     }
 }
 
-/// 混合文字提取服务：优先读取可靠原生 PDF 文字层，按需触发 Vision OCR 并做单文档会话缓存。
+// MARK: - Background Extraction Pipeline Actor (Swift 6 Strict Concurrency)
+
+/// 纯后台隔离的页面文本提取流水线：
+/// - 对外仅接收纯 `Sendable` 源标识符 `PDFExtractionSource`（`URL` / `Data`）与值类型参数；
+/// - 内部持有并复用至多 2 部活跃 `PDFDocument`/`CGPDFDocument` 与 48 页 LRU `PageTextLayer` 缓存；
+/// - 三层门控提取：Primary (`PDFContentStreamExtractor`) -> Secondary (`PDFKit`, 探测预算上限 64) -> Tertiary (`VisionOCRService`)；
+/// - 支持视口优先级调度与离屏任务取消保护。
+public actor PageExtractionPipeline {
+    public struct ExtractionOutput: Sendable {
+        public let layer: PageTextLayer?
+        public let didInvokeOCR: Bool
+
+        public init(layer: PageTextLayer?, didInvokeOCR: Bool) {
+            self.layer = layer
+            self.didInvokeOCR = didInvokeOCR
+        }
+    }
+
+    private struct CachedDocumentEntry {
+        let cacheKey: String
+        let pdfDocument: PDFDocument
+        let cgDocument: CGPDFDocument?
+        var accessTick: UInt64
+    }
+
+    private struct CachedLayerEntry {
+        let layer: PageTextLayer
+        var accessTick: UInt64
+    }
+
+    private struct InFlightEntry {
+        let fingerprint: String
+        let pageIndex: Int
+        let task: Task<ExtractionOutput, Never>
+    }
+
+    private let maxCachedDocuments = 2
+    private let maxCachedPages = 48
+    private let secondaryProbeBudget = 64
+
+    private var documentCache: [String: CachedDocumentEntry] = [:]
+    private var layerCache: [String: CachedLayerEntry] = [:]
+    private var inFlightTasks: [String: InFlightEntry] = [:]
+    private var accessCounter: UInt64 = 0
+
+    public init() {}
+
+    public func extractPage(
+        source: PDFExtractionSource,
+        documentFingerprint: String,
+        logicalPageIndex: Int,
+        sourcePageIndex: Int? = nil,
+        isSinglePageSlice: Bool = false,
+        recognitionLanguages: [String] = ["en-US", "zh-Hans"],
+        forceOCR: Bool = false,
+        ocrService: any OCRRecognizing,
+        priority: TaskPriority = .userInitiated
+    ) async -> ExtractionOutput {
+        let key = Self.pageCacheKey(fingerprint: documentFingerprint, pageIndex: logicalPageIndex)
+        let targetPageIndex = sourcePageIndex ?? logicalPageIndex
+
+        if !forceOCR, let cached = layerCache[key] {
+            accessCounter &+= 1
+            layerCache[key] = CachedLayerEntry(layer: cached.layer, accessTick: accessCounter)
+            return ExtractionOutput(layer: cached.layer, didInvokeOCR: false)
+        }
+
+        if !forceOCR, let existing = inFlightTasks[key] {
+            return await existing.task.value
+        }
+
+        if forceOCR, let existing = inFlightTasks[key] {
+            existing.task.cancel()
+            inFlightTasks.removeValue(forKey: key)
+        }
+
+        let task = Task(priority: priority) { [self] () -> ExtractionOutput in
+            await self.performExtraction(
+                source: source,
+                documentFingerprint: documentFingerprint,
+                logicalPageIndex: logicalPageIndex,
+                sourcePageIndex: targetPageIndex,
+                isSinglePageSlice: isSinglePageSlice,
+                recognitionLanguages: recognitionLanguages,
+                forceOCR: forceOCR,
+                ocrService: ocrService
+            )
+        }
+        inFlightTasks[key] = InFlightEntry(
+            fingerprint: documentFingerprint,
+            pageIndex: logicalPageIndex,
+            task: task
+        )
+
+        let output = await task.value
+        inFlightTasks.removeValue(forKey: key)
+
+        if let layer = output.layer, !Task.isCancelled {
+            storeLayerInLRU(layer, key: key)
+        }
+        return output
+    }
+
+    public func prefetchPages(
+        around centerPage: Int,
+        totalPageCount: Int,
+        source: PDFExtractionSource,
+        documentFingerprint: String,
+        recognitionLanguages: [String] = ["en-US", "zh-Hans"],
+        ocrService: any OCRRecognizing
+    ) {
+        cancelPendingOutsideViewport(centerPage: centerPage, radius: 2, documentFingerprint: documentFingerprint)
+        guard totalPageCount > 0 else { return }
+
+        let candidates = [centerPage - 1, centerPage + 1].filter { $0 >= 0 && $0 < totalPageCount }
+        for pageIdx in candidates {
+            let key = Self.pageCacheKey(fingerprint: documentFingerprint, pageIndex: pageIdx)
+            if layerCache[key] != nil || inFlightTasks[key] != nil {
+                continue
+            }
+            let task = Task(priority: .utility) { [self] () -> ExtractionOutput in
+                let out = await self.performExtraction(
+                    source: source,
+                    documentFingerprint: documentFingerprint,
+                    logicalPageIndex: pageIdx,
+                    sourcePageIndex: pageIdx,
+                    isSinglePageSlice: false,
+                    recognitionLanguages: recognitionLanguages,
+                    forceOCR: false,
+                    ocrService: ocrService
+                )
+                self.finishPrefetch(key: key, output: out)
+                return out
+            }
+            inFlightTasks[key] = InFlightEntry(
+                fingerprint: documentFingerprint,
+                pageIndex: pageIdx,
+                task: task
+            )
+        }
+    }
+
+    public func cancelPendingOutsideViewport(centerPage: Int, radius: Int = 2, documentFingerprint: String) {
+        let keysToCancel = inFlightTasks.compactMap { (key, entry) -> String? in
+            guard entry.fingerprint == documentFingerprint else { return nil }
+            return abs(entry.pageIndex - centerPage) > radius ? key : nil
+        }
+        for key in keysToCancel {
+            inFlightTasks[key]?.task.cancel()
+            inFlightTasks.removeValue(forKey: key)
+        }
+    }
+
+    public func invalidate(documentFingerprint: String, pageIndex: Int) {
+        let key = Self.pageCacheKey(fingerprint: documentFingerprint, pageIndex: pageIndex)
+        layerCache.removeValue(forKey: key)
+        inFlightTasks[key]?.task.cancel()
+        inFlightTasks.removeValue(forKey: key)
+    }
+
+    public func clearCache() {
+        for entry in inFlightTasks.values {
+            entry.task.cancel()
+        }
+        inFlightTasks.removeAll()
+        layerCache.removeAll()
+        documentCache.removeAll()
+    }
+
+    private func finishPrefetch(key: String, output: ExtractionOutput) {
+        inFlightTasks.removeValue(forKey: key)
+        if let layer = output.layer, !Task.isCancelled {
+            storeLayerInLRU(layer, key: key)
+        }
+    }
+
+    private func storeLayerInLRU(_ layer: PageTextLayer, key: String) {
+        accessCounter &+= 1
+        layerCache[key] = CachedLayerEntry(layer: layer, accessTick: accessCounter)
+        while layerCache.count > maxCachedPages {
+            if let oldest = layerCache.min(by: { $0.value.accessTick < $1.value.accessTick })?.key {
+                layerCache.removeValue(forKey: oldest)
+            } else {
+                break
+            }
+        }
+    }
+
+    private static func pageCacheKey(fingerprint: String, pageIndex: Int) -> String {
+        "\(fingerprint)#\(pageIndex)"
+    }
+
+    private func resolveDocument(
+        source: PDFExtractionSource,
+        fingerprint: String,
+        logicalPageIndex: Int,
+        isSinglePageSlice: Bool
+    ) -> (PDFDocument, CGPDFDocument?)? {
+        let docKey: String
+        switch source {
+        case .url(let url):
+            docKey = "url:\(url.standardizedFileURL.path)"
+        case .data(let data):
+            if isSinglePageSlice {
+                docKey = "data:\(fingerprint)#slice:\(logicalPageIndex):\(data.count)"
+            } else {
+                docKey = "data:\(fingerprint):\(data.count)"
+            }
+        }
+
+        if var cached = documentCache[docKey] {
+            accessCounter &+= 1
+            cached.accessTick = accessCounter
+            documentCache[docKey] = cached
+            return (cached.pdfDocument, cached.cgDocument)
+        }
+
+        let pdfDoc: PDFDocument?
+        let cgDoc: CGPDFDocument?
+        switch source {
+        case .url(let url):
+            pdfDoc = PDFDocument(url: url)
+            cgDoc = CGPDFDocument(url as CFURL)
+        case .data(let data):
+            pdfDoc = PDFDocument(data: data)
+            if let provider = CGDataProvider(data: data as CFData) {
+                cgDoc = CGPDFDocument(provider)
+            } else {
+                cgDoc = nil
+            }
+        }
+
+        guard let pdfDoc else { return nil }
+        accessCounter &+= 1
+        documentCache[docKey] = CachedDocumentEntry(
+            cacheKey: docKey,
+            pdfDocument: pdfDoc,
+            cgDocument: cgDoc,
+            accessTick: accessCounter
+        )
+        while documentCache.count > maxCachedDocuments {
+            if let oldest = documentCache.min(by: { $0.value.accessTick < $1.value.accessTick })?.key {
+                documentCache.removeValue(forKey: oldest)
+            } else {
+                break
+            }
+        }
+        return (pdfDoc, cgDoc)
+    }
+
+    private func performExtraction(
+        source: PDFExtractionSource,
+        documentFingerprint: String,
+        logicalPageIndex: Int,
+        sourcePageIndex: Int,
+        isSinglePageSlice: Bool,
+        recognitionLanguages: [String],
+        forceOCR: Bool,
+        ocrService: any OCRRecognizing
+    ) async -> ExtractionOutput {
+        if Task.isCancelled { return ExtractionOutput(layer: nil, didInvokeOCR: false) }
+
+        guard let (pdfDoc, cgDoc) = resolveDocument(
+            source: source,
+            fingerprint: documentFingerprint,
+            logicalPageIndex: logicalPageIndex,
+            isSinglePageSlice: isSinglePageSlice
+        ),
+              let pdfPage = pdfDoc.page(at: sourcePageIndex) else {
+            return ExtractionOutput(layer: nil, didInvokeOCR: false)
+        }
+
+        let pageBounds = pdfPage.bounds(for: .mediaBox)
+        let cgPage = cgDoc?.page(at: sourcePageIndex + 1) ?? pdfPage.pageRef
+
+        if !forceOCR {
+            // Tier 1: Primary (`PDFContentStreamExtractor`)
+            var primaryFragments: [RawTextFragment] = []
+            var primaryVisualSplitCount = 0
+            if let cgPage {
+                let streamResult = PDFContentStreamExtractor.extract(
+                    cgPage: cgPage,
+                    pageBounds: pageBounds,
+                    pageIndex: logicalPageIndex
+                )
+                primaryVisualSplitCount = streamResult.visualGapSplitCount
+                primaryFragments = DocumentTextExtractor.postProcessExtractedFragments(streamResult.fragments)
+            }
+
+            let primaryEval = Self.evaluateFragments(primaryFragments)
+            if !primaryFragments.isEmpty
+                && primaryEval.readableAlnumCount >= 12
+                && !primaryEval.report.shouldFallbackToOCR
+                && !primaryEval.hasExcessiveGluedWords {
+                let (_, colCount) = TextNormalizer.restoreReadingLinesWithColumnCount(
+                    from: primaryFragments,
+                    pageWidth: pageBounds.width
+                )
+                let meta = PageExtractionMetadata(
+                    engineUsed: "content_stream",
+                    columnCount: colCount,
+                    usedSecondaryFallback: false,
+                    visualGapSplitCount: primaryVisualSplitCount
+                )
+                let layer = TextNormalizer.buildPageTextLayer(
+                    pageIndex: logicalPageIndex,
+                    sourceKind: .nativePDF,
+                    fragments: primaryFragments,
+                    pageWidth: pageBounds.width,
+                    extractionMetadata: meta
+                )
+                return ExtractionOutput(layer: layer, didInvokeOCR: false)
+            }
+
+            if Task.isCancelled { return ExtractionOutput(layer: nil, didInvokeOCR: false) }
+
+            // Tier 2: Secondary (`PDFKit` 坐标提取，探测预算严格封顶 64 次)
+            let secondaryRaw = Self.extractWordFragmentsViaPDFKitSecondary(
+                page: pdfPage,
+                pageIndex: logicalPageIndex,
+                probeBudget: secondaryProbeBudget
+            )
+            let secondaryFragments = DocumentTextExtractor.postProcessExtractedFragments(secondaryRaw)
+            let secondaryEval = Self.evaluateFragments(secondaryFragments, rawPDFKitString: pdfPage.string)
+
+            // 比较 Primary 与 Secondary 可读性评分并择优
+            let primaryScore = Self.readabilityScore(eval: primaryEval, fragmentCount: primaryFragments.count)
+            let secondaryScore = Self.readabilityScore(eval: secondaryEval, fragmentCount: secondaryFragments.count)
+
+            let useSecondary = secondaryScore > primaryScore
+            let chosenFrags = useSecondary ? secondaryFragments : primaryFragments
+            let chosenEval = useSecondary ? secondaryEval : primaryEval
+
+            let hasTrustworthyChosenNative = !chosenFrags.isEmpty
+                && !chosenEval.report.shouldFallbackToOCR
+                && (chosenEval.readableAlnumCount >= 12 || !chosenEval.report.hasRasterContentHint)
+
+            if hasTrustworthyChosenNative {
+                let (_, colCount) = TextNormalizer.restoreReadingLinesWithColumnCount(
+                    from: chosenFrags,
+                    pageWidth: pageBounds.width
+                )
+                let meta = PageExtractionMetadata(
+                    engineUsed: useSecondary ? "pdfkit_fallback" : "content_stream",
+                    columnCount: colCount,
+                    usedSecondaryFallback: useSecondary,
+                    visualGapSplitCount: useSecondary ? 0 : primaryVisualSplitCount
+                )
+                let layer = TextNormalizer.buildPageTextLayer(
+                    pageIndex: logicalPageIndex,
+                    sourceKind: .nativePDF,
+                    fragments: chosenFrags,
+                    pageWidth: pageBounds.width,
+                    extractionMetadata: meta
+                )
+                return ExtractionOutput(layer: layer, didInvokeOCR: false)
+            }
+        }
+
+        if Task.isCancelled { return ExtractionOutput(layer: nil, didInvokeOCR: false) }
+
+        // Tier 3: Tertiary (`VisionOCRService`)
+        let ocrFragments: [RawTextFragment]
+        if let cgImage = DocumentTextExtractor.renderPageImage(page: pdfPage, pageBounds: pageBounds) {
+            let rawOCR = (try? await ocrService.recognizeImage(
+                cgImage,
+                pageBounds: pageBounds,
+                pageIndex: logicalPageIndex,
+                languages: recognitionLanguages
+            )) ?? []
+            ocrFragments = DocumentTextExtractor.postProcessExtractedFragments(rawOCR)
+        } else {
+            ocrFragments = []
+        }
+
+        if Task.isCancelled { return ExtractionOutput(layer: nil, didInvokeOCR: false) }
+
+        let (_, colCount) = TextNormalizer.restoreReadingLinesWithColumnCount(
+            from: ocrFragments,
+            pageWidth: pageBounds.width
+        )
+        let meta = PageExtractionMetadata(
+            engineUsed: "vision_ocr",
+            columnCount: colCount,
+            usedSecondaryFallback: false,
+            visualGapSplitCount: 0
+        )
+        let layer = TextNormalizer.buildPageTextLayer(
+            pageIndex: logicalPageIndex,
+            sourceKind: .visionOCR,
+            fragments: ocrFragments,
+            pageWidth: pageBounds.width,
+            extractionMetadata: meta
+        )
+        return ExtractionOutput(layer: layer, didInvokeOCR: true)
+    }
+
+    // MARK: - Gate & Secondary Helpers
+
+    private struct FragmentEvaluation {
+        let report: PageTextReliabilityReport
+        let readableAlnumCount: Int
+        let hasExcessiveGluedWords: Bool
+    }
+
+    private static func evaluateFragments(_ fragments: [RawTextFragment], rawPDFKitString: String? = nil) -> FragmentEvaluation {
+        let joinedText = fragments.isEmpty ? (rawPDFKitString ?? "") : fragments.map(\.text).joined()
+        let evalBounds: [CGRect] = fragments.isEmpty
+            ? []
+            : fragments.flatMap { frag in
+                Array(repeating: frag.bounds.cgRect, count: max(1, frag.text.unicodeScalars.count))
+            }
+        let hasRasterHint = joinedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let report = PageTextReliabilityEvaluator.evaluate(
+            text: joinedText,
+            characterBounds: evalBounds,
+            hasRasterContentHint: hasRasterHint
+        )
+        let alnumCount = joinedText.unicodeScalars.reduce(into: 0) { count, scalar in
+            if CharacterSet.alphanumerics.contains(scalar) {
+                count += 1
+            }
+        }
+
+        // 检查英文粘连词比例：平均词长 > 16 且超长粘连词比例 > 20%
+        let asciiWords = fragments.map(\.text).filter { word in
+            word.count >= 3 && word.unicodeScalars.allSatisfy {
+                (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value)
+            }
+        }
+        var excessiveGlued = false
+        if asciiWords.count >= 4 {
+            let totalLen = asciiWords.reduce(0) { $0 + $1.count }
+            let avgLen = Double(totalLen) / Double(asciiWords.count)
+            let longCount = asciiWords.filter { $0.count > 16 }.count
+            let longRatio = Double(longCount) / Double(asciiWords.count)
+            if avgLen > 16.0 && longRatio > 0.20 {
+                excessiveGlued = true
+            }
+        }
+
+        return FragmentEvaluation(
+            report: report,
+            readableAlnumCount: alnumCount,
+            hasExcessiveGluedWords: excessiveGlued
+        )
+    }
+
+    private static func readabilityScore(eval: FragmentEvaluation, fragmentCount: Int) -> Double {
+        guard fragmentCount > 0, eval.report.totalCharacters > 0 else { return -1000.0 }
+        var score = Double(eval.readableAlnumCount)
+        score -= eval.report.corruptedRatio * 500.0
+        score -= eval.report.degenerateBoundsRatio * 120.0
+        if eval.hasExcessiveGluedWords {
+            score -= 200.0
+        }
+        if eval.report.shouldFallbackToOCR {
+            score -= 300.0
+        }
+        return score
+    }
+
+    /// Secondary 回退层（单页探测预算上限严格封顶 `64` 次，仅在后台运行）。
+    private static func extractWordFragmentsViaPDFKitSecondary(
+        page: PDFPage,
+        pageIndex: Int,
+        probeBudget: Int
+    ) -> [RawTextFragment] {
+        guard let rawText = page.string, !rawText.isEmpty else { return [] }
+        let nsText = rawText as NSString
+        let total = nsText.length
+        var fragments: [RawTextFragment] = []
+        var remainingBudget = probeBudget
+        var tokenStart: Int?
+
+        func flushToken(endIndex: Int, followedBySpace: Bool) {
+            guard let start = tokenStart, endIndex > start else {
+                tokenStart = nil
+                return
+            }
+            tokenStart = nil
+
+            let range = NSRange(location: start, length: endIndex - start)
+            let tokenText = nsText.substring(with: range)
+            guard remainingBudget > 0 else {
+                // 超出单页 64 次 PDFKit selection 探测预算时停止昂贵探测，不阻塞后台管线
+                return
+            }
+            remainingBudget -= 1
+            guard let selection = page.selection(for: range) else { return }
+            let lineSelections = selection.selectionsByLine()
+            let effectiveSelections = lineSelections.isEmpty ? [selection] : lineSelections
+
+            for (idx, lineSel) in effectiveSelections.enumerated() {
+                let rect = lineSel.bounds(for: page)
+                let rawPiece = (lineSel.string ?? tokenText).trimmingCharacters(in: .newlines)
+                let piece = DocumentTextExtractor.normalizeLigaturesPreservingSymbols(rawPiece)
+                guard !piece.isEmpty, !rect.isNull, !rect.isEmpty else { continue }
+                let trailingSpace = (idx == effectiveSelections.count - 1) ? followedBySpace : false
+                fragments.append(
+                    RawTextFragment(
+                        pageIndex: pageIndex,
+                        text: piece,
+                        bounds: PDFPageRect(rect),
+                        followedByWhitespaceInSource: trailingSpace
+                    )
+                )
+            }
+        }
+
+        var idx = 0
+        while idx < total {
+            let clusterRange = nsText.rangeOfComposedCharacterSequence(at: idx)
+            let clusterStr = nsText.substring(with: clusterRange)
+            let allSpace = !clusterStr.unicodeScalars.isEmpty && clusterStr.unicodeScalars.allSatisfy(DocumentTextExtractor.isExtendedWhitespace)
+            let hasNewline = clusterStr.unicodeScalars.contains { CharacterSet.newlines.contains($0) }
+
+            if allSpace {
+                flushToken(endIndex: idx, followedBySpace: !hasNewline)
+            } else if tokenStart == nil {
+                tokenStart = idx
+            }
+            idx = max(idx + 1, clusterRange.location + clusterRange.length)
+        }
+        flushToken(endIndex: total, followedBySpace: false)
+        return fragments
+    }
+}
+
+// MARK: - Public Facade & Post-Processing
+
+/// 混合文字提取服务：通过后台 `PageExtractionPipeline` 执行纯 `Sendable` 提取、48 页 LRU 缓存与视口调度，
+/// 并向既有同步/异步调用方保持完全向后兼容的 `@MainActor` 门面接口。
 @MainActor
 public final class DocumentTextExtractor {
     private let ocrService: any OCRRecognizing
-    private var cache: [String: PageTextLayer] = [:]
+    private let pipeline = PageExtractionPipeline()
 
     public init(ocrService: any OCRRecognizing = VisionOCRService()) {
         self.ocrService = ocrService
     }
 
+    /// 兼容现有签名：为给定 `PDFDocument` 提取单页文本层（内存创建无 URL 的测试文档会转成轻量化 `Data` 送入后台隔离流水线）。
     public func pageTextLayer(
         for document: PDFDocument,
         documentFingerprint: String,
@@ -120,81 +652,123 @@ public final class DocumentTextExtractor {
         forceOCR: Bool = false,
         diagnostics: DiagnosticsTracker? = nil
     ) async -> PageTextLayer? {
-        let cacheKey = "\(documentFingerprint)#\(pageIndex)"
-        if !forceOCR, let cached = cache[cacheKey] {
-            diagnostics?.recordExtraction(source: cached.sourceKind, didInvokeOCR: false)
-            return cached
-        }
+        guard pageIndex >= 0, pageIndex < document.pageCount else { return nil }
 
-        guard let page = document.page(at: pageIndex) else {
+        let source: PDFExtractionSource
+        let sourcePageIndex: Int
+        let isSinglePageSlice: Bool
+        if let docURL = document.documentURL, FileManager.default.isReadableFile(atPath: docURL.path) {
+            source = .url(docURL)
+            sourcePageIndex = pageIndex
+            isSinglePageSlice = false
+        } else if document.pageCount <= 4, let docData = document.dataRepresentation() {
+            source = .data(docData)
+            sourcePageIndex = pageIndex
+            isSinglePageSlice = false
+        } else if let page = document.page(at: pageIndex), let pageData = page.dataRepresentation {
+            source = .data(pageData)
+            sourcePageIndex = 0
+            isSinglePageSlice = true
+        } else if let docData = document.dataRepresentation() {
+            source = .data(docData)
+            sourcePageIndex = pageIndex
+            isSinglePageSlice = false
+        } else {
             return nil
         }
 
-        let pageBounds = page.bounds(for: .mediaBox)
-        let rawString = page.string ?? ""
-        let nativeFragments = forceOCR ? [] : extractWordFragmentsFromNativePage(page: page, pageIndex: pageIndex)
-
-        let readableNativeCount = rawString.unicodeScalars.reduce(into: 0) { count, scalar in
-            if CharacterSet.alphanumerics.contains(scalar) {
-                count += 1
-            }
-        }
-        let hasRasterHint = rawString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        // 正确对齐文本评估：若原生提取片段本身有文字，优先评估提取片段文本与包围盒；空时才用 rawString
-        let evalText = nativeFragments.isEmpty ? rawString : nativeFragments.map(\.text).joined()
-        let evalBounds: [CGRect] = nativeFragments.isEmpty
-            ? []
-            : nativeFragments.flatMap { frag in Array(repeating: frag.bounds.cgRect, count: max(1, frag.text.unicodeScalars.count)) }
-        let report = PageTextReliabilityEvaluator.evaluate(
-            text: evalText,
-            characterBounds: evalBounds,
-            hasRasterContentHint: hasRasterHint
+        let output = await pipeline.extractPage(
+            source: source,
+            documentFingerprint: documentFingerprint,
+            logicalPageIndex: pageIndex,
+            sourcePageIndex: sourcePageIndex,
+            isSinglePageSlice: isSinglePageSlice,
+            recognitionLanguages: recognitionLanguages,
+            forceOCR: forceOCR,
+            ocrService: ocrService,
+            priority: .userInitiated
         )
-
-        // 核心原则：只要 PDF 自带可靠文字层（含足够可读字符且不是 CMap 乱码），直接使用原生文字层，绝不误走 OCR
-        let hasTrustworthyNativeText = !forceOCR
-            && !nativeFragments.isEmpty
-            && readableNativeCount >= 12
-            && !report.shouldFallbackToOCR
-        if hasTrustworthyNativeText {
-            let layer = TextNormalizer.buildPageTextLayer(
-                pageIndex: pageIndex,
-                sourceKind: .nativePDF,
-                fragments: nativeFragments,
-                pageWidth: pageBounds.width
-            )
-            cache[cacheKey] = layer
-            diagnostics?.recordExtraction(source: .nativePDF, didInvokeOCR: false)
-            return layer
+        if let layer = output.layer {
+            diagnostics?.recordExtraction(source: layer.sourceKind, didInvokeOCR: output.didInvokeOCR)
         }
-
-        // 回退 Vision OCR：高清 3600px 渲染 + 对比度去底锐化，并复用与原生层完全一致的连字展开/粘连分词后处理
-        let ocrFragments: [RawTextFragment]
-        if let cgImage = Self.renderPageImage(page: page, pageBounds: pageBounds) {
-            let rawOCR = (try? await ocrService.recognizeImage(
-                cgImage,
-                pageBounds: pageBounds,
-                pageIndex: pageIndex,
-                languages: recognitionLanguages
-            )) ?? []
-            ocrFragments = Self.postProcessExtractedFragments(rawOCR)
-        } else {
-            ocrFragments = []
-        }
-        let layer = TextNormalizer.buildPageTextLayer(
-            pageIndex: pageIndex,
-            sourceKind: .visionOCR,
-            fragments: ocrFragments,
-            pageWidth: pageBounds.width
-        )
-        cache[cacheKey] = layer
-        diagnostics?.recordExtraction(source: .visionOCR, didInvokeOCR: true)
-        return layer
+        return output.layer
     }
 
-    public static func renderPageImage(page: PDFPage, pageBounds: CGRect) -> CGImage? {
+    /// 纯 `Sendable` 源入口（推荐给后台视口与异步阅读管线直接调用，完全零主线程 `PDFDocument` 访问）。
+    public func pageTextLayer(
+        for source: PDFExtractionSource,
+        documentFingerprint: String,
+        pageIndex: Int,
+        recognitionLanguages: [String] = ["en-US", "zh-Hans"],
+        forceOCR: Bool = false,
+        priority: TaskPriority = .userInitiated,
+        diagnostics: DiagnosticsTracker? = nil
+    ) async -> PageTextLayer? {
+        let output = await pipeline.extractPage(
+            source: source,
+            documentFingerprint: documentFingerprint,
+            logicalPageIndex: pageIndex,
+            sourcePageIndex: pageIndex,
+            recognitionLanguages: recognitionLanguages,
+            forceOCR: forceOCR,
+            ocrService: ocrService,
+            priority: priority
+        )
+        if let layer = output.layer {
+            diagnostics?.recordExtraction(source: layer.sourceKind, didInvokeOCR: output.didInvokeOCR)
+        }
+        return output.layer
+    }
+
+    /// 预取当前页相邻视口 `[centerPage - 1, centerPage + 1]`，并取消超出视口半径 `2` 页的过期请求。
+    public func prefetchPages(
+        around centerPage: Int,
+        totalPageCount: Int,
+        source: PDFExtractionSource,
+        documentFingerprint: String,
+        recognitionLanguages: [String] = ["en-US", "zh-Hans"]
+    ) {
+        let pipelineRef = pipeline
+        let ocrRef = ocrService
+        Task(priority: .utility) {
+            await pipelineRef.prefetchPages(
+                around: centerPage,
+                totalPageCount: totalPageCount,
+                source: source,
+                documentFingerprint: documentFingerprint,
+                recognitionLanguages: recognitionLanguages,
+                ocrService: ocrRef
+            )
+        }
+    }
+
+    public func cancelPendingOutsideViewport(centerPage: Int, radius: Int = 2, documentFingerprint: String) {
+        let pipelineRef = pipeline
+        Task(priority: .utility) {
+            await pipelineRef.cancelPendingOutsideViewport(
+                centerPage: centerPage,
+                radius: radius,
+                documentFingerprint: documentFingerprint
+            )
+        }
+    }
+
+    public func clearCache() {
+        let pipelineRef = pipeline
+        Task(priority: .utility) {
+            await pipelineRef.clearCache()
+        }
+    }
+
+    public func invalidateCache(documentFingerprint: String, pageIndex: Int) {
+        let pipelineRef = pipeline
+        Task(priority: .utility) {
+            await pipelineRef.invalidate(documentFingerprint: documentFingerprint, pageIndex: pageIndex)
+        }
+    }
+
+    nonisolated public static func renderPageImage(page: PDFPage, pageBounds: CGRect) -> CGImage? {
         guard pageBounds.width > 1, pageBounds.height > 1 else { return nil }
-        // 高分辨率渲染（最高 3600px / 3.5×）显著提升多栏表格与小号斜体字的 OCR 识别与分词精度
         let maxDimension: CGFloat = 3600.0
         let baseScale: CGFloat = 3.5
         let scale = min(baseScale, maxDimension / max(pageBounds.width, pageBounds.height))
@@ -222,23 +796,28 @@ public final class DocumentTextExtractor {
         return ctx.makeImage()
     }
 
-    public func clearCache() {
-        cache.removeAll()
-    }
-
-    public func invalidateCache(documentFingerprint: String, pageIndex: Int) {
-        cache.removeValue(forKey: "\(documentFingerprint)#\(pageIndex)")
-    }
-
-    public static func fingerprint(for url: URL) -> String {
-        if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
-            let digest = SHA256.hash(data: data)
-            return digest.map { String(format: "%02x", $0) }.joined()
+    /// 1MB 分块流式计算文件完整 SHA256，防止大文件 OOM。
+    nonisolated public static func fingerprint(for url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return url.lastPathComponent
         }
-        return url.lastPathComponent
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        let chunkSize = 1_048_576
+        while true {
+            let chunk: Data
+            if #available(iOS 13.4, *) {
+                chunk = (try? handle.read(upToCount: chunkSize)) ?? Data()
+            } else {
+                chunk = handle.readData(ofLength: chunkSize)
+            }
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    public static func isExtendedWhitespace(_ scalar: UnicodeScalar) -> Bool {
+    nonisolated public static func isExtendedWhitespace(_ scalar: UnicodeScalar) -> Bool {
         if CharacterSet.whitespacesAndNewlines.contains(scalar) {
             return true
         }
@@ -270,7 +849,7 @@ public final class DocumentTextExtractor {
             .replacingOccurrences(of: "\u{FEFF}", with: "")
     }
 
-    /// 统一后处理管道（原生文字层与 OCR 共用）：展开连字、切分项目符号与数字粘连、并按词典 DP 拆分破损无空格长串。
+    /// 统一后处理管道（原生文字层与 OCR 共用）：展开连字、切分项目符号与数字粘连、并按词典 DP 拆分破损无空格长串及单行连字符右半粘连。
     nonisolated public static func postProcessExtractedFragments(
         _ fragments: [RawTextFragment],
         dictionaryService: DictionaryDatabaseService = .shared
@@ -299,8 +878,15 @@ public final class DocumentTextExtractor {
         return out
     }
 
-    /// 切分常见 OCR / 表格 PDF / TeX 无空格文字层粘连边界（如 `•Tablecompletion`、`1Greatplacestobe`、`Part1`、`triangles:onefrom`、`line.Using`），
-    /// 保留独立项目符号、小数点 `5.19`、缩写 `e.g.`、撇号缩写 `we're`、连字符复合词 `x-axis` 与数字细节。
+    /// 供 `VisionOCRService` 等协同引擎直接复用词典 DP 拆词范围判定。
+    nonisolated public static func splitGluedASCIIWordRanges(
+        _ text: String,
+        dictionaryService: DictionaryDatabaseService = .shared
+    ) -> [Range<Int>]? {
+        splitASCIIWordRangesIfGlued(text, dictionaryService: dictionaryService)
+    }
+
+    /// 切分常见 OCR / 表格 PDF / TeX 无空格文字层粘连边界，保留合法小数、缩写、撇号缩写与连字符复合词。
     nonisolated public static func splitMixedBoundaryTokens(_ fragment: RawTextFragment) -> [RawTextFragment] {
         let text = fragment.text
         let groups = splitBoundaryGroups(in: text, trailingSpaceAtEnd: fragment.followedByWhitespaceInSource)
@@ -374,12 +960,10 @@ public final class DocumentTextExtractor {
             }
 
             if ch == "." {
-                // 保留小数（5.19）、千分位等数字间小数点
                 if prev?.isNumber == true && next?.isNumber == true {
                     cur.append(ch)
                     continue
                 }
-                // 保留单字母缩写（e.g. / U.S.）
                 if cur.count == 1, cur.first?.isLetter == true, next?.isLetter == true, i + 2 < n, chars[i + 2] == "." {
                     cur.append(ch)
                     continue
@@ -419,255 +1003,6 @@ public final class DocumentTextExtractor {
         return groups
     }
 
-    private func extractWordFragmentsFromNativePage(page: PDFPage, pageIndex: Int) -> [RawTextFragment] {
-        guard let rawText = page.string, !rawText.isEmpty else { return [] }
-        let nsText = rawText as NSString
-        let total = nsText.length
-        var fragments: [RawTextFragment] = []
-        var perCharQueryBudget = 12000
-
-        var tokenStart: Int?
-
-        func flushToken(endIndex: Int, followedBySpace: Bool) {
-            guard let start = tokenStart, endIndex > start else {
-                tokenStart = nil
-                return
-            }
-            tokenStart = nil
-
-            let range = NSRange(location: start, length: endIndex - start)
-            let tokenText = nsText.substring(with: range)
-            // 使用 PDFPage.selection(for:) 规避 Apple Silicon 上 characterBounds(at:) 的跨行偏移问题
-            guard let selection = page.selection(for: range) else { return }
-            let lineSelections = selection.selectionsByLine()
-
-            let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
-                || fragments.last?.text.hasSuffix("\u{00AD}") == true
-            if perCharQueryBudget > 0, let visualSplit = splitTokenByVisualGlyphGaps(
-                page: page,
-                nsText: nsText,
-                range: range,
-                pageIndex: pageIndex,
-                followedBySpaceAtEnd: followedBySpace,
-                budget: &perCharQueryBudget,
-                allowDPWordSplitOnFirstSegment: !prevEndedHyphen
-            ), !visualSplit.isEmpty {
-                fragments.append(contentsOf: visualSplit)
-                return
-            }
-
-            let effectiveSelections = lineSelections.isEmpty ? [selection] : lineSelections
-            for (idx, lineSel) in effectiveSelections.enumerated() {
-                let rect = lineSel.bounds(for: page)
-                let rawPiece = (lineSel.string ?? tokenText).trimmingCharacters(in: .newlines)
-                let piece = Self.normalizeLigaturesPreservingSymbols(rawPiece)
-                guard !piece.isEmpty, !rect.isNull, !rect.isEmpty else { continue }
-                let trailingSpace = (idx == effectiveSelections.count - 1) ? followedBySpace : false
-                let baseFrag = RawTextFragment(
-                    pageIndex: pageIndex,
-                    text: piece,
-                    bounds: PDFPageRect(rect),
-                    followedByWhitespaceInSource: trailingSpace
-                )
-                let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
-                    || fragments.last?.text.hasSuffix("\u{00AD}") == true
-                if prevEndedHyphen {
-                    fragments.append(baseFrag)
-                } else {
-                    for sub in Self.splitMixedBoundaryTokens(baseFrag) {
-                        fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(sub))
-                    }
-                }
-            }
-        }
-
-        var idx = 0
-        while idx < total {
-            let clusterRange = nsText.rangeOfComposedCharacterSequence(at: idx)
-            let clusterStr = nsText.substring(with: clusterRange)
-            let allSpace = !clusterStr.unicodeScalars.isEmpty && clusterStr.unicodeScalars.allSatisfy(Self.isExtendedWhitespace)
-            let hasNewline = clusterStr.unicodeScalars.contains { CharacterSet.newlines.contains($0) }
-
-            if allSpace {
-                flushToken(endIndex: idx, followedBySpace: !hasNewline)
-            } else if tokenStart == nil {
-                tokenStart = idx
-            }
-            idx = max(idx + 1, clusterRange.location + clusterRange.length)
-        }
-        flushToken(endIndex: total, followedBySpace: false)
-        return fragments
-    }
-
-    /// 逐字簇检测真实 PDF 渲染水平间隙（即使 OpenStax/LaTeX PDF 省去 ASCII 0x20 空格字符，也能精准还原单词空格与符号边界）。
-    private func splitTokenByVisualGlyphGaps(
-        page: PDFPage,
-        nsText: NSString,
-        range: NSRange,
-        pageIndex: Int,
-        followedBySpaceAtEnd: Bool,
-        budget: inout Int,
-        allowDPWordSplitOnFirstSegment: Bool = true
-    ) -> [RawTextFragment]? {
-        var clusters: [(text: String, rect: CGRect)] = []
-        var cursor = range.location
-        let upper = range.location + range.length
-        let startBudget = budget
-        while cursor < upper {
-            let cr = nsText.rangeOfComposedCharacterSequence(at: cursor)
-            let clippedLen = min(cr.length, upper - cr.location)
-            guard clippedLen > 0 else { break }
-            let subRange = NSRange(location: cr.location, length: clippedLen)
-            let str = Self.normalizeLigaturesPreservingSymbols(nsText.substring(with: subRange))
-            if !str.isEmpty {
-                // 若逐字查询预算耗尽，立即回退整词/整行提取，绝不在词元中途截断丢字！
-                guard budget > 0 else {
-                    budget = 0
-                    return nil
-                }
-                if let sel = page.selection(for: subRange) {
-                    budget -= 1
-                    let rect = sel.bounds(for: page)
-                    if !rect.isNull && !rect.isEmpty && rect.height > 0.2 {
-                        clusters.append((str, rect))
-                    }
-                }
-            }
-            cursor = max(cursor + 1, cr.location + clippedLen)
-        }
-        _ = startBudget
-
-        // 单字簇无需再拆
-        guard clusters.count >= 2 else { return nil }
-
-        let sortedHeights = clusters.map(\.rect.height).sorted()
-        let p85Index = min(sortedHeights.count - 1, Int(Double(sortedHeights.count - 1) * 0.85))
-        let refH = max(8.0, sortedHeights[p85Index])
-
-        // 自适应双峰字距检测：针对 OpenStax/LaTeX/STIX 等衬线体 PDF，词内字距接近 0pt，词间空格可能仅 0.8~1.9pt
-        var smallGaps: [CGFloat] = []
-        smallGaps.reserveCapacity(clusters.count)
-        for i in 1..<clusters.count {
-            let prev = clusters[i - 1]
-            let cur = clusters[i]
-            let lineBreak = abs(cur.rect.midY - prev.rect.midY) > max(4.0, min(prev.rect.height, cur.rect.height) * 0.55)
-            let columnWrap = cur.rect.minX < prev.rect.minX - refH * 0.35
-            if !lineBreak && !columnWrap {
-                let g = cur.rect.minX - prev.rect.maxX
-                if g > -refH * 0.2 && g < refH * 0.45 {
-                    smallGaps.append(g)
-                }
-            }
-        }
-        let baseGap: CGFloat = {
-            guard smallGaps.count >= 6 else { return 0.0 }
-            let sorted = smallGaps.sorted()
-            return sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.35))]
-        }()
-
-        var visualSegments: [(clusters: [(text: String, rect: CGRect)], followedBySpace: Bool)] = []
-        var curSeg: [(text: String, rect: CGRect)] = [clusters[0]]
-
-        for i in 1..<clusters.count {
-            let prev = clusters[i - 1]
-            let cur = clusters[i]
-
-            let lineBreak = abs(cur.rect.midY - prev.rect.midY) > max(4.0, min(prev.rect.height, cur.rect.height) * 0.55)
-            let columnWrap = cur.rect.minX < prev.rect.minX - refH * 0.35
-            let gap = cur.rect.minX - prev.rect.maxX
-
-            let isTightPunct = TextNormalizer.isGluedPunctuationPair(prev: prev.text, next: cur.text)
-            let adaptiveThresh = max(0.70, min(refH * 0.145, baseGap + refH * 0.085))
-            let gapThreshold = isTightPunct ? max(1.4, refH * 0.24) : adaptiveThresh
-            let hasVisualSpaceGap = !lineBreak && !columnWrap && (gap > gapThreshold)
-
-            if lineBreak || columnWrap || hasVisualSpaceGap {
-                visualSegments.append((curSeg, hasVisualSpaceGap))
-                curSeg = [cur]
-            } else {
-                curSeg.append(cur)
-            }
-        }
-        visualSegments.append((curSeg, followedBySpaceAtEnd))
-
-        // 对每一个视觉分段再用精确字簇包围盒做标点/CamelCase/词典频次 DP 拆词（即使 PDFKit 把整句合并为 0pt 间距也能像素级对齐每个词框！）
-        var out: [RawTextFragment] = []
-        out.reserveCapacity(visualSegments.count)
-        for (segIdx, seg) in visualSegments.enumerated() {
-            out.append(contentsOf: Self.splitClusterSegmentWithExactBounds(
-                seg.clusters,
-                pageIndex: pageIndex,
-                followedBySpaceAtEnd: seg.followedBySpace,
-                allowDPWordSplit: segIdx == 0 ? allowDPWordSplitOnFirstSegment : true
-            ))
-        }
-        return out
-    }
-
-    /// 用逐字簇真实 `CGRect` 切分无空格粘连段，确保 `OpenStax` 等比例字体上每个词的高亮框与悬停框都严丝合缝。
-    private static func splitClusterSegmentWithExactBounds(
-        _ segClusters: [(text: String, rect: CGRect)],
-        pageIndex: Int,
-        followedBySpaceAtEnd: Bool,
-        allowDPWordSplit: Bool = true,
-        dictionaryService: DictionaryDatabaseService = .shared
-    ) -> [RawTextFragment] {
-        guard !segClusters.isEmpty else { return [] }
-        let fullText = segClusters.map(\.text).joined()
-        var charToCluster: [Int] = []
-        charToCluster.reserveCapacity(fullText.count)
-        for (cIdx, item) in segClusters.enumerated() {
-            for _ in 0..<item.text.count {
-                charToCluster.append(cIdx)
-            }
-        }
-
-        func unionRect(charStart: Int, charEnd: Int) -> CGRect {
-            let safeStart = max(0, min(charToCluster.count - 1, charStart))
-            let safeEnd = max(safeStart + 1, min(charToCluster.count, charEnd))
-            var r = CGRect.null
-            for ci in safeStart..<safeEnd {
-                let clusterRect = segClusters[charToCluster[ci]].rect
-                r = r.isNull ? clusterRect : r.union(clusterRect)
-            }
-            return r.isNull ? segClusters[0].rect : r
-        }
-
-        let groups = splitBoundaryGroups(in: fullText, trailingSpaceAtEnd: followedBySpaceAtEnd)
-        var out: [RawTextFragment] = []
-        var cursor = 0
-        for (gIdx, g) in groups.enumerated() {
-            let gLen = g.text.count
-            let isLastGroup = (gIdx == groups.count - 1)
-            let gTrail = isLastGroup ? followedBySpaceAtEnd : g.trailedBySpace
-
-            let shouldRunDP = allowDPWordSplit || gIdx > 0
-            if shouldRunDP, let dpRanges = splitASCIIWordRangesIfGlued(g.text, dictionaryService: dictionaryService) {
-                for (rIdx, r) in dpRanges.enumerated() {
-                    let word = String(Array(g.text)[r])
-                    let rect = unionRect(charStart: cursor + r.lowerBound, charEnd: cursor + r.upperBound)
-                    let isLastWord = (rIdx == dpRanges.count - 1)
-                    out.append(RawTextFragment(
-                        pageIndex: pageIndex,
-                        text: word,
-                        bounds: PDFPageRect(rect),
-                        followedByWhitespaceInSource: isLastWord ? gTrail : true
-                    ))
-                }
-            } else {
-                let rect = unionRect(charStart: cursor, charEnd: cursor + gLen)
-                out.append(RawTextFragment(
-                    pageIndex: pageIndex,
-                    text: g.text,
-                    bounds: PDFPageRect(rect),
-                    followedByWhitespaceInSource: gTrail
-                ))
-            }
-            cursor += gLen
-        }
-        return out
-    }
-
     nonisolated private static let nonWordAffixes: Set<String> = [
         "tion", "sion", "ment", "ness", "able", "ible", "ing", "ed", "er", "est",
         "ity", "ous", "ive", "ful", "less", "pre", "sub", "non", "trans", "dis", "mis", "un", "re"
@@ -701,7 +1036,7 @@ public final class DocumentTextExtractor {
         "note", "notes", "task", "test", "step", "data", "case", "type", "true", "false", "open",
         "free", "less", "still", "while", "during", "until", "without", "within", "across", "along",
         "around", "against", "toward", "towards", "among", "upon", "per", "via", "onto", "because",
-        "although", "though"
+        "although", "though", "answer", "questions", "short", "flow", "chart", "completion"
     ]
 
     nonisolated private static let camelBoundaryRegex: NSRegularExpression? = try? NSRegularExpression(
@@ -722,7 +1057,6 @@ public final class DocumentTextExtractor {
         if chars.allSatisfy(\.isUppercase) { return nil }
         let hasInternalUpper = chars.dropFirst().contains(where: \.isUppercase)
         if hasInternalUpper {
-            // 短驼峰品牌/专名（如 OpenStax / PDFKit / YouTube / GitHub）保持原样；超长粘连标题按驼峰拆词
             guard text.count > 16, let regex = camelBoundaryRegex else { return nil }
             let ns = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
@@ -821,8 +1155,9 @@ public final class DocumentTextExtractor {
         return ranges
     }
 
-    /// 兜底防粘连拆分：针对少数把整行字母无间隙压成单个 PDF/OCR 操作符的破损流，
-    /// 结合词典学术频次加权 DP 拆分并保留首尾标点细节；保护短驼峰专名（OpenStax / PDFKit）与合法生僻词。
+    /// 兜底防粘连拆分：
+    /// 1. 处理单行/单 Token 内连字符右半部分粘连（如 `Short-answerquestions` -> `Short-answer` + `questions`，同时完整保留 `x-axis` / `well-known`）；
+    /// 2. 结合词典学术频次加权 DP 拆分破损无空格长串，保留首尾标点细节与驼峰专名。
     nonisolated public static func splitGluedASCIITokenIfNeeded(
         _ fragment: RawTextFragment,
         dictionaryService: DictionaryDatabaseService = .shared
@@ -839,6 +1174,21 @@ public final class DocumentTextExtractor {
         let leadText = String(String.UnicodeScalarView(scalars[0..<leadCount]))
         let trailText = String(String.UnicodeScalarView(scalars[(scalars.count - trailCount)..<scalars.count]))
         let text = String(String.UnicodeScalarView(coreScalars))
+
+        // 检查同一 Token 内部连字符复合词的右半部分粘连（绝不干扰跨行 `repre-` + `sentation` 断词合并）
+        if let hyphenResult = splitHyphenatedTokenIfRightGlued(
+            coreText: text,
+            leadText: leadText,
+            trailText: trailText,
+            leadCount: leadCount,
+            trailCount: trailCount,
+            totalScalarCount: scalars.count,
+            fragment: fragment,
+            dictionaryService: dictionaryService
+        ) {
+            return hyphenResult
+        }
+
         guard let ranges = splitASCIIWordRangesIfGlued(text, dictionaryService: dictionaryService) else {
             return [fragment]
         }
@@ -891,5 +1241,104 @@ public final class DocumentTextExtractor {
             ))
         }
         return result
+    }
+
+    /// 针对同一行内包含 `-` 的独立合并 token（如 `Short-answerquestions`），保留合法 `x-axis` / `well-known`，
+    /// 仅当右段长度 `>= 10` 且不在词库中但可被词典 DP 拆为多词时，拆出 `Short-answer` + `questions`。
+    nonisolated private static func splitHyphenatedTokenIfRightGlued(
+        coreText: String,
+        leadText: String,
+        trailText: String,
+        leadCount: Int,
+        trailCount: Int,
+        totalScalarCount: Int,
+        fragment: RawTextFragment,
+        dictionaryService: DictionaryDatabaseService
+    ) -> [RawTextFragment]? {
+        guard let lastHyphenIdx = coreText.lastIndex(of: "-"),
+              lastHyphenIdx > coreText.startIndex,
+              coreText.index(after: lastHyphenIdx) < coreText.endIndex else {
+            return nil
+        }
+
+        let leftPrefix = String(coreText[...lastHyphenIdx]) // 含 '-'，例如 "Short-"
+        let rightPart = String(coreText[coreText.index(after: lastHyphenIdx)...])
+        guard rightPart.count >= 10,
+              rightPart.unicodeScalars.allSatisfy({ (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value) }),
+              !dictionaryService.exactWordSegmentationMeta(rightPart).exists,
+              let rightRanges = splitASCIIWordRangesIfGlued(rightPart, dictionaryService: dictionaryService),
+              rightRanges.count >= 2 else {
+            return nil
+        }
+
+        let rightChars = Array(rightPart)
+        let firstRightWord = String(rightChars[rightRanges[0]])
+        let combinedFirst = leftPrefix + firstRightWord
+
+        let totalRect = fragment.bounds.cgRect
+        let totalLen = max(1, totalScalarCount)
+        var out: [RawTextFragment] = []
+
+        if !leadText.isEmpty {
+            let w = totalRect.width * (CGFloat(leadCount) / CGFloat(totalLen))
+            out.append(RawTextFragment(
+                pageIndex: fragment.pageIndex,
+                text: leadText,
+                bounds: PDFPageRect(x: totalRect.minX, y: totalRect.minY, width: max(1.0, w), height: totalRect.height),
+                followedByWhitespaceInSource: false
+            ))
+        }
+
+        let firstLen = combinedFirst.count
+        let f0Start = CGFloat(leadCount) / CGFloat(totalLen)
+        let f0End = CGFloat(leadCount + firstLen) / CGFloat(totalLen)
+        out.append(RawTextFragment(
+            pageIndex: fragment.pageIndex,
+            text: combinedFirst,
+            bounds: PDFPageRect(
+                x: totalRect.minX + totalRect.width * f0Start,
+                y: totalRect.minY,
+                width: max(1.0, totalRect.width * (f0End - f0Start)),
+                height: totalRect.height
+            ),
+            followedByWhitespaceInSource: true
+        ))
+
+        let leftPrefixLen = leftPrefix.count
+        for idx in 1..<rightRanges.count {
+            let r = rightRanges[idx]
+            let word = String(rightChars[r])
+            let fStart = CGFloat(leadCount + leftPrefixLen + r.lowerBound) / CGFloat(totalLen)
+            let fEnd = CGFloat(leadCount + leftPrefixLen + r.upperBound) / CGFloat(totalLen)
+            let isLast = (idx == rightRanges.count - 1)
+            out.append(RawTextFragment(
+                pageIndex: fragment.pageIndex,
+                text: word,
+                bounds: PDFPageRect(
+                    x: totalRect.minX + totalRect.width * fStart,
+                    y: totalRect.minY,
+                    width: max(1.0, totalRect.width * (fEnd - fStart)),
+                    height: totalRect.height
+                ),
+                followedByWhitespaceInSource: isLast ? (trailText.isEmpty ? fragment.followedByWhitespaceInSource : false) : true
+            ))
+        }
+
+        if !trailText.isEmpty {
+            let fStart = CGFloat(totalScalarCount - trailCount) / CGFloat(totalLen)
+            out.append(RawTextFragment(
+                pageIndex: fragment.pageIndex,
+                text: trailText,
+                bounds: PDFPageRect(
+                    x: totalRect.minX + totalRect.width * fStart,
+                    y: totalRect.minY,
+                    width: max(1.0, totalRect.width * (1.0 - fStart)),
+                    height: totalRect.height
+                ),
+                followedByWhitespaceInSource: fragment.followedByWhitespaceInSource
+            ))
+        }
+
+        return out
     }
 }

@@ -2,9 +2,9 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 跃文词典与多领域离线分库管理面板：
-/// - 专业词典库：支持在 7 套开源多领域大词典（通用综合 / 学术留学 / 数理工程 / 计算机AI / 金融经管 / 医学生物 / 法学双语）间一键切换，即时预览 29.8 万+ 词条纯中文译文，并支持导入自定义 CSV/JSON 词表；
-/// - 个人生词本：收录用户收藏及修改的专属词条、例句与笔记，支持随时划选再查。
+/// 跃文 R2/R5 · 精装双色词汇索引卡与多领域词典分库管理面板：
+/// - 专业词典库：支持在 7 套开源多领域大词典间一键切换，后台异步实时查词与结构化词条预览，支持导入自定义 CSV/JSON 词表；
+/// - 个人生词本：双色词汇索引卡陈列 + 「生词书摘遮挡自测」巧思，随词呈现语境例句与个人笔记，彻底告别原生灰白表单质感。
 struct PersonalDictionarySheet: View {
     enum DictionaryTab: String, CaseIterable, Identifiable {
         case packs = "packs"
@@ -19,11 +19,19 @@ struct PersonalDictionarySheet: View {
         }
     }
 
+    private struct LiveDictionaryHit: Identifiable {
+        let word: String
+        let translation: String
+        let details: StructuredDictionaryDetails?
+        var id: String { word }
+    }
+
     @Bindable var model: PrototypeWorkspaceModel
 
     @State private var selectedTab: DictionaryTab = .packs
     @State private var searchText: String = ""
-    @State private var dictSearchHits: [(word: String, translation: String)] = []
+    @State private var dictSearchHits: [LiveDictionaryHit] = []
+    @State private var expandedHitWords: Set<String> = []
     @State private var dictSearchToken: Int = 0
     @State private var statsEntries: Int = 0
     @State private var statsLemmas: Int = 0
@@ -31,6 +39,11 @@ struct PersonalDictionarySheet: View {
     @State private var statsLoaded: Bool = false
     @State private var showingCustomDictImporter = false
     @State private var importFeedback: String?
+
+    // 生词书摘遮挡自测状态
+    @State private var isFlashcardMaskMode: Bool = false
+    @State private var revealedEntryIDs: Set<UUID> = []
+    @State private var manuallyMaskedEntryIDs: Set<UUID> = []
 
     @State private var editingEntry: SavedDictionaryEntry?
     @State private var editedTranslation: String = ""
@@ -53,7 +66,7 @@ struct PersonalDictionarySheet: View {
             HStack(spacing: 6) {
                 ForEach(DictionaryTab.allCases) { tab in
                     let active = (selectedTab == tab)
-                    let tabShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                    let tabShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
                     Button {
                         withAnimation(YuewenMotion.snappyTap) {
                             selectedTab = tab
@@ -65,13 +78,18 @@ struct PersonalDictionarySheet: View {
                             Text(tab == .packs ? tab.title : "\(tab.title) (\(model.translationEngine.savedEntries.count))")
                                 .font(YuewenFonts.humanistUI(size: 12, weight: active ? .bold : .medium))
                         }
-                        .foregroundStyle(active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
+                        .foregroundStyle(active ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 8)
                         .background(
                             tabShape
-                                .fill(active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil)
-                                .overlay(tabShape.strokeBorder(active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
+                                .fill(active ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil.opacity(0.75))
+                                .overlay(
+                                    tabShape.strokeBorder(
+                                        active ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder,
+                                        lineWidth: active ? 1.15 : 0.85
+                                    )
+                                )
                         )
                     }
                     .buttonStyle(.plain)
@@ -85,13 +103,16 @@ struct PersonalDictionarySheet: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                 TextField(
                     selectedTab == .packs ? "查词试译（覆盖 29.8 万开源词条，按当前词典库实时出译）..." : "搜索生词、译文或语境例句...",
                     text: $searchText
                 )
-                .font(.callout)
+                .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
                 .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
                 .accessibilityIdentifier("dict.searchField")
                 if !searchText.isEmpty {
                     Button {
@@ -105,14 +126,14 @@ struct PersonalDictionarySheet: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(9)
+            .padding(10)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.primary.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                    .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.55))
+                    .overlay(
+                        YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                    )
             )
             .padding(12)
             .onChange(of: searchText) { _, newValue in
@@ -125,7 +146,7 @@ struct PersonalDictionarySheet: View {
             if selectedTab == .packs {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        let chipShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                        let chipShape = YuewenAtelierTokens.chamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
                         ForEach(DictionaryPackKind.allCases) { pack in
                             let selected = (model.activeDictionaryPack == pack)
                             Button {
@@ -137,15 +158,15 @@ struct PersonalDictionarySheet: View {
                                     .font(YuewenFonts.humanistUI(size: 11.5, weight: selected ? .bold : .medium))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                    .foregroundStyle(selected ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
+                                    .foregroundStyle(selected ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(
                                         chipShape
-                                            .fill(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil.opacity(0.65))
+                                            .fill(selected ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil.opacity(0.65))
                                             .overlay(
                                                 chipShape.strokeBorder(
-                                                    selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder,
+                                                    selected ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder,
                                                     lineWidth: selected ? 1.15 : 0.8
                                                 )
                                             )
@@ -160,7 +181,7 @@ struct PersonalDictionarySheet: View {
                 }
             }
 
-            SwissRule(weight: 1.0, color: YuewenTheme.Colors.primaryText)
+            SwissRule(weight: 0.9, color: YuewenTheme.Colors.hairlineBorder)
 
             if selectedTab == .packs {
                 dictionaryPacksContent
@@ -168,7 +189,7 @@ struct PersonalDictionarySheet: View {
                 savedVocabularyContent
             }
         }
-        .background(Color.clear)
+        .atelierSheetSurface(showsTopAccentBar: false)
         .task {
             let service = model.dictionaryService
             let snap = await Task.detached(priority: .utility) {
@@ -205,98 +226,86 @@ struct PersonalDictionarySheet: View {
         }
     }
 
+    // MARK: - 专业词典库视图
+
     @ViewBuilder
     private var dictionaryPacksContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("当前「\(model.activeDictionaryPack.title)」即时查词结果")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                            Spacer()
-                            Text("\(dictSearchHits.count) 条")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        }
-
+                    YuewenAtelierSectionCard(
+                        title: "即时查词结果 · \(model.activeDictionaryPack.shortBadge)",
+                        badge: "\(dictSearchHits.count) 条",
+                        accentTint: YuewenAtelierTokens.vermilionAmber,
+                        padding: 12
+                    ) {
                         if dictSearchHits.isEmpty {
                             Text("暂未命中该词条；可尝试切换「通用综合大词典」或导入自定义 CSV/JSON 词表。")
                                 .font(.caption)
                                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 .padding(.vertical, 4)
                         } else {
-                            ForEach(dictSearchHits, id: \.word) { item in
-                                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                    Text(item.word)
-                                        .font(.system(size: 14.5, weight: .bold))
-                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                    Text(item.translation)
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                                    Spacer()
-                                    Button {
-                                        model.speakSelectionText(item.word, languageCode: "en")
-                                    } label: {
-                                        Image(systemName: "speaker.wave.2")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                            .frame(width: 28, height: 28)
-                                    }
-                                    .buttonStyle(.plain)
+                            LazyVStack(spacing: 8) {
+                                ForEach(Array(dictSearchHits.enumerated()), id: \.element.id) { idx, item in
+                                    liveHitIndexCard(item, index: idx)
                                 }
-                                .padding(.vertical, 4)
-                                Divider().opacity(0.35)
                             }
                         }
                     }
-                    SwissRule()
                 }
 
                 // 词典总览与导入自定义词典按钮
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if statsLoaded {
-                            Text("已内置开源多领域词库：\(statsEntries.formatted()) 词条 · \(statsLemmas.formatted()) 词形")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        } else {
-                            Text("正在后台预载多领域开源词库…")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        }
-                        if statsCustom > 0 {
-                            Text("已叠加自备专业词表：\(statsCustom.formatted()) 条")
-                                .font(.caption2)
-                                .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
-                        }
-                    }
-                    Spacer()
-                    Button {
-                        showingCustomDictImporter = true
-                    } label: {
-                        Label("导入词典", systemImage: "square.and.arrow.down")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
-                    .accessibilityIdentifier("dict.importCustomBtn")
-                }
-
-                if let importFeedback {
-                    HStack {
-                        Text(importFeedback)
-                            .font(.caption)
-                            .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
-                        Spacer()
-                        if statsCustom > 0 {
-                            Button("清空自备词表") {
-                                model.dictionaryService.clearCustomGlossary()
-                                statsCustom = 0
-                                model.notifyDictionaryLibraryMutated()
-                                self.importFeedback = "已恢复纯净内置词典库"
+                YuewenAtelierSectionCard(
+                    title: "内置多领域词典总览",
+                    badge: statsLoaded ? "\(statsEntries.formatted()) 词" : "预热中",
+                    accentTint: YuewenTheme.Colors.botanicalEmerald,
+                    padding: 12
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                if statsLoaded {
+                                    Text("已加载 \(statsEntries.formatted()) 词条 · \(statsLemmas.formatted()) 词形还原规则")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                } else {
+                                    Text("正在后台预载多领域开源词库…")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                }
+                                if statsCustom > 0 {
+                                    Text("已叠加自备专业词表：\(statsCustom.formatted()) 条")
+                                        .font(.caption2)
+                                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                                }
                             }
-                            .font(.caption2.weight(.semibold))
+                            Spacer()
+                            Button {
+                                showingCustomDictImporter = true
+                            } label: {
+                                Label("导入词典", systemImage: "square.and.arrow.down")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+                            .accessibilityIdentifier("dict.importCustomBtn")
+                        }
+
+                        if let importFeedback {
+                            HStack {
+                                Text(importFeedback)
+                                    .font(.caption)
+                                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                                Spacer()
+                                if statsCustom > 0 {
+                                    Button("清空自备词表") {
+                                        model.dictionaryService.clearCustomGlossary()
+                                        statsCustom = 0
+                                        model.notifyDictionaryLibraryMutated()
+                                        self.importFeedback = "已恢复纯净内置词典库"
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                }
+                            }
                         }
                     }
                 }
@@ -304,7 +313,7 @@ struct PersonalDictionarySheet: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], spacing: 8) {
                     ForEach(DictionaryPackKind.allCases) { pack in
                         let selected = (model.activeDictionaryPack == pack)
-                        let shape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+                        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 7, bottomTrailing: 1, bottomLeading: 4)
                         Button {
                             withAnimation(YuewenMotion.snappyTap) {
                                 model.setActiveDictionaryPack(pack)
@@ -314,12 +323,12 @@ struct PersonalDictionarySheet: View {
                                 HStack {
                                     Text(pack.title)
                                         .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
-                                        .foregroundStyle(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.primaryText)
+                                        .foregroundStyle(selected ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.primaryText)
                                     Spacer()
                                     if selected {
                                         Image(systemName: "checkmark.seal.fill")
                                             .font(.caption.weight(.bold))
-                                            .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
+                                            .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                                     }
                                 }
                                 Text(pack.subtitle)
@@ -328,15 +337,15 @@ struct PersonalDictionarySheet: View {
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
                             }
-                            .padding(10)
+                            .padding(11)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
                                 shape
-                                    .fill(selected ? YuewenTheme.Colors.botanicalVeil : YuewenTheme.Colors.botanicalVeil.opacity(0.45))
+                                    .fill(selected ? YuewenTheme.Colors.botanicalVeil : YuewenTheme.Colors.porcelainSurface)
                                     .overlay(
                                         shape.strokeBorder(
-                                            selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder,
-                                            lineWidth: selected ? 1.5 : 0.85
+                                            selected ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder,
+                                            lineWidth: selected ? 1.4 : 0.85
                                         )
                                     )
                             )
@@ -350,113 +359,373 @@ struct PersonalDictionarySheet: View {
         }
     }
 
+    private func liveHitIndexCard(_ item: LiveDictionaryHit, index: Int) -> some View {
+        let isExpanded = expandedHitWords.contains(item.word)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(item.word)
+                    .font(YuewenFonts.displaySerif(size: 15, bold: true))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+
+                if let domain = item.details?.domainBadge, !domain.isEmpty {
+                    YuewenBadge(domain, tint: YuewenTheme.Colors.botanicalEmerald, filled: false)
+                }
+                if let level = item.details?.frequencyOrLevel, !level.isEmpty {
+                    YuewenBadge(level, tint: YuewenAtelierTokens.vermilionAmber, filled: false)
+                }
+
+                Spacer()
+
+                Button {
+                    let saved = SavedDictionaryEntry(
+                        wordOrPhrase: item.word,
+                        translation: item.details?.primarySense ?? item.translation,
+                        contextSentence: item.details?.examplePairs.first?.source ?? "",
+                        sourceLanguage: "en",
+                        targetLanguage: model.targetLanguage,
+                        documentFingerprint: model.currentDocumentFingerprint,
+                        pageIndex: model.activePageIndex,
+                        note: item.details?.inflectionRelation
+                    )
+                    model.translationEngine.upsertEntry(saved)
+                } label: {
+                    Image(systemName: "bookmark.badge.plus")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dict.hit.save.\(index)")
+
+                Button {
+                    model.speakSelectionText(item.word, languageCode: "en")
+                } label: {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(item.details?.primarySense ?? item.translation)
+                .font(YuewenFonts.humanistUI(size: 13.5, weight: .semibold))
+                .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+
+            if let details = item.details,
+               (!details.secondarySenses.isEmpty || !details.collocations.isEmpty) {
+                Button {
+                    withAnimation(YuewenMotion.snappyTap) {
+                        if isExpanded {
+                            expandedHitWords.remove(item.word)
+                        } else {
+                            expandedHitWords.insert(item.word)
+                        }
+                    }
+                } label: {
+                    Text(isExpanded ? "收起结构化详情" : "展开义项与搭配")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    if !details.secondarySenses.isEmpty {
+                        Text("延伸：\(details.secondarySenses.prefix(3).joined(separator: " · "))")
+                            .font(.caption)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+                    if !details.collocations.isEmpty {
+                        Text("搭配：\(details.collocations.prefix(3).joined(separator: " / "))")
+                            .font(.caption)
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            YuewenIndexCardSurface(
+                cornerRadius: YuewenMath.fib5,
+                accentTint: YuewenTheme.Colors.botanicalEmerald
+            )
+        )
+    }
+
+    // MARK: - 个人生词本视图（双色词汇索引卡 + 书摘遮挡自测）
+
     @ViewBuilder
     private var savedVocabularyContent: some View {
         if let entry = editingEntry {
-            Form {
-                Section("词汇") {
-                    Text(entry.wordOrPhrase)
-                        .font(.headline.weight(.black))
-                        .textSelection(.enabled)
-                }
-                Section("译文与注记") {
-                    TextField("译文", text: $editedTranslation)
-                    TextField("补充注记（可选）", text: $editedNote, axis: .vertical)
-                }
-                Section {
-                    HStack {
-                        Button("取消") { editingEntry = nil }
-                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
-                        Spacer()
-                        Button("保存修改") {
-                            var updated = entry
-                            updated.translation = TranslationSanitizer.pureTranslation(editedTranslation, maxSegments: 5)
-                            updated.note = editedNote.isEmpty ? nil : editedNote
-                            model.translationEngine.upsertEntry(updated)
-                            editingEntry = nil
+            ScrollView {
+                YuewenAtelierSectionCard(
+                    title: "编辑词汇释义与注记",
+                    subtitle: entry.wordOrPhrase,
+                    badge: "EDIT",
+                    accentTint: YuewenAtelierTokens.vermilionAmber
+                ) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(entry.wordOrPhrase)
+                            .font(YuewenFonts.displaySerif(size: 18, bold: true))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .textSelection(.enabled)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("译文")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            TextField("译文", text: $editedTranslation)
+                                .textFieldStyle(.plain)
+                                .padding(9)
+                                .background(
+                                    YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.65))
+                                        .overlay(
+                                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                                .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                                        )
+                                )
                         }
-                        .buttonStyle(SwissButtonStyle(.primary, compact: true))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("补充注记（可选）")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            TextField("补充注记（可选）", text: $editedNote, axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .lineLimit(2...5)
+                                .padding(9)
+                                .background(
+                                    YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.65))
+                                        .overlay(
+                                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                                .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                                        )
+                                )
+                        }
+
+                        HStack {
+                            Button("取消") { editingEntry = nil }
+                                .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                            Spacer()
+                            Button("保存修改") {
+                                var updated = entry
+                                updated.translation = TranslationSanitizer.pureTranslation(editedTranslation, maxSegments: 5)
+                                updated.note = editedNote.isEmpty ? nil : editedNote
+                                model.translationEngine.upsertEntry(updated)
+                                editingEntry = nil
+                            }
+                            .buttonStyle(SwissButtonStyle(.primary, compact: true))
+                        }
                     }
                 }
+                .padding(12)
             }
         } else if filteredEntries.isEmpty {
             YuewenEmptyState(
                 icon: "character.book.closed",
                 title: "个人生词本暂无条目",
-                subtitle: "选中文本并在详释窗点击「收入个人词典」，即可将词条与上下文长久收藏。"
+                subtitle: "在阅读中悬停点击「摘录收藏」或选词详释「收入个人词典」，即可将词条与语境例句收入索引卡。"
             )
             Spacer(minLength: 0)
         } else {
-            List {
-                ForEach(filteredEntries) { entry in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(entry.wordOrPhrase)
-                                .font(.system(size: 16, weight: .black))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                .textSelection(.enabled)
-                            Text(TranslationSanitizer.pureTranslation(entry.translation, maxSegments: 4))
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(YuewenTheme.Colors.swissRed)
-                                .textSelection(.enabled)
-                            Spacer()
-                            Button {
-                                model.speakSelectionText(entry.wordOrPhrase, languageCode: entry.sourceLanguage)
-                            } label: {
-                                Image(systemName: "speaker.wave.2")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                    .frame(width: 34, height: 34)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(Color.primary.opacity(0.05))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.85)
-                                    )
-                            }
-                            .buttonStyle(.plain)
+            VStack(spacing: 0) {
+                // 生词书摘遮挡自测工具栏
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(YuewenMotion.snappyTap) {
+                            isFlashcardMaskMode.toggle()
+                            revealedEntryIDs.removeAll()
+                            manuallyMaskedEntryIDs.removeAll()
                         }
-
-                        if !entry.contextSentence.isEmpty {
-                            SelectableEditorialTextView(
-                                text: entry.contextSentence,
-                                font: .preferredFont(forTextStyle: .caption1),
-                                textColor: UIColor(YuewenTheme.Colors.secondaryText),
-                                lineSpacing: 3,
-                                onTranslateSelection: { snippet, ctx in
-                                    model.selectCustomTextSnippet(snippet, context: ctx)
-                                },
-                                onSpeakSelection: { txt in model.speakSelectionText(txt) }
-                            )
+                    } label: {
+                        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                        HStack(spacing: 5) {
+                            Image(systemName: isFlashcardMaskMode ? "eye.slash.fill" : "eye")
+                                .font(.system(size: 11, weight: .bold))
+                            Text(isFlashcardMaskMode ? "遮挡自测中" : "开启遮挡自测")
+                                .font(YuewenFonts.humanistUI(size: 11.5, weight: .bold))
                         }
+                        .foregroundStyle(isFlashcardMaskMode ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            shape
+                                .fill(isFlashcardMaskMode ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.botanicalVeil)
+                                .overlay(shape.strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.6), lineWidth: 0.9))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dict.flashcard.modeToggle")
 
-                        if let note = entry.note, !note.isEmpty {
-                            Text(note)
-                                .font(.caption2)
-                                .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                                .textSelection(.enabled)
+                    Spacer()
+
+                    Text("共 \(filteredEntries.count) 张索引卡")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, entry in
+                            savedEntryIndexCard(entry, index: idx)
                         }
                     }
-                    .padding(.vertical, 5)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            model.translationEngine.deleteEntry(id: entry.id)
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                        Button("编辑") {
-                            editingEntry = entry
-                            editedTranslation = entry.translation
-                            editedNote = entry.note ?? ""
-                        }
-                        .tint(YuewenTheme.Colors.primaryText)
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 14)
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+        }
+    }
+
+    private func savedEntryIndexCard(_ entry: SavedDictionaryEntry, index: Int) -> some View {
+        let isMasked: Bool = isFlashcardMaskMode
+            ? !revealedEntryIDs.contains(entry.id)
+            : manuallyMaskedEntryIDs.contains(entry.id)
+        let revealID = index == 0 ? "dict.flashcard.reveal" : "dict.flashcard.reveal.\(index)"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(entry.wordOrPhrase)
+                    .font(YuewenFonts.displaySerif(size: 16.5, bold: true))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .textSelection(.enabled)
+
+                Spacer()
+
+                Button {
+                    toggleCardReveal(entryID: entry.id)
+                } label: {
+                    Image(systemName: isMasked ? "eye" : "eye.slash")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 4, bottomTrailing: 1, bottomLeading: 2.5)
+                                .fill(YuewenAtelierTokens.vermilionAmber.opacity(0.12))
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isMasked ? "揭示释义" : "遮住释义")
+                .accessibilityIdentifier(isMasked ? revealID : "\(revealID).hide")
+
+                Button {
+                    model.speakSelectionText(entry.wordOrPhrase, languageCode: entry.sourceLanguage)
+                } label: {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 4, bottomTrailing: 1, bottomLeading: 2.5)
+                                .fill(YuewenTheme.Colors.botanicalVeil)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    editingEntry = entry
+                    editedTranslation = entry.translation
+                    editedNote = entry.note ?? ""
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    model.translationEngine.deleteEntry(id: entry.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(YuewenTheme.Colors.swissRed.opacity(0.85))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if isMasked {
+                Button {
+                    toggleCardReveal(entryID: entry.id)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.tap")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("轻触揭示释义 · TAP TO REVEAL")
+                            .font(YuewenFonts.humanistUI(size: 11.5, weight: .bold))
+                    }
+                    .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                            .fill(YuewenAtelierTokens.deepAtelierEmerald)
+                            .overlay(
+                                YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                                    .strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.72), lineWidth: 0.9)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(revealID)
+            } else {
+                Text(TranslationSanitizer.pureTranslation(entry.translation, maxSegments: 5))
+                    .font(YuewenFonts.humanistUI(size: 14, weight: .bold))
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                    .textSelection(.enabled)
+            }
+
+            if !entry.contextSentence.isEmpty {
+                SwissRule(axis: .horizontal, weight: 0.6, color: YuewenTheme.Colors.hairlineBorder)
+                SelectableEditorialTextView(
+                    text: entry.contextSentence,
+                    font: .preferredFont(forTextStyle: .caption1),
+                    textColor: UIColor(YuewenTheme.Colors.secondaryText),
+                    lineSpacing: 3.5,
+                    onTranslateSelection: { snippet, ctx in
+                        model.selectCustomTextSnippet(snippet, context: ctx)
+                    },
+                    onSpeakSelection: { txt in model.speakSelectionText(txt) }
+                )
+            }
+
+            if let note = entry.note, !note.isEmpty {
+                Text("注记：\(note)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(12)
+        .background(
+            YuewenIndexCardSurface(
+                cornerRadius: YuewenMath.fib8,
+                accentTint: YuewenAtelierTokens.vermilionAmber
+            )
+        )
+    }
+
+    private func toggleCardReveal(entryID: UUID) {
+        withAnimation(YuewenMotion.snappyTap) {
+            if isFlashcardMaskMode {
+                if revealedEntryIDs.contains(entryID) {
+                    revealedEntryIDs.remove(entryID)
+                } else {
+                    revealedEntryIDs.insert(entryID)
+                }
+            } else {
+                if manuallyMaskedEntryIDs.contains(entryID) {
+                    manuallyMaskedEntryIDs.remove(entryID)
+                } else {
+                    manuallyMaskedEntryIDs.insert(entryID)
+                }
+            }
         }
     }
 
@@ -471,8 +740,12 @@ struct PersonalDictionarySheet: View {
         let service = model.dictionaryService
         let pack = model.activeDictionaryPack
         Task {
-            let hits = await Task.detached(priority: .userInitiated) {
-                service.searchEntries(keyword: q, pack: pack, limit: 40)
+            let hits = await Task.detached(priority: .userInitiated) { () -> [LiveDictionaryHit] in
+                let rawHits = service.searchEntries(keyword: q, pack: pack, limit: 40)
+                return rawHits.map { hit in
+                    let details = service.lookup(wordOrPhrase: hit.word, pack: pack)?.structuredDetails
+                    return LiveDictionaryHit(word: hit.word, translation: hit.translation, details: details)
+                }
             }.value
             guard token == dictSearchToken else { return }
             dictSearchHits = hits

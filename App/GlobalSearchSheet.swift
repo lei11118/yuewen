@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 全文极速检索浮窗（0pt 瑞士国际风格浮窗容器，支持域标签筛选、文本选中与来源直达）。
+/// 跃文 R5 · 精装书斋全库检索浮窗（双色棱角索引卡容器，支持域标签筛选与页码直达）。
 struct GlobalSearchSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     var onClose: () -> Void = {}
@@ -19,12 +19,16 @@ struct GlobalSearchSheet: View {
     }
 
     var body: some View {
+        let inputShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                 TextField("搜索 PDF/EPUB 资料、个人词典与 OCR 批注...", text: $query)
+                    .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -52,12 +56,9 @@ struct GlobalSearchSheet: View {
             }
             .padding(11)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                inputShape
+                    .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.60))
+                    .overlay(inputShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
             )
             .padding(.horizontal, 14)
             .padding(.top, 12)
@@ -74,7 +75,7 @@ struct GlobalSearchSheet: View {
                 .padding(.vertical, 10)
             }
 
-            SwissRule(weight: 1.0)
+            SwissRule(weight: 0.9, color: YuewenTheme.Colors.hairlineBorder)
 
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 YuewenEmptyState(
@@ -93,66 +94,92 @@ struct GlobalSearchSheet: View {
                 .padding(.top, 20)
                 Spacer(minLength: 0)
             } else {
-                List(filteredHits) { hit in
-                    Button {
-                        model.openSearchHit(hit)
-                        onClose()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                YuewenBadge(hit.domain.title, tint: domainColor(hit.domain), filled: true)
-                                Text(hit.title)
-                                    .font(.system(size: 14, weight: .black))
-                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                    .lineLimit(1)
-                                Spacer()
-                                if let p = hit.pageIndex {
-                                    Text(String(format: "P%02d", p + 1))
-                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(YuewenTheme.Colors.swissRed)
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(filteredHits) { hit in
+                            Button {
+                                model.openSearchHit(hit)
+                                onClose()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 8) {
+                                        YuewenBadge(hit.domain.title, tint: domainColor(hit.domain), filled: true)
+                                        Text(hit.title)
+                                            .font(YuewenFonts.displaySerif(size: 14, bold: true))
+                                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if let p = hit.pageIndex {
+                                            Text(String(format: "P%02d", p + 1))
+                                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                                        }
+                                    }
+                                    if !hit.snippet.isEmpty {
+                                        Text(hit.snippet)
+                                            .font(.caption)
+                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                    }
                                 }
+                                .padding(11)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    YuewenIndexCardSurface(
+                                        cornerRadius: YuewenMath.fib5,
+                                        accentTint: domainColor(hit.domain)
+                                    )
+                                )
                             }
-                            Text(hit.snippet)
-                                .font(.caption)
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                .lineLimit(2)
+                            .buttonStyle(.plain)
                         }
-                        .padding(.vertical, 4)
                     }
+                    .padding(12)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color.clear)
+        .atelierSheetSurface(showsTopAccentBar: false)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search.sheet")
     }
 
     private func domainChip(title: String, domain: GlobalSearchDomain?) -> some View {
         let active = selectedDomainFilter == domain
+        let chipShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
         return Button {
-            selectedDomainFilter = domain
+            withAnimation(YuewenMotion.snappyTap) {
+                selectedDomainFilter = domain
+            }
         } label: {
             Text(title)
-                .font(.system(size: 11, weight: .bold))
+                .font(YuewenFonts.humanistUI(size: 11, weight: active ? .bold : .medium))
+                .foregroundStyle(active ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(active ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.paperSurface)
-                .overlay(Rectangle().strokeBorder(YuewenTheme.Colors.primaryText, lineWidth: 1))
-                .foregroundStyle(active ? YuewenTheme.Colors.paperSurface : YuewenTheme.Colors.primaryText)
+                .padding(.vertical, 5.5)
+                .background(
+                    chipShape
+                        .fill(active ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil.opacity(0.68))
+                        .overlay(
+                            chipShape.strokeBorder(
+                                active ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder,
+                                lineWidth: active ? 1.15 : 0.85
+                            )
+                        )
+                )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("search.domain.\(domain?.rawValue ?? "all")")
     }
 
     private func domainColor(_ domain: GlobalSearchDomain) -> Color {
         switch domain {
-        case .library: return YuewenTheme.Colors.primaryText
-        case .dictionary: return YuewenTheme.Colors.swissCobalt
-        case .knowledge: return YuewenTheme.Colors.primaryText
+        case .library: return YuewenTheme.Colors.botanicalEmerald
+        case .dictionary: return YuewenAtelierTokens.vermilionAmber
+        case .knowledge: return YuewenTheme.Colors.botanicalEmerald
         case .memory: return YuewenTheme.Colors.swissRed
-        case .ocrAnnotation: return YuewenTheme.Colors.swissCobalt
+        case .ocrAnnotation: return YuewenAtelierTokens.vermilionAmber
         }
     }
 }

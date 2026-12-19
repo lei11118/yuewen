@@ -54,10 +54,10 @@ public enum BuiltInDictionaryCatalog {
             if !resolvedParts.isEmpty {
                 let combined = resolvedParts.joined(separator: "·")
                 return HoverLookupEngine.GlossProfile(
-                    contextMeaning: "复合表达：\(combined)（\(cleaned)）",
-                    dictionarySummary: "复合词 · 构词：\(parts.joined(separator: " + ")) → \(combined)",
+                    contextMeaning: combined,
+                    dictionarySummary: resolvedParts.joined(separator: "；"),
                     shortWordGloss: String(combined.prefix(8)),
-                    pos: "comp.",
+                    pos: "",
                     phonetic: ""
                 )
             }
@@ -70,17 +70,14 @@ public enum BuiltInDictionaryCatalog {
         return nil
     }
 
-    /// 无词库命中时的纯净译文兜底：仅做音译或有效直译输出，绝不输出语法标签或提示词。
+    /// 无词库命中时的纯净兜底：绝不编造假汉字音译，安全保留原词。
     public static func fallbackProperOrMorphProfile(rawWord: String, contextSentence _: String) -> HoverLookupEngine.GlossProfile {
         let clean = rawWord.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isShortASCII = clean.count <= 14 && clean.unicodeScalars.allSatisfy {
-            (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value)
-        }
-        let transliterated = isShortASCII ? TranslationSanitizer.transliterateEnglishToken(clean) : clean
+        let safeWord = clean.isEmpty ? rawWord : clean
         return HoverLookupEngine.GlossProfile(
-            contextMeaning: transliterated,
-            dictionarySummary: transliterated,
-            shortWordGloss: String(transliterated.prefix(6)),
+            contextMeaning: safeWord,
+            dictionarySummary: safeWord,
+            shortWordGloss: String(safeWord.prefix(12)),
             pos: "",
             phonetic: ""
         )

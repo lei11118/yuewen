@@ -12,10 +12,10 @@ public protocol OCRRecognizing: Sendable {
     ) async throws -> [RawTextFragment]
 }
 
-/// 高精度本地 OCR 识别引擎（强化彩底表格、小字斜体与多栏排版）：
-/// - 预处理：CoreImage 去彩底转高对比度灰度并轻度反锐化增强，显著提升浅色底纹/表格框内文字对比度；
+/// 高精度本地 OCR 识别引擎（自适应白隙保护预处理 + `VNRecognizedText.boundingBox(for:)` 精确词框）：
+/// - 预处理：先采样评估图像亮度均值、标准差与动态范围；清晰扫描件直接跳过会制造白晕/吃掉细白隙的 `CIUnsharpMask` 与过度对比度拉升；仅对低对比/暗底扫描件施加温和亮度与对比度平衡；
 /// - 识别参数：全程优先 `.accurate` 神经网络模型、`minimumTextHeight = 0.003`、`usesLanguageCorrection = true`、`automaticallyDetectsLanguage = true`；
-/// - 坐标与分词：按词元范围提取真实 boundingBox，并回送统一的连字/粘连/边界后处理管道。
+/// - 精确词框：对切分出的子词及长粘连 ASCII token 的 DP 子词均调用 `candidate.boundingBox(for:)` 获取字符级精确框（仅返回 `nil` 时回退等比估算）。
 public actor VisionOCRService: OCRRecognizing {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
@@ -27,9 +27,9 @@ public actor VisionOCRService: OCRRecognizing {
         pageIndex: Int,
         languages: [String] = ["en-US", "zh-Hans"]
     ) async throws -> [RawTextFragment] {
-        let preparedImage = enhanceForOCR(cgImage) ?? cgImage
+        let preparedImage = adaptiveEnhanceForOCR(cgImage) ?? cgImage
         do {
-            return try await runRecognition(
+            return try await Self.runRecognition(
                 on: preparedImage,
                 pageBounds: pageBounds,
                 pageIndex: pageIndex,
@@ -38,7 +38,7 @@ public actor VisionOCRService: OCRRecognizing {
             )
         } catch {
             // 若极少数受限环境不支持 .accurate，安全回退 .fast
-            return try await runRecognition(
+            return try await Self.runRecognition(
                 on: preparedImage,
                 pageBounds: pageBounds,
                 pageIndex: pageIndex,
@@ -48,7 +48,7 @@ public actor VisionOCRService: OCRRecognizing {
         }
     }
 
-    private func runRecognition(
+    nonisolated private static func runRecognition(
         on cgImage: CGImage,
         pageBounds: CGRect,
         pageIndex: Int,
@@ -67,35 +67,70 @@ public actor VisionOCRService: OCRRecognizing {
                 }
 
                 var fragments: [RawTextFragment] = []
+                fragments.reserveCapacity(observations.count * 4)
+
                 for observation in observations {
                     guard let candidate = observation.topCandidates(1).first else { continue }
                     let lineText = candidate.string
                     guard !lineText.isEmpty else { continue }
 
-                    let words = VisionOCRService.splitLineIntoWordRanges(lineText)
+                    let lineRect = PageCoordinateTransform.fromVisionNormalizedBox(observation.boundingBox, in: pageBounds).cgRect
+                    let totalLineChars = max(1, lineText.count)
+                    let words = splitLineIntoWordRanges(lineText)
+
                     if words.isEmpty {
-                        let rect = PageCoordinateTransform.fromVisionNormalizedBox(observation.boundingBox, in: pageBounds)
-                        fragments.append(RawTextFragment(pageIndex: pageIndex, text: lineText, bounds: rect))
+                        fragments.append(RawTextFragment(pageIndex: pageIndex, text: lineText, bounds: PDFPageRect(lineRect)))
                         continue
                     }
 
                     for (wIdx, wordRange) in words.enumerated() {
                         let wordStr = String(lineText[wordRange])
                         let followedBySpace = (wIdx < words.count - 1)
-                        if let wordBox = try? candidate.boundingBox(for: wordRange)?.boundingBox {
-                            let rect = PageCoordinateTransform.fromVisionNormalizedBox(wordBox, in: pageBounds)
-                            fragments.append(RawTextFragment(
-                                pageIndex: pageIndex,
-                                text: wordStr,
-                                bounds: rect,
-                                followedByWhitespaceInSource: followedBySpace
-                            ))
+
+                        let wordRect: CGRect = {
+                            if let exactBox = try? candidate.boundingBox(for: wordRange)?.boundingBox {
+                                return PageCoordinateTransform.fromVisionNormalizedBox(exactBox, in: pageBounds).cgRect
+                            }
+                            return proportionalSubRect(in: lineRect, for: wordRange, inside: lineText, totalCount: totalLineChars)
+                        }()
+
+                        // 若单个 observation 内含长粘连纯 ASCII 字母串，尝试词典 DP 拆词并逐词调用 `boundingBox(for:)` 精确定位
+                        if let dpRanges = DocumentTextExtractor.splitGluedASCIIWordRanges(wordStr), dpRanges.count >= 2 {
+                            let wordCount = max(1, wordStr.count)
+                            for (rIdx, charRange) in dpRanges.enumerated() {
+                                let subStart = lineText.index(wordRange.lowerBound, offsetBy: charRange.lowerBound, limitedBy: wordRange.upperBound) ?? wordRange.lowerBound
+                                let subEnd = lineText.index(wordRange.lowerBound, offsetBy: charRange.upperBound, limitedBy: wordRange.upperBound) ?? wordRange.upperBound
+                                guard subStart < subEnd else { continue }
+                                let subRange = subStart..<subEnd
+                                let subWord = String(lineText[subRange])
+                                let isLastSub = (rIdx == dpRanges.count - 1)
+
+                                let subRect: CGRect
+                                if let exactSubBox = try? candidate.boundingBox(for: subRange)?.boundingBox {
+                                    subRect = PageCoordinateTransform.fromVisionNormalizedBox(exactSubBox, in: pageBounds).cgRect
+                                } else {
+                                    let fStart = CGFloat(charRange.lowerBound) / CGFloat(wordCount)
+                                    let fEnd = CGFloat(charRange.upperBound) / CGFloat(wordCount)
+                                    subRect = CGRect(
+                                        x: wordRect.minX + wordRect.width * fStart,
+                                        y: wordRect.minY,
+                                        width: max(1.0, wordRect.width * (fEnd - fStart)),
+                                        height: wordRect.height
+                                    )
+                                }
+
+                                fragments.append(RawTextFragment(
+                                    pageIndex: pageIndex,
+                                    text: subWord,
+                                    bounds: PDFPageRect(subRect),
+                                    followedByWhitespaceInSource: isLastSub ? followedBySpace : true
+                                ))
+                            }
                         } else {
-                            let rect = PageCoordinateTransform.fromVisionNormalizedBox(observation.boundingBox, in: pageBounds)
                             fragments.append(RawTextFragment(
                                 pageIndex: pageIndex,
                                 text: wordStr,
-                                bounds: rect,
+                                bounds: PDFPageRect(wordRect),
                                 followedByWhitespaceInSource: followedBySpace
                             ))
                         }
@@ -121,28 +156,113 @@ public actor VisionOCRService: OCRRecognizing {
         }
     }
 
-    private func enhanceForOCR(_ image: CGImage) -> CGImage? {
-        let input = CIImage(cgImage: image)
-        guard let colorCtrl = CIFilter(name: "CIColorControls") else { return nil }
-        colorCtrl.setValue(input, forKey: kCIInputImageKey)
-        colorCtrl.setValue(0.0, forKey: kCIInputSaturationKey)   // 去彩底色干扰（如粉/绿表格背景）
-        colorCtrl.setValue(1.22, forKey: kCIInputContrastKey)    // 拉开文字与淡灰底对比
-        colorCtrl.setValue(0.02, forKey: kCIInputBrightnessKey)
-        guard let contrastOut = colorCtrl.outputImage else { return nil }
-
-        let finalImage: CIImage
-        if let sharp = CIFilter(name: "CIUnsharpMask") {
-            sharp.setValue(contrastOut, forKey: kCIInputImageKey)
-            sharp.setValue(1.2, forKey: kCIInputRadiusKey)
-            sharp.setValue(0.65, forKey: kCIInputIntensityKey)
-            finalImage = sharp.outputImage ?? contrastOut
-        } else {
-            finalImage = contrastOut
-        }
-        return ciContext.createCGImage(finalImage, from: finalImage.extent)
+    nonisolated private static func proportionalSubRect(
+        in container: CGRect,
+        for range: Range<String.Index>,
+        inside text: String,
+        totalCount: Int
+    ) -> CGRect {
+        let startOffset = text.distance(from: text.startIndex, to: range.lowerBound)
+        let len = text.distance(from: range.lowerBound, to: range.upperBound)
+        let fStart = CGFloat(startOffset) / CGFloat(max(1, totalCount))
+        let fEnd = CGFloat(startOffset + len) / CGFloat(max(1, totalCount))
+        return CGRect(
+            x: container.minX + container.width * fStart,
+            y: container.minY,
+            width: max(1.0, container.width * (fEnd - fStart)),
+            height: container.height
+        )
     }
 
-    private static func splitLineIntoWordRanges(_ text: String) -> [Range<String.Index>] {
+    // MARK: - Adaptive Whitespace-Preserving Preprocessing
+
+    private struct LuminanceStats {
+        let mean: Double
+        let stdDev: Double
+        let dynamicRange: Double
+    }
+
+    private func adaptiveEnhanceForOCR(_ image: CGImage) -> CGImage? {
+        guard let stats = Self.sampleLuminanceStats(image) else {
+            return image
+        }
+
+        // 常规清晰书籍扫描件（动态范围充足、白底可读）直接跳过锐化与高对比拉伸，完整保留紧凑词间细白隙与反白表头
+        let isCleanBalancedScan = stats.dynamicRange >= 0.35 && stats.stdDev >= 0.14 && stats.mean >= 0.45
+        if isCleanBalancedScan {
+            return image
+        }
+
+        // 仅对低对比或偏暗底纹扫描件应用温和局部色调平衡（绝不施加会产生白晕的 CIUnsharpMask）
+        let input = CIImage(cgImage: image)
+        guard let colorCtrl = CIFilter(name: "CIColorControls") else { return image }
+        colorCtrl.setValue(input, forKey: kCIInputImageKey)
+        colorCtrl.setValue(0.0, forKey: kCIInputSaturationKey)
+
+        let contrastBoost: Double = stats.dynamicRange < 0.25 ? 1.14 : 1.08
+        let brightnessBoost: Double = stats.mean < 0.38 ? 0.08 : (stats.mean < 0.45 ? 0.04 : 0.01)
+        colorCtrl.setValue(contrastBoost, forKey: kCIInputContrastKey)
+        colorCtrl.setValue(brightnessBoost, forKey: kCIInputBrightnessKey)
+
+        guard let output = colorCtrl.outputImage else { return image }
+        return ciContext.createCGImage(output, from: output.extent) ?? image
+    }
+
+    nonisolated private static func sampleLuminanceStats(_ image: CGImage) -> LuminanceStats? {
+        let sampleSize = 64
+        let count = sampleSize * sampleSize
+        var pixels = [UInt8](repeating: 0, count: count)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: sampleSize,
+            height: sampleSize,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleSize,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
+
+        var sum = 0.0
+        var sumSq = 0.0
+        var histogram = [Int](repeating: 0, count: 256)
+        for p in pixels {
+            let v = Double(p) / 255.0
+            sum += v
+            sumSq += v * v
+            histogram[Int(p)] += 1
+        }
+        let mean = sum / Double(count)
+        let variance = max(0.0, (sumSq / Double(count)) - (mean * mean))
+        let stdDev = sqrt(variance)
+
+        let p05Target = Int(Double(count) * 0.05)
+        let p95Target = Int(Double(count) * 0.95)
+        var cumulative = 0
+        var p05 = 0
+        var p95 = 255
+        var foundP05 = false
+        for level in 0..<256 {
+            cumulative += histogram[level]
+            if !foundP05 && cumulative >= p05Target {
+                p05 = level
+                foundP05 = true
+            }
+            if cumulative >= p95Target {
+                p95 = level
+                break
+            }
+        }
+        let dynamicRange = Double(max(0, p95 - p05)) / 255.0
+        return LuminanceStats(mean: mean, stdDev: stdDev, dynamicRange: dynamicRange)
+    }
+
+    nonisolated private static func splitLineIntoWordRanges(_ text: String) -> [Range<String.Index>] {
         var ranges: [Range<String.Index>] = []
         var tokenStart: String.Index?
         for idx in text.indices {

@@ -333,6 +333,14 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         pageViews[pageIndex]
     }
 
+    func resetForNewDocument() {
+        for overlay in pageViews.values {
+            overlay.pencilCanvasView.releaseOffscreenCache()
+        }
+        pageViews.removeAll()
+        visiblePageIndices.removeAll()
+    }
+
     func applyInteractionSettings() {
         for overlay in pageViews.values {
             overlay.pencilCanvasView.toolMode = toolMode
@@ -812,6 +820,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
             if isInitialSetup || urlChanged {
                 loadedURL = newParent.documentURL
+                if urlChanged {
+                    overlayProvider.resetForNewDocument()
+                    lastViewportSignature = ""
+                    lastEmittedGeometry = StageScreenGeometrySnapshot()
+                }
                 if let url = newParent.documentURL {
                     pdfView.document = PDFDocument(url: url)
                     applyInitialRestoreState(newParent, to: pdfView)

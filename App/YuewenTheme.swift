@@ -564,3 +564,217 @@ public struct YuewenBadge: View {
             )
     }
 }
+
+// MARK: - 精装书斋双色棱角公共样式 Token 与冻结组件（深墨绿 #112F23 × 暖杏纸 #FCF4E6 × 橙棕 #E67E37）
+
+public enum YuewenAtelierTokens {
+    /// 精装书斋主调深墨绿（#112F23）
+    public static let deepAtelierEmerald = Color(red: 0.067, green: 0.184, blue: 0.137)
+    /// 书案深林底色（#071610）
+    public static let deepForestGround = Color(red: 0.027, green: 0.086, blue: 0.063)
+    /// 暖杏宣纸高亮底（#FCF4E6）
+    public static let warmApricotPaper = Color(red: 0.988, green: 0.957, blue: 0.902)
+    /// 暖杏次纸阶（#F3E6D0）
+    public static let warmApricotMuted = Color(red: 0.953, green: 0.902, blue: 0.816)
+    /// 日晖橙棕点缀（#E67E37）
+    public static let vermilionAmber = Color(red: 0.902, green: 0.494, blue: 0.216)
+    /// 翡翠脊线边框（#2E6B50）
+    public static let emeraldSpineBorder = Color(red: 0.180, green: 0.420, blue: 0.314)
+
+    public static func chamferShape(
+        topLeading: CGFloat = 1.5,
+        topTrailing: CGFloat = YuewenMath.fib13,
+        bottomTrailing: CGFloat = 1.5,
+        bottomLeading: CGFloat = YuewenMath.fib8
+    ) -> ArchitecturalChamferShape {
+        ArchitecturalChamferShape(
+            topLeading: topLeading,
+            topTrailing: topTrailing,
+            bottomTrailing: bottomTrailing,
+            bottomLeading: bottomLeading
+        )
+    }
+}
+
+/// 双色词汇/知识索引卡背景表面（暖杏纸或深墨绿自适应，配橙棕角线与建筑棱角）。
+public struct YuewenIndexCardSurface: View {
+    public let cornerRadius: CGFloat
+    public let accentTint: Color
+    public let warmPaperPreferred: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(
+        cornerRadius: CGFloat = YuewenMath.fib8,
+        accentTint: Color = YuewenAtelierTokens.vermilionAmber,
+        warmPaperPreferred: Bool = false
+    ) {
+        self.cornerRadius = cornerRadius
+        self.accentTint = accentTint
+        self.warmPaperPreferred = warmPaperPreferred
+    }
+
+    public var body: some View {
+        let bevel = max(YuewenMath.fib5, min(YuewenMath.fib13, cornerRadius))
+        let shape = YuewenAtelierTokens.chamferShape(
+            topLeading: 1,
+            topTrailing: bevel,
+            bottomTrailing: 1,
+            bottomLeading: max(YuewenMath.fib3, (bevel * YuewenMath.invPhi).rounded())
+        )
+        let isDark = (colorScheme == .dark)
+        let fillColor: Color = warmPaperPreferred
+            ? (isDark ? YuewenAtelierTokens.deepAtelierEmerald : YuewenAtelierTokens.warmApricotPaper)
+            : YuewenTheme.Colors.porcelainSurface
+        let outerBorder: Color = isDark
+            ? YuewenAtelierTokens.emeraldSpineBorder
+            : YuewenAtelierTokens.deepAtelierEmerald.opacity(0.28)
+
+        shape
+            .fill(fillColor)
+            .overlay(
+                shape.strokeBorder(outerBorder, lineWidth: 1.05)
+            )
+            .overlay(
+                shape.inset(by: 2.5).strokeBorder(accentTint.opacity(isDark ? 0.34 : 0.24), lineWidth: 0.7)
+            )
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(accentTint.opacity(0.72))
+                    .frame(height: 1.6)
+                    .padding(.horizontal, bevel + 4)
+            }
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.28 : 0.08),
+                radius: 3.0,
+                x: 1.0,
+                y: 2.0
+            )
+    }
+}
+
+/// 精装书斋结构化区块卡片（统一替代原生灰白 Form/Section）。
+public struct YuewenAtelierSectionCard<Content: View>: View {
+    public let title: String?
+    public let subtitle: String?
+    public let badge: String?
+    public let accentTint: Color
+    public let cornerRadius: CGFloat
+    public let padding: CGFloat
+    @ViewBuilder public let content: () -> Content
+
+    public init(
+        title: String? = nil,
+        subtitle: String? = nil,
+        badge: String? = nil,
+        accentTint: Color = YuewenAtelierTokens.vermilionAmber,
+        cornerRadius: CGFloat = YuewenMath.fib8,
+        padding: CGFloat = YuewenMath.fib13,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.badge = badge
+        self.accentTint = accentTint
+        self.cornerRadius = cornerRadius
+        self.padding = padding
+        self.content = content
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: YuewenMath.fib8) {
+            if title != nil || subtitle != nil || badge != nil {
+                HStack(alignment: .firstTextBaseline, spacing: YuewenMath.fib8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let title, !title.isEmpty {
+                            Text(title)
+                                .font(YuewenFonts.displaySerif(size: 15, bold: true))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        }
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(YuewenFonts.humanistUI(size: 11.5, weight: .regular))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if let badge, !badge.isEmpty {
+                        YuewenBadge(badge, tint: accentTint, filled: false)
+                    }
+                }
+                SwissRule(axis: .horizontal, weight: 0.8, color: YuewenTheme.Colors.hairlineBorder)
+            }
+
+            content()
+        }
+        .padding(padding)
+        .background(
+            YuewenIndexCardSurface(cornerRadius: cornerRadius, accentTint: accentTint)
+        )
+    }
+}
+
+private struct YuewenAtelierSheetSurfaceModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let showsTopAccentBar: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let isDark = (colorScheme == .dark)
+        let groundColor = isDark
+            ? YuewenAtelierTokens.deepForestGround
+            : YuewenAtelierTokens.warmApricotPaper
+        let frameShape = YuewenAtelierTokens.chamferShape(
+            topLeading: 1.5,
+            topTrailing: cornerRadius,
+            bottomTrailing: 1.5,
+            bottomLeading: max(YuewenMath.fib5, (cornerRadius * YuewenMath.invPhi).rounded())
+        )
+
+        content
+            .scrollContentBackground(.hidden)
+            .background {
+                ZStack {
+                    groundColor.ignoresSafeArea()
+                    Image(uiImage: FrostedGrainTextureProvider.tileImage)
+                        .resizable(resizingMode: .tile)
+                        .opacity(isDark ? 0.14 : 0.22)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                    frameShape
+                        .strokeBorder(
+                            isDark
+                                ? YuewenAtelierTokens.emeraldSpineBorder.opacity(0.65)
+                                : YuewenAtelierTokens.deepAtelierEmerald.opacity(0.22),
+                            lineWidth: 1.0
+                        )
+                        .padding(6)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .top) {
+                if showsTopAccentBar {
+                    Rectangle()
+                        .fill(YuewenAtelierTokens.vermilionAmber.opacity(0.78))
+                        .frame(height: 2.0)
+                        .padding(.horizontal, YuewenMath.fib21)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+public extension View {
+    /// 统一精装书斋双色棱角浮层与表单底板（深墨绿 #112F23 × 暖杏纸 #FCF4E6 × 橙棕 #E67E37）。
+    func atelierSheetSurface(
+        cornerRadius: CGFloat = YuewenMath.fib13,
+        showsTopAccentBar: Bool = true
+    ) -> some View {
+        modifier(
+            YuewenAtelierSheetSurfaceModifier(
+                cornerRadius: cornerRadius,
+                showsTopAccentBar: showsTopAccentBar
+            )
+        )
+    }
+}

@@ -33,7 +33,7 @@ public struct HoverWordGlossItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Pencil 悬停识别结果（完整描述单词上下双窗或词组逐词小窗 + 统领大窗所需全部数据）。
+/// Pencil 悬停识别结果（完整描述单词上下双窗或词组逐词小窗 + 统领大窗及结构化词典卡片所需全部数据）。
 public struct HoverLookupResult: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let kind: HoverLookupKind
@@ -48,6 +48,7 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
     public let partOfSpeech: String?
     public let dictionaryPackBadge: String?
     public let wordItems: [HoverWordGlossItem]
+    public let structuredDetails: StructuredDictionaryDetails?
 
     public init(
         id: UUID = UUID(),
@@ -62,7 +63,8 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
         phonetic: String? = nil,
         partOfSpeech: String? = nil,
         dictionaryPackBadge: String? = nil,
-        wordItems: [HoverWordGlossItem] = []
+        wordItems: [HoverWordGlossItem] = [],
+        structuredDetails: StructuredDictionaryDetails? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -77,6 +79,7 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
         self.partOfSpeech = partOfSpeech
         self.dictionaryPackBadge = dictionaryPackBadge
         self.wordItems = wordItems
+        self.structuredDetails = structuredDetails
     }
 }
 
@@ -332,6 +335,14 @@ public enum HoverLookupEngine {
             let unionRect = wordItems.map(\.pageRect).reduce(CGRect.null) { $0.union($1) }
             let fallbackRect = phrase.selection.pageBounds.first?.cgRect ?? .zero
             let primaryRect = unionRect.isNull ? fallbackRect : unionRect
+            let details = buildStructuredDetails(
+                headword: phrase.selection.selectedNormalizedText,
+                dual: dual,
+                contextSentence: phrase.selection.contextSentence,
+                sentenceTranslation: sentenceTranslation,
+                dictionaryPack: dictionaryPack,
+                dictionaryService: dictionaryService
+            )
             return HoverLookupResult(
                 kind: .phrase,
                 pageIndex: layer.pageIndex,
@@ -344,7 +355,8 @@ public enum HoverLookupEngine {
                 phonetic: nil,
                 partOfSpeech: nil,
                 dictionaryPackBadge: dictionaryPack.shortBadge,
-                wordItems: wordItems
+                wordItems: wordItems,
+                structuredDetails: details
             )
         }
 
@@ -357,6 +369,14 @@ public enum HoverLookupEngine {
             dictionaryPack: dictionaryPack,
             sentenceTranslation: sentenceTranslation,
             directWordTranslation: directWordTranslation,
+            dictionaryService: dictionaryService
+        )
+        let details = buildStructuredDetails(
+            headword: hoveredToken,
+            dual: dual,
+            contextSentence: wordSel.contextSentence,
+            sentenceTranslation: sentenceTranslation,
+            dictionaryPack: dictionaryPack,
             dictionaryService: dictionaryService
         )
         return HoverLookupResult(
@@ -380,7 +400,8 @@ public enum HoverLookupEngine {
                     phonetic: nil,
                     partOfSpeech: nil
                 )
-            ]
+            ],
+            structuredDetails: details
         )
     }
 
@@ -665,17 +686,99 @@ public enum HoverLookupEngine {
             }
         }
 
-        // 8. 仅对短单词专名（<= 14 纯字母）启用轻度音译；长串/未知组合原样保留，绝不伪造乱码音译
-        let isShortSingleASCII = clean.count <= 14 && clean.unicodeScalars.allSatisfy {
-            (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value)
-        }
-        let fallbackClean = isShortSingleASCII ? TranslationSanitizer.transliterateEnglishToken(clean) : clean
+        // 8. 未知词安全保留原词，彻底禁止任何机械字母拼读假音译
         return GlossProfile(
-            contextMeaning: fallbackClean,
-            dictionarySummary: fallbackClean,
-            shortWordGloss: String(fallbackClean.prefix(6)),
+            contextMeaning: clean,
+            dictionarySummary: clean,
+            shortWordGloss: String(clean.prefix(12)),
             pos: "",
             phonetic: ""
+        )
+    }
+
+    public static func buildStructuredDetails(
+        headword: String,
+        dual: GlossProfile,
+        contextSentence: String,
+        sentenceTranslation: String?,
+        dictionaryPack: DictionaryPackKind,
+        dictionaryService: DictionaryDatabaseService
+    ) -> StructuredDictionaryDetails {
+        let cleanHead = headword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dbMatch = dictionaryService.lookup(wordOrPhrase: cleanHead, pack: dictionaryPack)
+            ?? dictionaryService.lookup(wordOrPhrase: cleanHead, pack: .general)
+        let dbDetails = dbMatch?.structuredDetails
+
+        let primary = dual.contextMeaning.isEmpty
+            ? (dbDetails?.primarySense ?? cleanHead)
+            : dual.contextMeaning
+
+        var secondary: [String] = []
+        var seenSenses = Set<String>([primary])
+        let mergedSenses = TranslationSanitizer.senseList(from: dual.dictionarySummary)
+            + (dbDetails?.secondarySenses ?? [])
+            + (dbMatch?.candidateSenses ?? [])
+        for s in mergedSenses where !s.isEmpty && seenSenses.insert(s).inserted {
+            secondary.append(s)
+            if secondary.count >= 5 { break }
+        }
+
+        var collocations: [String] = []
+        var seenCol = Set<String>()
+        for item in dbDetails?.collocations ?? [] {
+            let low = item.lowercased()
+            if seenCol.insert(low).inserted {
+                collocations.append(item)
+            }
+        }
+        let lowerHead = cleanHead.lowercased()
+        let lemmaLower = dbMatch?.resolvedLemma?.lowercased()
+        if collocations.count < 3 {
+            for (phrase, profile) in knownCollocations where phrase != lowerHead {
+                let words = phrase.split(separator: " ").map(String.init)
+                if words.contains(lowerHead) || (lemmaLower.map { words.contains($0) } ?? false) {
+                    let gloss = TranslationSanitizer.firstPrimarySense(from: profile.contextMeaning)
+                    let formatted = gloss.isEmpty ? phrase : "\(phrase) · \(gloss)"
+                    if seenCol.insert(formatted.lowercased()).inserted {
+                        collocations.append(formatted)
+                        if collocations.count >= 3 { break }
+                    }
+                }
+            }
+        }
+
+        var examplePairs: [DictionaryExamplePair] = []
+        let cleanContext = contextSentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanContext.isEmpty && cleanContext.caseInsensitiveCompare(cleanHead) != .orderedSame {
+            if let st = sentenceTranslation?.trimmingCharacters(in: .whitespacesAndNewlines), !st.isEmpty {
+                examplePairs.append(DictionaryExamplePair(source: cleanContext, translation: st))
+            } else if cleanContext.count <= 160 {
+                let offline = ContextualWordAligner.translateOfflineContextually(
+                    text: cleanContext,
+                    contextText: cleanContext,
+                    pack: dictionaryPack,
+                    dictionaryService: dictionaryService
+                )
+                let hasCJK = offline.translation.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+                if offline.coverage >= 0.72 && hasCJK && offline.translation.caseInsensitiveCompare(cleanContext) != .orderedSame {
+                    examplePairs.append(DictionaryExamplePair(source: cleanContext, translation: offline.translation))
+                }
+            }
+        }
+
+        let resolvedBadge = dbDetails?.domainBadge ?? (dictionaryPack == .general ? nil : dictionaryPack.shortBadge)
+
+        return StructuredDictionaryDetails(
+            headword: cleanHead,
+            lemma: dbDetails?.lemma ?? dbMatch?.resolvedLemma,
+            inflectionRelation: dbDetails?.inflectionRelation,
+            phonetic: nil,
+            domainBadge: resolvedBadge,
+            frequencyOrLevel: dbDetails?.frequencyOrLevel,
+            primarySense: primary,
+            secondarySenses: secondary,
+            collocations: Array(collocations.prefix(3)),
+            examplePairs: examplePairs
         )
     }
 }

@@ -41,11 +41,18 @@ public struct FluidReaderStageView: View {
                 readerCanvasBody(viewportSize: geo.size)
                     .zIndex(0)
 
-                // 2. 自研无限长物理光学折射直尺覆盖层（1指拖拽、2指旋转并在两指中间显示角度水滴徽章）
+                // 1b. 三档护眼纸温滤镜（默认日光素杏为零叠色，暮纸羊皮/深夜墨翠轻柔护眼且 100% 透传触控）
+                paperWarmthOverlay
+                    .zIndex(4)
+
+                // 2. 自研无限长物理光学折射直尺覆盖层 + 专注行聚光带（1指拖拽、2指旋转并在两指中间显示角度水滴徽章）
                 PhysicalRulerOverlay(
                     rulerState: $model.rulerState,
                     snapshotSourceViewProvider: { attachedPDFView },
-                    refreshToken: model.canvasRevisionToken + model.activePageIndex * 31
+                    refreshToken: model.canvasRevisionToken + model.activePageIndex * 31,
+                    isSpotlightEnabled: $model.isLineSpotlightEnabled,
+                    spotlightVerticalRatio: $model.spotlightVerticalRatio,
+                    showsSpotlightToggle: true
                 )
                 .zIndex(12)
 
@@ -197,10 +204,10 @@ public struct FluidReaderStageView: View {
                 if model.isEPUBTypographyOpen, model.currentMediaFormat == .epub {
                     ResizableFloatingWindow(
                         windowID: "epubTypography",
-                        title: "版心字号与字体",
+                        title: "版心字号与纸温",
                         subtitle: "EPUB TYPOGRAPHY",
-                        minSize: CGSize(width: 280, height: 150),
-                        defaultSize: CGSize(width: 340, height: 175),
+                        minSize: CGSize(width: 300, height: 196),
+                        defaultSize: CGSize(width: 368, height: 242),
                         initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.72),
                         entranceStyle: .scaleFromAnchor,
                         allowsBackgroundInteraction: true,
@@ -210,6 +217,19 @@ public struct FluidReaderStageView: View {
                         epubTypographyPanel
                     }
                     .zIndex(55)
+                }
+
+                // 6b. 丝带双位书签快速回溯角标（仅在已钉住丝带且胶囊收起时轻栖右上角，绝不遮挡左上角 Showcase Harness）
+                if !model.isCapsuleExpanded, let primaryPage = model.ribbonPrimaryPageIndex {
+                    collapsedRibbonPeekTab(primaryPage: primaryPage, viewport: geo.size)
+                        .zIndex(34)
+                }
+
+                // 6c. 精装书卷非阻塞加载过渡条（仅当后台解析/渲染重排版进行中显示）
+                if model.isLoadingDocument {
+                    hardcoverLoadingBanner(in: geo.size)
+                        .zIndex(58)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 // 7. 轻量操作反馈液态小提示
@@ -548,6 +568,25 @@ public struct FluidReaderStageView: View {
                 .accessibilityLabel("书签")
                 .accessibilityIdentifier("reader.bookmarkBtn")
 
+                Button {
+                    model.toggleRibbonPeekJump()
+                } label: {
+                    let hasRibbon = (model.ribbonPrimaryPageIndex != nil)
+                    Image(systemName: hasRibbon ? "bookmark.circle.fill" : "bookmark.circle")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(hasRibbon ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.secondaryText)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                        model.pinCurrentPageAsPrimaryRibbon()
+                    }
+                )
+                .accessibilityLabel(model.ribbonPrimaryPageIndex == nil ? "钉住丝带双位书签" : "丝带双位快速跳转")
+                .accessibilityIdentifier("reader.ribbon.peek")
+
                 if !model.pdfOutlineItems.isEmpty {
                     Button {
                         model.isCapsuleExpanded = false
@@ -785,6 +824,33 @@ public struct FluidReaderStageView: View {
                 .accessibilityIdentifier("ink.openArcBtn")
 
                 Button {
+                    withAnimation(YuewenMotion.snappyTap) {
+                        model.isLineSpotlightEnabled.toggle()
+                    }
+                } label: {
+                    Image(systemName: model.isLineSpotlightEnabled ? "light.beacon.max.fill" : "light.beacon.max")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(model.isLineSpotlightEnabled ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.secondaryText)
+                .accessibilityLabel("行聚光带")
+                .accessibilityIdentifier("reader.spotlightBtn")
+
+                Button {
+                    let allWarmths = ReadingPaperWarmth.allCases
+                    if let idx = allWarmths.firstIndex(of: model.readingPaperWarmth) {
+                        withAnimation(YuewenMotion.snappyTap) {
+                            model.readingPaperWarmth = allWarmths[(idx + 1) % allWarmths.count]
+                        }
+                    }
+                } label: {
+                    Image(systemName: model.readingPaperWarmth.iconName)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(model.readingPaperWarmth == .dayApricot ? YuewenTheme.Colors.secondaryText : YuewenAtelierTokens.vermilionAmber)
+                .accessibilityLabel("切换纸温：\(model.readingPaperWarmth.title)")
+                .accessibilityIdentifier("reader.paperWarmthBtn")
+
+                Button {
                     if let url = model.exportMergedAnnotatedPDF() {
                         onExportPDFURL(url)
                     }
@@ -981,6 +1047,28 @@ public struct FluidReaderStageView: View {
                             }
                         }
 
+                        if !res.otherMeanings.isEmpty || !res.relatedPhrases.isEmpty {
+                            YuewenAtelierSectionCard(
+                                title: "结构化词条参考",
+                                badge: model.activeDictionaryPack.shortBadge,
+                                accentTint: YuewenAtelierTokens.vermilionAmber,
+                                padding: 10
+                            ) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if !res.otherMeanings.isEmpty {
+                                        Text("延伸义项：\(res.otherMeanings.prefix(3).joined(separator: " · "))")
+                                            .font(YuewenFonts.humanistUI(size: 12, weight: .regular))
+                                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                    }
+                                    if !res.relatedPhrases.isEmpty {
+                                        Text("常用搭配：\(res.relatedPhrases.prefix(3).joined(separator: " / "))")
+                                            .font(YuewenFonts.humanistUI(size: 11.5, weight: .medium))
+                                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    }
+                                }
+                            }
+                        }
+
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
                                 detailActionButtons
@@ -1096,78 +1184,315 @@ public struct FluidReaderStageView: View {
 
     @ViewBuilder
     private var readerOutlineListView: some View {
-        if model.pdfOutlineItems.isEmpty {
-            YuewenEmptyState(
-                icon: "list.bullet.indent",
-                title: "当前文档无目录项",
-                subtitle: "可使用书签标记关键页码。"
-            )
-        } else {
-            List(model.pdfOutlineItems) { node in
-                let isCurrent: Bool = {
-                    if let next = model.pdfOutlineItems.first(where: { $0.pageIndex > node.pageIndex }) {
-                        return model.activePageIndex >= node.pageIndex && model.activePageIndex < next.pageIndex
-                    }
-                    return model.activePageIndex >= node.pageIndex
-                }()
-                Button {
-                    model.jumpToPage(node.pageIndex)
-                    model.isTOCWindowOpen = false
-                } label: {
-                    HStack(spacing: 8) {
-                        Rectangle()
-                            .fill(isCurrent ? YuewenTheme.Colors.sunflowerGold : Color.clear)
-                            .frame(width: 3, height: 16)
-                        Text(node.title)
-                            .font(.callout.weight(isCurrent ? .bold : .regular))
+        VStack(spacing: 0) {
+            if let section = model.currentOutlineSectionRange {
+                let paceShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 1, bottomLeading: YuewenMath.fib5)
+                HStack(spacing: 10) {
+                    Rectangle()
+                        .fill(YuewenAtelierTokens.vermilionAmber)
+                        .frame(width: 2.5, height: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(section.title)
+                            .font(YuewenFonts.displaySerif(size: 12.5, bold: true))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .padding(.leading, CGFloat(node.level) * 12)
-                            .lineLimit(2)
-                        Spacer()
-                        Text("P\(node.pageIndex + 1)")
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .lineLimit(1)
+                        let rem = model.remainingPagesInCurrentChapter
+                        let mins = model.estimatedMinutesRemainingInCurrentChapter
+                        Text(rem == 0 ? "本节已近尾声" : "本节余 \(rem) 页 · 约需 \(mins) 分钟")
+                            .font(YuewenFonts.humanistUI(size: 10.5, weight: .semibold))
                             .foregroundStyle(YuewenTheme.Colors.secondaryText)
                     }
+                    Spacer(minLength: 4)
+                    YuewenBadge(
+                        model.estimatedMinutesRemainingInCurrentChapter == 0
+                            ? "章末"
+                            : "~\(model.estimatedMinutesRemainingInCurrentChapter)m",
+                        tint: YuewenAtelierTokens.vermilionAmber,
+                        filled: false
+                    )
                 }
-                .listRowBackground(isCurrent ? YuewenTheme.Colors.botanicalVeil.opacity(0.6) : Color.clear)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(
+                    paceShape
+                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.65))
+                        .overlay(paceShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.85))
+                )
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("reader.toc.pacePill")
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+
+            if model.pdfOutlineItems.isEmpty {
+                YuewenEmptyState(
+                    icon: "list.bullet.indent",
+                    title: "当前文档无目录项",
+                    subtitle: "可使用书签与丝带标记关键页码。"
+                )
+            } else {
+                List(model.pdfOutlineItems) { node in
+                    let isCurrent: Bool = {
+                        if let next = model.pdfOutlineItems.first(where: { $0.pageIndex > node.pageIndex }) {
+                            return model.activePageIndex >= node.pageIndex && model.activePageIndex < next.pageIndex
+                        }
+                        return model.activePageIndex >= node.pageIndex
+                    }()
+                    let indent = CGFloat(min(4, max(0, node.level))) * 14.0
+                    Button {
+                        model.jumpToPage(node.pageIndex)
+                        model.isTOCWindowOpen = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            Rectangle()
+                                .fill(isCurrent ? YuewenAtelierTokens.vermilionAmber : Color.clear)
+                                .frame(width: 3, height: 16)
+                            if node.level > 0 {
+                                Rectangle()
+                                    .fill(YuewenTheme.Colors.hairlineBorder)
+                                    .frame(width: 6, height: 1)
+                                    .padding(.leading, max(0, indent - 8))
+                            }
+                            Text(node.title)
+                                .font(node.level == 0
+                                    ? YuewenFonts.displaySerif(size: 13.5, bold: isCurrent)
+                                    : YuewenFonts.humanistUI(size: 12.5, weight: isCurrent ? .bold : .regular))
+                                .foregroundStyle(isCurrent ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.secondaryText)
+                                .lineLimit(2)
+                            Spacer()
+                            Text("P\(node.pageIndex + 1)")
+                                .font(.system(size: 10.5, weight: isCurrent ? .bold : .regular, design: .monospaced))
+                                .foregroundStyle(isCurrent ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.secondaryText)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .listRowBackground(isCurrent ? YuewenTheme.Colors.botanicalVeil.opacity(0.65) : Color.clear)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
         }
+        .atelierSheetSurface(showsTopAccentBar: false)
     }
 
     @ViewBuilder
     private var epubTypographyPanel: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Button("A-") {
-                    model.updateEPUBTypography(fontSize: model.epubFontSize - 1.5)
+        VStack(alignment: .leading, spacing: 12) {
+            YuewenAtelierSectionCard(
+                title: "版心排印",
+                badge: "\(Int(model.epubFontSize.rounded())) PT",
+                accentTint: YuewenAtelierTokens.vermilionAmber,
+                padding: 12
+            ) {
+                HStack(spacing: 10) {
+                    Button("A-") {
+                        model.updateEPUBTypographyAsync(fontSize: model.epubFontSize - 1.5)
+                    }
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                    .accessibilityIdentifier("epub.fontMinusBtn")
+
+                    Text("\(Int(model.epubFontSize.rounded())) pt")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                        .frame(minWidth: 48)
+
+                    Button("A+") {
+                        model.updateEPUBTypographyAsync(fontSize: model.epubFontSize + 1.5)
+                    }
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                    .accessibilityIdentifier("epub.fontPlusBtn")
+
+                    Spacer()
+
+                    Button(model.epubUseSerifFont ? "宋体衬线" : "无衬线") {
+                        model.updateEPUBTypographyAsync(useSerif: !model.epubUseSerifFont)
+                    }
+                    .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+                    .accessibilityIdentifier("epub.serifToggleBtn")
                 }
-                .buttonStyle(SwissButtonStyle(.outline, compact: true))
-
-                Text("\(Int(model.epubFontSize.rounded())) pt")
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
-                    .frame(minWidth: 52)
-
-                Button("A+") {
-                    model.updateEPUBTypography(fontSize: model.epubFontSize + 1.5)
-                }
-                .buttonStyle(SwissButtonStyle(.outline, compact: true))
-
-                Spacer()
-
-                Button(model.epubUseSerifFont ? "宋体衬线" : "无衬线") {
-                    model.updateEPUBTypography(useSerif: !model.epubUseSerifFont)
-                }
-                .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
             }
 
-            Text("更改字号后会重排矢量书页，原有书签与章节自动对齐。")
+            HStack(spacing: 6) {
+                let chipShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                ForEach(ReadingPaperWarmth.allCases) { warmth in
+                    let active = (model.readingPaperWarmth == warmth)
+                    Button {
+                        withAnimation(YuewenMotion.snappyTap) {
+                            model.readingPaperWarmth = warmth
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: warmth.iconName)
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(warmth.shortTitle)
+                                .font(YuewenFonts.humanistUI(size: 11, weight: active ? .bold : .medium))
+                        }
+                        .foregroundStyle(active ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            chipShape
+                                .fill(active ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil)
+                                .overlay(
+                                    chipShape.strokeBorder(
+                                        active ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder,
+                                        lineWidth: 0.9
+                                    )
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("reader.warmth.\(warmth.rawValue)")
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(YuewenMotion.snappyTap) {
+                        model.isLineSpotlightEnabled.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: model.isLineSpotlightEnabled ? "light.beacon.max.fill" : "light.beacon.max")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("聚光")
+                            .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
+                    }
+                    .foregroundStyle(model.isLineSpotlightEnabled ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        chipShape
+                            .fill(model.isLineSpotlightEnabled ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil)
+                            .overlay(
+                                chipShape.strokeBorder(
+                                    model.isLineSpotlightEnabled ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder,
+                                    lineWidth: 0.9
+                                )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("epub.spotlightToggle")
+            }
+
+            Text("异步防抖重排矢量书页，当前章节进度与书签平滑保持。")
                 .font(.caption2)
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
         }
-        .padding(16)
+        .padding(14)
+        .atelierSheetSurface(showsTopAccentBar: false)
+    }
+
+    @ViewBuilder
+    private var paperWarmthOverlay: some View {
+        switch model.readingPaperWarmth {
+        case .dayApricot:
+            EmptyView()
+        case .duskParchment:
+            Color(red: 0.933, green: 0.851, blue: 0.710)
+                .opacity(0.24)
+                .blendMode(.multiply)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        case .nightEmerald:
+            Color(red: 0.035, green: 0.110, blue: 0.082)
+                .opacity(0.30)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private func collapsedRibbonPeekTab(primaryPage: Int, viewport: CGSize) -> some View {
+        let ribbonShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 0, bottomTrailing: 6, bottomLeading: 6)
+        let isAtPrimary = (model.activePageIndex == primaryPage)
+        let hasPeek = (model.ribbonPeekPageIndex != nil && model.ribbonPeekPageIndex != primaryPage)
+        let labelText = isAtPrimary && hasPeek
+            ? "P\((model.ribbonPeekPageIndex ?? 0) + 1)"
+            : "P\(primaryPage + 1)"
+
+        Button {
+            model.toggleRibbonPeekJump()
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: isAtPrimary ? "arrow.uturn.forward" : "arrow.uturn.backward")
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(labelText)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            }
+            .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(
+                ribbonShape
+                    .fill(isAtPrimary ? YuewenAtelierTokens.deepAtelierEmerald : YuewenAtelierTokens.vermilionAmber)
+                    .overlay(
+                        ribbonShape.strokeBorder(YuewenAtelierTokens.warmApricotPaper.opacity(0.55), lineWidth: 0.85)
+                    )
+                    .shadow(color: Color.black.opacity(0.22), radius: 2, y: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                model.pinCurrentPageAsPrimaryRibbon()
+            }
+        )
+        .accessibilityLabel("丝带双位书签快速回溯")
+        .accessibilityIdentifier("reader.ribbon.peek")
+        .position(x: max(60, viewport.width - 42), y: 24)
+    }
+
+    @ViewBuilder
+    private func hardcoverLoadingBanner(in viewport: CGSize) -> some View {
+        let barShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 1, bottomLeading: YuewenMath.fib5)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
+                Text(model.loadingStageDescription ?? "正在排印精装书页…")
+                    .font(YuewenFonts.humanistUI(size: 12, weight: .semibold))
+                    .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+                    .lineLimit(1)
+                if let progress = model.loadingProgress {
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                }
+            }
+            if let progress = model.loadingProgress {
+                GeometryReader { barGeo in
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(YuewenAtelierTokens.warmApricotPaper.opacity(0.18))
+                        Rectangle()
+                            .fill(YuewenAtelierTokens.vermilionAmber)
+                            .frame(width: max(8, barGeo.size.width * max(0.05, min(1.0, progress))))
+                    }
+                }
+                .frame(height: 2.5)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(width: min(320, viewport.width - 120))
+        .background(
+            barShape
+                .fill(YuewenAtelierTokens.deepAtelierEmerald.opacity(0.96))
+                .overlay(
+                    barShape.strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.65), lineWidth: 1.0)
+                )
+                .shadow(color: Color.black.opacity(0.28), radius: 4, y: 2)
+        )
+        .allowsHitTesting(false)
+        .position(x: viewport.width * 0.5, y: 44)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("reader.loadingBanner")
     }
 
     private func inkSwiftColor(hex: String) -> Color {

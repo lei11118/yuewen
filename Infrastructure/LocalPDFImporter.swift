@@ -63,6 +63,18 @@ public enum LocalPDFImporter {
         return try importPDF(from: sourceURL, destinationDirectory: destinationDirectory)
     }
 
+    /// 异步非阻塞导入入口：在后台任务中完成安全复制、文档校验与 1MB 分块流式 SHA256 计算。
+    public static func importDocumentAsync(
+        from sourceURL: URL,
+        destinationDirectory: URL? = nil
+    ) async throws -> ImportedPDFRecord {
+        try Task.checkCancellation()
+        return try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try importDocument(from: sourceURL, destinationDirectory: destinationDirectory)
+        }.value
+    }
+
     public static func importEPUB(from sourceURL: URL, destinationDirectory: URL? = nil) throws -> ImportedPDFRecord {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer {
@@ -251,14 +263,35 @@ public enum LocalPDFImporter {
         return records.sorted { $0.importedAt > $1.importedAt }
     }
 
+    /// 基于 FileHandle 按 1 MB 分块完整读取全文件至 EOF，流式计算全字节 SHA-256（绝不抽样、避免大文件 OOM）。
     public static func computeSHA256Hex(for url: URL) throws -> String {
         do {
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            let digest = SHA256.hash(data: data)
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            let chunkSize = 1_048_576 // 1 MB
+            while true {
+                let chunk: Data? = try autoreleasepool {
+                    try handle.read(upToCount: chunkSize)
+                }
+                guard let chunk, !chunk.isEmpty else {
+                    break
+                }
+                hasher.update(data: chunk)
+            }
+            let digest = hasher.finalize()
             return digest.map { String(format: "%02x", $0) }.joined()
         } catch {
             throw PDFImportError.unreadableSourceFile(error.localizedDescription)
         }
+    }
+
+    public static func computeSHA256HexAsync(for url: URL) async throws -> String {
+        try Task.checkCancellation()
+        return try await Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            return try computeSHA256Hex(for: url)
+        }.value
     }
 
     public static func sha256Hex(for url: URL) -> String {

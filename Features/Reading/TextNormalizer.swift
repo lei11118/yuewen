@@ -24,73 +24,269 @@ public struct RawTextFragment: Hashable, Sendable {
 /// 负责视觉行聚类、双栏/多栏阅读顺序恢复、以及 Reading -> Normalized 双向偏移表构造。
 public enum TextNormalizer {
 
-    /// 将同一页上无序、分栏或表格多列的原始片段恢复为符合阅读习惯的视觉行列表（支持 2/3/4 栏自动识别）。
+    /// 将同一页上无序、分栏或表格多列的原始片段恢复为符合阅读习惯的视觉行列表（支持通栏分隔带 + 2/3/4 栏自动识别）。
     public static func restoreReadingLines(from fragments: [RawTextFragment], pageWidth: CGFloat) -> [[RawTextFragment]] {
-        let nonEmpty = fragments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !nonEmpty.isEmpty else { return [] }
-
-        // 检测所有垂直空白栏沟槽（同时兼容双栏论文与 3~4 栏目录表格，如 Cambridge IELTS 目录页）
-        let splitXs = detectMultiColumnSplitXs(fragments: nonEmpty, pageWidth: pageWidth)
-        if !splitXs.isEmpty {
-            let maxColFragWidth = pageWidth * (splitXs.count == 1 ? 0.65 : 0.48)
-            let columnFrags = nonEmpty.filter { $0.bounds.width < maxColFragWidth }
-            let bannerFrags = nonEmpty.filter { $0.bounds.width >= maxColFragWidth }
-
-            var buckets = Array(repeating: [RawTextFragment](), count: splitXs.count + 1)
-            for frag in columnFrags {
-                let mid = frag.bounds.cgRect.midX
-                var colIdx = splitXs.count
-                for (i, sx) in splitXs.enumerated() where mid < sx {
-                    colIdx = i
-                    break
-                }
-                buckets[colIdx].append(frag)
-            }
-
-            let populated = buckets.filter { $0.count >= 2 }
-            if populated.count >= 2 {
-                let colTopY = columnFrags.map(\.bounds.cgRect.maxY).max() ?? 0
-                let colBottomY = columnFrags.map(\.bounds.cgRect.minY).min() ?? 0
-                let topBanners = bannerFrags.filter { $0.bounds.cgRect.midY > colTopY }
-                let bottomFooters = bannerFrags.filter { $0.bounds.cgRect.midY < colBottomY }
-                var ordered = groupIntoLines(topBanners)
-                for bucket in buckets where !bucket.isEmpty {
-                    ordered.append(contentsOf: groupIntoLines(bucket))
-                }
-                ordered.append(contentsOf: groupIntoLines(bottomFooters))
-                return ordered
-            }
-        }
-
-        return groupIntoLines(nonEmpty)
+        restoreReadingLinesWithColumnCount(from: fragments, pageWidth: pageWidth).lines
     }
 
-    private static func detectMultiColumnSplitXs(fragments: [RawTextFragment], pageWidth: CGFloat) -> [CGFloat] {
-        guard pageWidth > 140 else { return [] }
-        let bucketCount = 60
-        let bucketWidth = pageWidth / CGFloat(bucketCount)
-        var histogram = [Int](repeating: 0, count: bucketCount)
+    /// 恢复阅读行序并返回检测到的最大并发栏数（供 `PageExtractionMetadata.columnCount` 记录）。
+    public static func restoreReadingLinesWithColumnCount(
+        from fragments: [RawTextFragment],
+        pageWidth: CGFloat
+    ) -> (lines: [[RawTextFragment]], columnCount: Int) {
+        let nonEmpty = fragments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !nonEmpty.isEmpty else { return ([], 1) }
 
-        for frag in fragments {
-            if frag.bounds.width >= pageWidth * 0.45 { continue }
-            let startB = max(0, min(bucketCount - 1, Int(frag.bounds.x / bucketWidth)))
-            let endB = max(0, min(bucketCount - 1, Int((frag.bounds.x + frag.bounds.width) / bucketWidth)))
-            for b in startB...endB {
-                histogram[b] += 1
+        // 1. 分离极窄竖向旋转边距标签（如左侧竖排目录标题），防止破坏主版心 X 投影
+        let verticalMarginLabels = nonEmpty.filter { frag in
+            let r = frag.bounds.cgRect
+            return r.height > max(26.0, r.width * 2.5)
+                && (r.midX < pageWidth * 0.08 || r.midX > pageWidth * 0.92)
+        }
+        let mainFrags = nonEmpty.filter { frag in
+            let r = frag.bounds.cgRect
+            let isVertLabel = r.height > max(26.0, r.width * 2.5)
+                && (r.midX < pageWidth * 0.08 || r.midX > pageWidth * 0.92)
+            return !isVertLabel
+        }
+        guard !mainFrags.isEmpty else {
+            return (groupIntoLines(nonEmpty), 1)
+        }
+
+        let contentMinX = mainFrags.map(\.bounds.x).min() ?? 0
+        let contentMaxX = mainFrags.map { $0.bounds.x + $0.bounds.width }.max() ?? pageWidth
+        let contentWidth = max(1.0, contentMaxX - contentMinX)
+
+        let heights = mainFrags.map(\.bounds.height).filter { $0 > 1.0 }.sorted()
+        let medianH = heights.isEmpty ? 11.0 : heights[heights.count / 2]
+        let estimatedSpaceW = max(3.0, medianH * 0.28)
+
+        // 2. 先聚类成物理视觉行
+        let physicalLines = groupIntoLines(mainFrags)
+
+        // 3. 全局预探测强垂直槽道候选（仅用含 >= 2 独立块的多栏行投影，避免居中跨栏分隔条遮挡垂直槽道）
+        let wordSpanGapThreshold = max(12.0, medianH * 1.45)
+        let globalSplitCandidates = detectColumnSplitXs(
+            in: mainFrags,
+            physicalLines: physicalLines,
+            minX: contentMinX,
+            maxX: contentMaxX,
+            estimatedSpaceWidth: estimatedSpaceW,
+            pageWidth: pageWidth,
+            maxWordGap: wordSpanGapThreshold,
+            useMultiSpanProjectionOnly: true
+        )
+
+        // 4. Step A：检测宽幅通栏分隔带（宽度 > 70% 版心，或单连续块横跨强垂直槽道）
+        var lineIsBanner = [Bool](repeating: false, count: physicalLines.count)
+
+        for (lineIdx, line) in physicalLines.enumerated() {
+            let spans = mergeCohesiveSpans(in: line, maxWordGap: wordSpanGapThreshold)
+            guard !spans.isEmpty else { continue }
+
+            // 若整行连成一个或极少块，且主连续块宽度超过版心 70%
+            let maxSpanWidth = spans.map { $0.maxX - $0.minX }.max() ?? 0
+            if spans.count == 1 && maxSpanWidth > contentWidth * 0.70 {
+                lineIsBanner[lineIdx] = true
+                continue
+            }
+
+            // 若整行只有一个连贯文本块，且横跨了至少一个全局主栏沟槽，同时其上下邻近行呈分栏排列
+            if spans.count == 1, let single = spans.first, !globalSplitCandidates.isEmpty {
+                let crossesGlobalSplit = globalSplitCandidates.contains { sx in
+                    single.minX < sx - 6.0 && single.maxX > sx + 6.0
+                }
+                if crossesGlobalSplit {
+                    let windowStart = max(0, lineIdx - 4)
+                    let windowEnd = min(physicalLines.count - 1, lineIdx + 4)
+                    let nearbyHasMultiSpan = (windowStart...windowEnd).contains { idx in
+                        guard idx != lineIdx else { return false }
+                        let s = mergeCohesiveSpans(in: physicalLines[idx], maxWordGap: wordSpanGapThreshold)
+                        return s.count >= 2
+                    }
+                    if nearbyHasMultiSpan {
+                        lineIsBanner[lineIdx] = true
+                    }
+                }
             }
         }
 
-        let minGapWidth = max(14.0, pageWidth * 0.022)
+        // 若所有行都呈单栏通栏（例如普通单栏书籍），直接返回物理行序
+        let nonBannerLinesCount = lineIsBanner.filter { !$0 }.count
+        if nonBannerLinesCount < 2 {
+            var out = physicalLines
+            if !verticalMarginLabels.isEmpty {
+                out.append(contentsOf: groupIntoLines(verticalMarginLabels))
+            }
+            return (out, 1)
+        }
+
+        // 5. 按通栏分隔带切分为互不干扰的独立水平带，并在带内按列主序还原
+        enum Segment {
+            case banner([RawTextFragment])
+            case band([[RawTextFragment]])
+        }
+        var segments: [Segment] = []
+        var currentBand: [[RawTextFragment]] = []
+        for (idx, line) in physicalLines.enumerated() {
+            if lineIsBanner[idx] {
+                if !currentBand.isEmpty {
+                    segments.append(.band(currentBand))
+                    currentBand.removeAll(keepingCapacity: true)
+                }
+                segments.append(.banner(line))
+            } else {
+                currentBand.append(line)
+            }
+        }
+        if !currentBand.isEmpty {
+            segments.append(.band(currentBand))
+        }
+
+        var orderedLines: [[RawTextFragment]] = []
+        var maxDetectedColumns = 1
+
+        for seg in segments {
+            switch seg {
+            case .banner(let bannerLine):
+                orderedLines.append(bannerLine)
+            case .band(let bandLines):
+                guard bandLines.count >= 2 else {
+                    orderedLines.append(contentsOf: bandLines)
+                    continue
+                }
+                let bandFrags = bandLines.flatMap { $0 }
+                let bandMinX = bandFrags.map(\.bounds.x).min() ?? contentMinX
+                let bandMaxX = bandFrags.map { $0.bounds.x + $0.bounds.width }.max() ?? contentMaxX
+                let splitXs = detectColumnSplitXs(
+                    in: bandFrags,
+                    physicalLines: bandLines,
+                    minX: bandMinX,
+                    maxX: bandMaxX,
+                    estimatedSpaceWidth: estimatedSpaceW,
+                    pageWidth: pageWidth,
+                    maxWordGap: wordSpanGapThreshold,
+                    useMultiSpanProjectionOnly: false
+                )
+
+                if !splitXs.isEmpty {
+                    var buckets = Array(repeating: [RawTextFragment](), count: splitXs.count + 1)
+                    for frag in bandFrags {
+                        let mid = frag.bounds.cgRect.midX
+                        var colIdx = splitXs.count
+                        for (i, sx) in splitXs.enumerated() where mid < sx {
+                            colIdx = i
+                            break
+                        }
+                        buckets[colIdx].append(frag)
+                    }
+                    let populatedCols = buckets.filter { !$0.isEmpty }
+                    if populatedCols.count >= 2 {
+                        maxDetectedColumns = max(maxDetectedColumns, populatedCols.count)
+                        for bucket in buckets where !bucket.isEmpty {
+                            orderedLines.append(contentsOf: groupIntoLines(bucket))
+                        }
+                        continue
+                    }
+                }
+                orderedLines.append(contentsOf: bandLines)
+            }
+        }
+
+        if !verticalMarginLabels.isEmpty {
+            orderedLines.append(contentsOf: groupIntoLines(verticalMarginLabels))
+        }
+        return (orderedLines, maxDetectedColumns)
+    }
+
+    private struct CohesiveSpan {
+        let minX: CGFloat
+        let maxX: CGFloat
+        let fragments: [RawTextFragment]
+    }
+
+    private static func mergeCohesiveSpans(in line: [RawTextFragment], maxWordGap: CGFloat) -> [CohesiveSpan] {
+        guard let first = line.first else { return [] }
+        var spans: [CohesiveSpan] = []
+        var curFrags = [first]
+        var curMinX = first.bounds.x
+        var curMaxX = first.bounds.x + first.bounds.width
+
+        for frag in line.dropFirst() {
+            let fx = frag.bounds.x
+            let fMax = fx + frag.bounds.width
+            if fx - curMaxX <= maxWordGap {
+                curFrags.append(frag)
+                curMinX = min(curMinX, fx)
+                curMaxX = max(curMaxX, fMax)
+            } else {
+                spans.append(CohesiveSpan(minX: curMinX, maxX: curMaxX, fragments: curFrags))
+                curFrags = [frag]
+                curMinX = fx
+                curMaxX = fMax
+            }
+        }
+        spans.append(CohesiveSpan(minX: curMinX, maxX: curMaxX, fragments: curFrags))
+        return spans
+    }
+
+    private static func detectColumnSplitXs(
+        in fragments: [RawTextFragment],
+        physicalLines: [[RawTextFragment]],
+        minX: CGFloat,
+        maxX: CGFloat,
+        estimatedSpaceWidth: CGFloat,
+        pageWidth: CGFloat,
+        maxWordGap: CGFloat,
+        useMultiSpanProjectionOnly: Bool
+    ) -> [CGFloat] {
+        let spanWidth = max(1.0, maxX - minX)
+        guard spanWidth > 120.0, physicalLines.count >= 2 else { return [] }
+
+        let bucketCount = 120
+        let bucketWidth = spanWidth / CGFloat(bucketCount)
+        var histogram = [Int](repeating: 0, count: bucketCount)
+
+        let evaluationLines: [[RawTextFragment]]
+        if useMultiSpanProjectionOnly {
+            let multiSpanLines = physicalLines.filter { mergeCohesiveSpans(in: $0, maxWordGap: maxWordGap).count >= 2 }
+            guard multiSpanLines.count >= 2 else { return [] }
+            for row in multiSpanLines {
+                for span in mergeCohesiveSpans(in: row, maxWordGap: maxWordGap) {
+                    if (span.maxX - span.minX) >= spanWidth * 0.52 { continue }
+                    let startB = max(0, min(bucketCount - 1, Int((span.minX - minX) / bucketWidth)))
+                    let endB = max(0, min(bucketCount - 1, Int((span.maxX - minX) / bucketWidth)))
+                    for b in startB...endB {
+                        histogram[b] += 1
+                    }
+                }
+            }
+            evaluationLines = multiSpanLines
+        } else {
+            for frag in fragments {
+                if frag.bounds.width >= spanWidth * 0.52 { continue }
+                let startB = max(0, min(bucketCount - 1, Int((frag.bounds.x - minX) / bucketWidth)))
+                let endB = max(0, min(bucketCount - 1, Int((frag.bounds.x + frag.bounds.width - minX) / bucketWidth)))
+                for b in startB...endB {
+                    histogram[b] += 1
+                }
+            }
+            evaluationLines = physicalLines
+        }
+
+        let minGapWidth = max(10.0, max(1.3 * estimatedSpaceWidth, min(pageWidth, spanWidth) * 0.015))
         var candidates: [CGFloat] = []
         var curStart: Int?
         for b in 0..<bucketCount {
             if histogram[b] == 0 {
                 if curStart == nil { curStart = b }
             } else if let start = curStart {
-                let x0 = CGFloat(start) * bucketWidth
-                let x1 = CGFloat(b) * bucketWidth
+                let x0 = minX + CGFloat(start) * bucketWidth
+                let x1 = minX + CGFloat(b) * bucketWidth
                 let mid = (x0 + x1) * 0.5
-                if (x1 - x0) >= minGapWidth, mid > pageWidth * 0.16, mid < pageWidth * 0.84 {
+                if (x1 - x0) >= minGapWidth,
+                   mid > minX + spanWidth * 0.10,
+                   mid < maxX - spanWidth * 0.10 {
                     candidates.append(mid)
                 }
                 curStart = nil
@@ -98,16 +294,25 @@ public enum TextNormalizer {
         }
 
         guard !candidates.isEmpty else { return [] }
-        let rows = groupIntoLines(fragments)
+        let totalRows = evaluationLines.count
         let verified = candidates.filter { sx in
-            let parallelRows = rows.filter { row in
-                let hasLeft = row.contains { $0.bounds.cgRect.maxX <= sx && $0.bounds.width < pageWidth * 0.55 }
-                let hasRight = row.contains { $0.bounds.cgRect.minX >= sx && $0.bounds.width < pageWidth * 0.55 }
+            // 1. 贯穿率要求：该槽道必须贯穿带内 >= 65% 的文本行（即这些行不横跨 sx）
+            let clearRows = evaluationLines.filter { row in
+                !row.contains { frag in
+                    frag.bounds.x < sx - 1.5 && (frag.bounds.x + frag.bounds.width) > sx + 1.5
+                }
+            }.count
+            guard Double(clearRows) / Double(totalRows) >= 0.65 else { return false }
+
+            // 2. 并列确认：至少 >= 2 行在槽道两侧同时存在内容，避免单栏左缩进误判
+            let parallelRows = evaluationLines.filter { row in
+                let hasLeft = row.contains { ($0.bounds.x + $0.bounds.width) <= sx + 2.0 && $0.bounds.width < spanWidth * 0.58 }
+                let hasRight = row.contains { $0.bounds.x >= sx - 2.0 && $0.bounds.width < spanWidth * 0.58 }
                 return hasLeft && hasRight
             }.count
             return parallelRows >= 2
         }
-        return Array(verified.prefix(3))
+        return Array(verified.prefix(4))
     }
 
     /// 构造完整的三层文本映射快照（Original / Reading / Normalized）。
@@ -115,9 +320,10 @@ public enum TextNormalizer {
         pageIndex: Int,
         sourceKind: TextExtractionSource,
         fragments: [RawTextFragment],
-        pageWidth: CGFloat
+        pageWidth: CGFloat,
+        extractionMetadata: PageExtractionMetadata? = nil
     ) -> PageTextLayer {
-        let orderedLines = restoreReadingLines(from: fragments, pageWidth: pageWidth)
+        let (orderedLines, columnCount) = restoreReadingLinesWithColumnCount(from: fragments, pageWidth: pageWidth)
 
         var readingText = ""
         var originalRuns: [OriginalTextRun] = []
@@ -278,13 +484,21 @@ public enum TextNormalizer {
             i += 1
         }
 
+        let resolvedMetadata = extractionMetadata ?? PageExtractionMetadata(
+            engineUsed: sourceKind == .visionOCR ? "vision_ocr" : "content_stream",
+            columnCount: columnCount,
+            usedSecondaryFallback: false,
+            visualGapSplitCount: 0
+        )
+
         return PageTextLayer(
             pageIndex: pageIndex,
             sourceKind: sourceKind,
             originalRuns: originalRuns,
             readingText: readingText,
             normalizedText: normalizedText,
-            mappingEntries: mappingEntries
+            mappingEntries: mappingEntries,
+            extractionMetadata: resolvedMetadata
         )
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 跃文 R5 · 精装书斋系统设置与安全备份浮窗（全面告别原生灰白 Form，统一双色棱角结构卡片）。
 struct BackupAndSettingsSheet: View {
     @Bindable var model: PrototypeWorkspaceModel
     var onClose: () -> Void = {}
@@ -13,14 +14,16 @@ struct BackupAndSettingsSheet: View {
     @State private var isWorkingBackup = false
 
     var body: some View {
-        Form {
-            pencilSection
-            translationSection
-            backupSection
-            privacySection
+        ScrollView {
+            VStack(alignment: .leading, spacing: YuewenMath.fib13) {
+                pencilSectionCard
+                translationSectionCard
+                backupSectionCard
+                privacySectionCard
+            }
+            .padding(14)
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.clear)
+        .atelierSheetSurface(showsTopAccentBar: false)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.sheet")
         .sheet(isPresented: $showingFolderPicker) {
@@ -54,209 +57,326 @@ struct BackupAndSettingsSheet: View {
         }
     }
 
-    @ViewBuilder
-    private var pencilSection: some View {
-        Section {
-            Picker("轻捏手势 (Squeeze)", selection: $model.gesturePreferences.squeezeAction) {
-                ForEach(PencilShortcutAction.allCases) { act in
-                    Text(act.title).tag(act)
+    // MARK: - 01 / APPLE PENCIL
+
+    private var pencilSectionCard: some View {
+        YuewenAtelierSectionCard(
+            title: "Apple Pencil 与手写体验",
+            badge: "01 / PENCIL",
+            accentTint: YuewenAtelierTokens.vermilionAmber
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                settingsPickerRow(title: "轻捏手势 (Squeeze)") {
+                    Picker("轻捏手势 (Squeeze)", selection: $model.gesturePreferences.squeezeAction) {
+                        ForEach(PencilShortcutAction.allCases) { act in
+                            Text(act.title).tag(act)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
+                }
+
+                settingsPickerRow(title: "轻点两下 (Double-Tap)") {
+                    Picker("轻点两下 (Double-Tap)", selection: $model.gesturePreferences.doubleTapAction) {
+                        ForEach(PencilShortcutAction.allCases) { act in
+                            Text(act.title).tag(act)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
+                }
+
+                settingsPickerRow(title: "橡皮默认模式") {
+                    Picker("橡皮默认模式", selection: $model.eraserMode) {
+                        ForEach(EraserMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
+                }
+
+                Toggle("笔尖悬停预览与倾角指示环", isOn: $model.gesturePreferences.enableHoverNibPreview)
+                    .font(YuewenFonts.humanistUI(size: 13, weight: .medium))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
+
+                Toggle("双指轻点撤销 / 三指轻点重做", isOn: $model.gesturePreferences.enableTwoFingerUndoThreeFingerRedo)
+                    .font(YuewenFonts.humanistUI(size: 13, weight: .medium))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
+
+                HStack {
+                    Button("预览弧形工具盘") {
+                        onClose()
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 180_000_000)
+                            let b = model.arcController.containerBounds
+                            model.arcController.open(
+                                at: CGPoint(x: max(180, b.width * 0.68), y: max(220, b.height - 175)),
+                                within: b
+                            )
+                        }
+                    }
+                    .buttonStyle(SwissButtonStyle(.signal, compact: true))
+                    Spacer()
                 }
             }
-
-            Picker("轻点两下 (Double-Tap)", selection: $model.gesturePreferences.doubleTapAction) {
-                ForEach(PencilShortcutAction.allCases) { act in
-                    Text(act.title).tag(act)
-                }
-            }
-
-            Picker("橡皮默认模式", selection: $model.eraserMode) {
-                ForEach(EraserMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-
-            Toggle("笔尖悬停预览与倾角指示环", isOn: $model.gesturePreferences.enableHoverNibPreview)
-                .tint(YuewenTheme.Colors.swissRed)
-            Toggle("双指轻点撤销 / 三指轻点重做", isOn: $model.gesturePreferences.enableTwoFingerUndoThreeFingerRedo)
-                .tint(YuewenTheme.Colors.swissRed)
-
-            Button("预览弧形工具盘") {
-                onClose()
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 180_000_000)
-                    let b = model.arcController.containerBounds
-                    model.arcController.open(
-                        at: CGPoint(x: max(180, b.width * 0.68), y: max(220, b.height - 175)),
-                        within: b
-                    )
-                }
-            }
-            .buttonStyle(SwissButtonStyle(.signal, compact: true))
-        } header: {
-            swissSectionHeader("01 / APPLE PENCIL", subtitle: "Apple Pencil 与手写体验")
         }
-        .listRowBackground(YuewenTheme.Colors.paperSurface)
     }
 
-    @ViewBuilder
-    private var translationSection: some View {
-        Section {
-            Picker("默认翻译引擎", selection: $model.engineKind) {
-                ForEach(TranslationEngineKind.allCases) { kind in
-                    Text(kind.displayName).tag(kind)
+    // MARK: - 02 / TRANSLATION
+
+    private var translationSectionCard: some View {
+        YuewenAtelierSectionCard(
+            title: "语境翻译与模型接口",
+            badge: "02 / TRANSLATION",
+            accentTint: YuewenTheme.Colors.botanicalEmerald
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                settingsPickerRow(title: "默认翻译引擎") {
+                    Picker("默认翻译引擎", selection: $model.engineKind) {
+                        ForEach(TranslationEngineKind.allCases) { kind in
+                            Text(kind.displayName).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
                 }
-            }
 
-            Picker("悬停与划词词典库", selection: Binding(
-                get: { model.activeDictionaryPack },
-                set: { model.setActiveDictionaryPack($0) }
-            )) {
-                ForEach(DictionaryPackKind.allCases) { pack in
-                    Text(pack.title).tag(pack)
+                settingsPickerRow(title: "悬停与划词词典库") {
+                    Picker("悬停与划词词典库", selection: Binding(
+                        get: { model.activeDictionaryPack },
+                        set: { model.setActiveDictionaryPack($0) }
+                    )) {
+                        ForEach(DictionaryPackKind.allCases) { pack in
+                            Text(pack.title).tag(pack)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(YuewenAtelierTokens.vermilionAmber)
                 }
-            }
 
-            HStack {
-                Text("常用接口预设")
-                Spacer()
-                Button("OpenAI") {
-                    model.openAIConfig.providerPresetName = "OpenAI"
-                    model.openAIConfig.baseURLString = "https://api.openai.com/v1"
-                    model.openAIConfig.modelName = "gpt-4o-mini"
-                }
-                .buttonStyle(SwissButtonStyle(.outline, compact: true))
-
-                Button("DeepSeek") {
-                    model.openAIConfig.providerPresetName = "DeepSeek"
-                    model.openAIConfig.baseURLString = "https://api.deepseek.com/v1"
-                    model.openAIConfig.modelName = "deepseek-chat"
-                }
-                .buttonStyle(SwissButtonStyle(.outline, compact: true))
-            }
-
-            LabeledContent("接口地址") {
-                TextField("https://api.openai.com/v1", text: $model.openAIConfig.baseURLString)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .multilineTextAlignment(.trailing)
-            }
-            LabeledContent("模型名称") {
-                TextField("gpt-4o-mini", text: $model.openAIConfig.modelName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .multilineTextAlignment(.trailing)
-            }
-            LabeledContent("API Key") {
-                SecureField("安全保存在 Keychain", text: $apiKeyInput)
-                    .multilineTextAlignment(.trailing)
-            }
-
-            HStack(spacing: 8) {
-                Button("保存设置", action: saveTranslationConfig)
-                    .buttonStyle(SwissButtonStyle(.primary, compact: true))
-
-                Button("测试连通", action: runConnectionTest)
-                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
-            }
-
-            if !testStatus.isEmpty {
-                Text(testStatus)
-                    .font(.caption)
-                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
-            }
-        } header: {
-            swissSectionHeader("02 / TRANSLATION", subtitle: "语境翻译与模型接口")
-        }
-        .listRowBackground(YuewenTheme.Colors.paperSurface)
-    }
-
-    @ViewBuilder
-    private var backupSection: some View {
-        Section {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("默认导出目录")
-                    Text(model.defaultExportFolderName ?? "未固定（每次导出唤起系统分享）")
-                        .font(.caption)
+                HStack(spacing: 8) {
+                    Text("常用接口预设")
+                        .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                }
-                Spacer()
-                Button("选择目录") { showingFolderPicker = true }
+                    Spacer()
+                    Button("OpenAI") {
+                        model.openAIConfig.providerPresetName = "OpenAI"
+                        model.openAIConfig.baseURLString = "https://api.openai.com/v1"
+                        model.openAIConfig.modelName = "gpt-4o-mini"
+                    }
                     .buttonStyle(SwissButtonStyle(.outline, compact: true))
-                if model.defaultExportFolderName != nil {
-                    Button("清除") { model.clearDefaultExportFolder() }
+
+                    Button("DeepSeek") {
+                        model.openAIConfig.providerPresetName = "DeepSeek"
+                        model.openAIConfig.baseURLString = "https://api.deepseek.com/v1"
+                        model.openAIConfig.modelName = "deepseek-chat"
+                    }
+                    .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                }
+
+                atelierInputRow(title: "接口地址") {
+                    TextField("https://api.openai.com/v1", text: $model.openAIConfig.baseURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .multilineTextAlignment(.trailing)
+                }
+
+                atelierInputRow(title: "模型名称") {
+                    TextField("gpt-4o-mini", text: $model.openAIConfig.modelName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .multilineTextAlignment(.trailing)
+                }
+
+                atelierInputRow(title: "API Key") {
+                    SecureField("安全保存在 Keychain", text: $apiKeyInput)
+                        .multilineTextAlignment(.trailing)
+                }
+
+                HStack(spacing: 8) {
+                    Button("保存设置", action: saveTranslationConfig)
+                        .buttonStyle(SwissButtonStyle(.primary, compact: true))
+
+                    Button("测试连通", action: runConnectionTest)
                         .buttonStyle(SwissButtonStyle(.outline, compact: true))
                 }
-            }
 
-            Button("导出含手写批注的 PDF") {
-                if let url = model.exportMergedAnnotatedPDF(), model.defaultExportFolderName == nil {
-                    shareFileURL = url
+                if !testStatus.isEmpty {
+                    Text(testStatus)
+                        .font(.caption)
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                 }
             }
+        }
+    }
 
-            Button("导出结构化批注 JSON") {
-                if let url = model.exportStandaloneAnnotationsJSON(), model.defaultExportFolderName == nil {
-                    shareFileURL = url
-                }
-            }
+    // MARK: - 03 / ARCHIVE & BACKUP
 
-            Button("创建全量压缩备份 (.yuewenbackup)") {
-                guard !isWorkingBackup else { return }
-                isWorkingBackup = true
-                Task {
-                    let url = await model.createFullBackup()
-                    isWorkingBackup = false
-                    if let url, model.defaultExportFolderName == nil {
-                        shareFileURL = url
+    private var backupSectionCard: some View {
+        YuewenAtelierSectionCard(
+            title: "导出与个人数据备份",
+            badge: "03 / BACKUP",
+            accentTint: YuewenAtelierTokens.vermilionAmber
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("默认导出目录")
+                            .font(YuewenFonts.humanistUI(size: 13, weight: .semibold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        Text(model.defaultExportFolderName ?? "未固定（每次导出唤起系统分享）")
+                            .font(.caption)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+                    Spacer()
+                    Button("选择目录") { showingFolderPicker = true }
+                        .buttonStyle(SwissButtonStyle(.outline, compact: true))
+                    if model.defaultExportFolderName != nil {
+                        Button("清除") { model.clearDefaultExportFolder() }
+                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
                     }
                 }
-            }
 
-            Button("从备份文件恢复...") {
-                showingRestorePicker = true
-            }
+                VStack(alignment: .leading, spacing: 8) {
+                    atelierActionRowButton("导出含手写批注的 PDF", icon: "doc.richtext") {
+                        if let url = model.exportMergedAnnotatedPDF(), model.defaultExportFolderName == nil {
+                            shareFileURL = url
+                        }
+                    }
 
-            if let status = model.backupStatusMessage {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(YuewenTheme.Colors.swissRed)
+                    atelierActionRowButton("导出结构化批注 JSON", icon: "curlybraces") {
+                        if let url = model.exportStandaloneAnnotationsJSON(), model.defaultExportFolderName == nil {
+                            shareFileURL = url
+                        }
+                    }
+
+                    atelierActionRowButton(isWorkingBackup ? "正在压缩备份…" : "创建全量压缩备份 (.yuewenbackup)", icon: "archivebox") {
+                        guard !isWorkingBackup else { return }
+                        isWorkingBackup = true
+                        Task {
+                            let url = await model.createFullBackup()
+                            isWorkingBackup = false
+                            if let url, model.defaultExportFolderName == nil {
+                                shareFileURL = url
+                            }
+                        }
+                    }
+
+                    atelierActionRowButton("从备份文件恢复...", icon: "arrow.counterclockwise") {
+                        showingRestorePicker = true
+                    }
+                }
+
+                if let status = model.backupStatusMessage {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                }
             }
-        } header: {
-            swissSectionHeader("03 / ARCHIVE & BACKUP", subtitle: "导出与个人数据备份")
         }
-        .listRowBackground(YuewenTheme.Colors.paperSurface)
     }
 
-    @ViewBuilder
-    private var privacySection: some View {
-        Section {
-            Button("清理临时翻译缓存", role: .destructive) {
-                Task { await model.translationEngine.purgeTemporaryCacheOnly() }
-            }
+    // MARK: - 04 / PRIVACY & OCR
 
-            Button("强制重跑当前页高精度 OCR（默认直读原生文字层）") {
-                Task { await model.rerunOCRForCurrentPage() }
+    private var privacySectionCard: some View {
+        YuewenAtelierSectionCard(
+            title: "本地隐私与识别重建",
+            badge: "04 / PRIVACY",
+            accentTint: YuewenTheme.Colors.botanicalEmerald
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                atelierActionRowButton("强制重跑当前页高精度 OCR（默认直读原生文字层）", icon: "viewfinder") {
+                    Task { await model.rerunOCRForCurrentPage() }
+                }
+
+                Button(role: .destructive) {
+                    Task { await model.translationEngine.purgeTemporaryCacheOnly() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash")
+                            .font(.caption.weight(.bold))
+                        Text("清理临时翻译缓存")
+                            .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
+                    }
+                }
+                .buttonStyle(SwissButtonStyle(.signal, compact: true))
             }
-        } header: {
-            swissSectionHeader("04 / PRIVACY & OCR", subtitle: "本地隐私与识别重建")
         }
-        .listRowBackground(YuewenTheme.Colors.paperSurface)
     }
 
-    private func swissSectionHeader(_ index: String, subtitle: String) -> some View {
-        HStack(spacing: 6) {
-            Rectangle()
-                .fill(YuewenTheme.Colors.swissRed)
-                .frame(width: 6, height: 6)
-            Text(index)
-                .font(.system(size: 10.5, weight: .black, design: .monospaced))
+    // MARK: - 辅助行控件
+
+    private func settingsPickerRow<PickerContent: View>(
+        title: String,
+        @ViewBuilder picker: () -> PickerContent
+    ) -> some View {
+        HStack {
+            Text(title)
+                .font(YuewenFonts.humanistUI(size: 13, weight: .medium))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
-            Text("· \(subtitle)")
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+            Spacer(minLength: 8)
+            picker()
         }
     }
+
+    private func atelierInputRow<FieldContent: View>(
+        title: String,
+        @ViewBuilder field: () -> FieldContent
+    ) -> some View {
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+        return HStack(spacing: 10) {
+            Text(title)
+                .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
+                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                .frame(width: 68, alignment: .leading)
+            field()
+                .font(YuewenFonts.humanistUI(size: 12.5, weight: .regular))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(
+                    shape
+                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.60))
+                        .overlay(shape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.85))
+                )
+        }
+    }
+
+    private func atelierActionRowButton(
+        _ title: String,
+        icon: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+        return Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                Text(title)
+                    .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                shape
+                    .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.55))
+                    .overlay(shape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.85))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 配置保存与测试
 
     private func saveTranslationConfig() {
         let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)

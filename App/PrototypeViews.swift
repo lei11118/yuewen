@@ -62,6 +62,10 @@ public struct PrototypeRootView: View {
                             modalAnchorRect = anchor
                             model.isSearchSheetOpen = true
                         },
+                        onOpenTechTree: { anchor in
+                            modalAnchorRect = anchor
+                            model.showTechTreeAtlas = true
+                        },
                         onOpenBookWithTransition: { descriptor, loadAction in
                             startBookOpeningChoreography(descriptor: descriptor, loadAction: loadAction)
                         },
@@ -157,6 +161,18 @@ public struct PrototypeRootView: View {
                 ))
             }
 
+            if model.isPresentingTechTreeAtlas {
+                TechTreeAtlasView(
+                    model: model,
+                    onClose: { model.isPresentingTechTreeAtlas = false }
+                )
+                .zIndex(65)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.985)),
+                    removal: .opacity
+                ))
+            }
+
             if let openingBookDescriptor {
                 BookOpeningTransitionOverlay(
                     descriptor: openingBookDescriptor,
@@ -190,7 +206,7 @@ public struct PrototypeRootView: View {
                 mode: .documentImport,
                 onPick: { pickedURL in
                     showingImporter = false
-                    model.importExternalDocument(from: pickedURL)
+                    Task { await model.importExternalDocumentAsync(from: pickedURL) }
                 },
                 onCancel: { showingImporter = false }
             )
@@ -228,7 +244,7 @@ public struct PrototypeRootView: View {
         .onOpenURL { incomingURL in
             let ext = incomingURL.pathExtension.lowercased()
             if ext == "pdf" || ext == "epub" {
-                model.importExternalDocument(from: incomingURL)
+                Task { await model.importExternalDocumentAsync(from: incomingURL) }
             } else if ext == "zip" {
                 Task { await model.restoreFullBackup(from: incomingURL) }
             }

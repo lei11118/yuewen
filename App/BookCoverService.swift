@@ -1,3 +1,4 @@
+import ImageIO
 import PDFKit
 import SwiftUI
 import UIKit
@@ -22,6 +23,150 @@ public enum BookCoverRequest: Hashable, Sendable {
     }
 }
 
+private struct BookCoverDiskMeta: Codable, Sendable {
+    let totalCount: Int
+}
+
+private struct BookCoverPipelineResult: Sendable {
+    let image: UIImage
+    let totalCount: Int
+}
+
+/// 后台隔离封面解码、降采样（最大边 <= 420pt）与磁盘缩略图缓存管线。
+private actor BookCoverPipeline {
+    static let maxThumbnailDimension: CGFloat = 420.0
+
+    private let cacheDirectory: URL
+    private var inFlightTasks: [String: Task<BookCoverPipelineResult, Never>] = [:]
+
+    init(cacheDirectory: URL? = nil) {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.cacheDirectory = cacheDirectory ?? base.appendingPathComponent("YuewenCoverThumbnails_v2", isDirectory: true)
+    }
+
+    func loadThumbnail(for request: BookCoverRequest, pageIndex: Int) async -> BookCoverPipelineResult {
+        let safeIdx = max(0, pageIndex)
+        let key = "\(request.cacheKey)#p\(safeIdx)"
+
+        if let diskHit = readFromDisk(cacheKey: request.cacheKey, pageIndex: safeIdx) {
+            return diskHit
+        }
+
+        if let existing = inFlightTasks[key] {
+            return await existing.value
+        }
+
+        let dir = cacheDirectory
+        let task = Task(priority: .userInitiated) { () -> BookCoverPipelineResult in
+            if Task.isCancelled {
+                return BookCoverPipelineResult(
+                    image: BookCoverService.renderFallbackCoverOffMainThread(for: request),
+                    totalCount: 1
+                )
+            }
+            let (image, count) = BookCoverService.renderInteractivePageOffMainThread(for: request, pageIndex: safeIdx)
+            let bounded = Self.downsampleIfNeeded(image, maxDimension: Self.maxThumbnailDimension)
+            if !Task.isCancelled {
+                Self.writeToDisk(image: bounded, totalCount: count, cacheKey: request.cacheKey, pageIndex: safeIdx, directory: dir)
+            }
+            return BookCoverPipelineResult(image: bounded, totalCount: count)
+        }
+        inFlightTasks[key] = task
+        let result = await task.value
+        inFlightTasks.removeValue(forKey: key)
+        return result
+    }
+
+    func cancelLoad(for request: BookCoverRequest, pageIndex: Int? = nil) {
+        if let pageIndex {
+            let key = "\(request.cacheKey)#p\(max(0, pageIndex))"
+            inFlightTasks[key]?.cancel()
+            inFlightTasks.removeValue(forKey: key)
+        } else {
+            let prefix = "\(request.cacheKey)#"
+            let matchingKeys = inFlightTasks.keys.filter { $0.hasPrefix(prefix) }
+            for k in matchingKeys {
+                inFlightTasks[k]?.cancel()
+                inFlightTasks.removeValue(forKey: k)
+            }
+        }
+    }
+
+    func clearDiskCache() {
+        for task in inFlightTasks.values {
+            task.cancel()
+        }
+        inFlightTasks.removeAll()
+        try? FileManager.default.removeItem(at: cacheDirectory)
+    }
+
+    private func readFromDisk(cacheKey: String, pageIndex: Int) -> BookCoverPipelineResult? {
+        let (imgURL, metaURL) = Self.cacheFiles(for: cacheKey, pageIndex: pageIndex, directory: cacheDirectory)
+        guard FileManager.default.fileExists(atPath: imgURL.path),
+              let imgData = try? Data(contentsOf: imgURL),
+              let image = UIImage(data: imgData) else {
+            return nil
+        }
+        let metaCount: Int
+        if let metaData = try? Data(contentsOf: metaURL),
+           let meta = try? JSONDecoder().decode(BookCoverDiskMeta.self, from: metaData) {
+            metaCount = max(1, meta.totalCount)
+        } else {
+            metaCount = 1
+        }
+        return BookCoverPipelineResult(image: image, totalCount: metaCount)
+    }
+
+    private static func writeToDisk(
+        image: UIImage,
+        totalCount: Int,
+        cacheKey: String,
+        pageIndex: Int,
+        directory: URL
+    ) {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let (imgURL, metaURL) = cacheFiles(for: cacheKey, pageIndex: pageIndex, directory: directory)
+            if let jpegData = image.jpegData(compressionQuality: 0.86) {
+                try jpegData.write(to: imgURL, options: .atomic)
+                let metaData = try JSONEncoder().encode(BookCoverDiskMeta(totalCount: max(1, totalCount)))
+                try metaData.write(to: metaURL, options: .atomic)
+            }
+        } catch {
+            // 磁盘缩略图缓存失败不影响内存与界面渲染
+        }
+    }
+
+    private static func cacheFiles(for cacheKey: String, pageIndex: Int, directory: URL) -> (URL, URL) {
+        let safeName = cacheKey.map { ch -> Character in
+            (ch.isLetter || ch.isNumber || ch == "_" || ch == "-") ? ch : "_"
+        }
+        let base = String(safeName)
+        let imgURL = directory.appendingPathComponent("\(base)_p\(pageIndex).jpg")
+        let metaURL = directory.appendingPathComponent("\(base)_p\(pageIndex).meta.json")
+        return (imgURL, metaURL)
+    }
+
+    static func downsampleIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let maxSide = max(image.size.width, image.size.height)
+        guard maxSide > maxDimension, maxSide > 1 else {
+            return image
+        }
+        let scale = maxDimension / maxSide
+        let targetSize = CGSize(
+            width: max(1, (image.size.width * scale).rounded()),
+            height: max(1, (image.size.height * scale).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+}
+
 /// 自动读取每本 PDF 首页与 EPUB 内嵌封面（或题页排版封面）并缓存，驱动首页 3D 预览与真书开合转场。
 @MainActor
 public final class BookCoverService {
@@ -29,6 +174,7 @@ public final class BookCoverService {
 
     private let cache = NSCache<NSString, UIImage>()
     private let pageCountCache = NSCache<NSString, NSNumber>()
+    private let pipeline = BookCoverPipeline()
 
     private init() {
         cache.countLimit = 96
@@ -47,13 +193,12 @@ public final class BookCoverService {
             return hit
         }
 
-        let result = await Task.detached(priority: .userInitiated) { () -> (UIImage, Int) in
-            Self.renderInteractivePageOffMainThread(for: request, pageIndex: 0)
-        }.value
-
-        cache.setObject(result.0, forKey: request.cacheKey as NSString)
-        pageCountCache.setObject(NSNumber(value: result.1), forKey: request.cacheKey as NSString)
-        return result.0
+        let result = await pipeline.loadThumbnail(for: request, pageIndex: 0)
+        if !Task.isCancelled {
+            cache.setObject(result.image, forKey: request.cacheKey as NSString)
+            pageCountCache.setObject(NSNumber(value: result.totalCount), forKey: request.cacheKey as NSString)
+        }
+        return result.image
     }
 
     /// 供左侧互动书本/册子缩略预览翻页使用：支持真实加载 PDF 第 N 页或 EPUB 内页章节（索引 0 为封面，1+ 为内页）。
@@ -65,27 +210,74 @@ public final class BookCoverService {
             return (hit, max(1, cnt))
         }
 
-        let result = await Task.detached(priority: .userInitiated) { () -> (UIImage, Int) in
-            Self.renderInteractivePageOffMainThread(for: request, pageIndex: safeIdx)
-        }.value
-
-        cache.setObject(result.0, forKey: key)
-        pageCountCache.setObject(NSNumber(value: result.1), forKey: request.cacheKey as NSString)
-        if safeIdx == 0 {
-            cache.setObject(result.0, forKey: request.cacheKey as NSString)
+        let result = await pipeline.loadThumbnail(for: request, pageIndex: safeIdx)
+        if !Task.isCancelled {
+            cache.setObject(result.image, forKey: key)
+            pageCountCache.setObject(NSNumber(value: result.totalCount), forKey: request.cacheKey as NSString)
+            if safeIdx == 0 {
+                cache.setObject(result.image, forKey: request.cacheKey as NSString)
+            }
         }
-        return result
+        return (result.image, result.totalCount)
     }
 
-    private nonisolated static func renderInteractivePageOffMainThread(for request: BookCoverRequest, pageIndex: Int) -> (UIImage, Int) {
+    public func cancelLoad(for request: BookCoverRequest, pageIndex: Int? = nil) {
+        let pipelineRef = pipeline
+        Task(priority: .utility) {
+            await pipelineRef.cancelLoad(for: request, pageIndex: pageIndex)
+        }
+    }
+
+    public func clearCache() {
+        cache.removeAllObjects()
+        pageCountCache.removeAllObjects()
+        let pipelineRef = pipeline
+        Task(priority: .utility) {
+            await pipelineRef.clearDiskCache()
+        }
+    }
+
+    fileprivate nonisolated static func renderFallbackCoverOffMainThread(for request: BookCoverRequest) -> UIImage {
+        switch request {
+        case .importedAsset(_, _, let format, let title, let subtitle):
+            return renderEditorialTypographicCover(title: title, author: subtitle, badge: format == .epub ? "EPUB" : "PDF")
+        case .bundledFixture(_, let title):
+            return renderEditorialTypographicCover(title: title, author: "学术期刊样本", badge: "PDF")
+        case .builtInMultiPagePDF(let title):
+            return renderEditorialTypographicCover(title: title, author: "Yuewen", badge: "PDF")
+        case .builtInDemoEPUB(let title, let author):
+            return renderEditorialTypographicCover(title: title, author: author, badge: "EPUB")
+        }
+    }
+
+    fileprivate nonisolated static func renderInteractivePageOffMainThread(for request: BookCoverRequest, pageIndex: Int) -> (UIImage, Int) {
         switch request {
         case .importedAsset(_, let fileURL, let format, let title, let subtitle):
             if format == .epub || fileURL.pathExtension.lowercased() == "epub" {
+                if pageIndex == 0 {
+                    // 优先按需单条目读取 EPUB coverImageData，避免翻看书架时解析全书章节造成卡顿
+                    let meta = EPUBDocumentService.extractCoverMetadata(at: fileURL)
+                    let resolvedTitle = (meta.title?.isEmpty == false ? meta.title : nil) ?? title
+                    let resolvedAuthor = (meta.author?.isEmpty == false ? meta.author : nil) ?? subtitle
+                    let chapterCountEstimate: Int = {
+                        if let book = try? EPUBDocumentService.parseBook(at: fileURL) {
+                            return max(2, 1 + book.chapters.count)
+                        }
+                        return 2
+                    }()
+                    if let imgData = meta.coverImageData,
+                       let decoded = downsampleImageData(imgData, maxDimension: 420.0) {
+                        return (decoded, chapterCountEstimate)
+                    }
+                    return (renderEditorialTypographicCover(title: resolvedTitle, author: resolvedAuthor, badge: "EPUB"), chapterCountEstimate)
+                }
+
                 if let book = try? EPUBDocumentService.parseBook(at: fileURL) {
                     let count = max(2, 1 + book.chapters.count)
                     let modIdx = pageIndex % count
                     if modIdx == 0 {
-                        if let imgData = book.coverImageData, let decoded = UIImage(data: imgData) {
+                        if let imgData = book.coverImageData,
+                           let decoded = downsampleImageData(imgData, maxDimension: 420.0) {
                             return (decoded, count)
                         }
                         return (renderEditorialTypographicCover(title: book.title, author: book.author, badge: "EPUB"), count)
@@ -157,17 +349,52 @@ public final class BookCoverService {
         }
     }
 
+    private nonisolated static func downsampleImageData(_ data: Data, maxDimension: CGFloat) -> UIImage? {
+        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension)
+            ]
+            if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cgThumb, scale: 1.0, orientation: .up)
+            }
+        }
+        guard let decoded = UIImage(data: data) else { return nil }
+        let maxSide = max(decoded.size.width, decoded.size.height)
+        guard maxSide > maxDimension, maxSide > 1 else { return decoded }
+        let scale = maxDimension / maxSide
+        let targetSize = CGSize(
+            width: max(1, (decoded.size.width * scale).rounded()),
+            height: max(1, (decoded.size.height * scale).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            decoded.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+
     private nonisolated static func renderPDFThumbnail(doc: PDFDocument, pageIndex: Int) -> UIImage? {
         guard let page = doc.page(at: pageIndex) else {
             return nil
         }
         let mediaBox = page.bounds(for: .cropBox)
         guard mediaBox.width > 1, mediaBox.height > 1 else { return nil }
-        let targetW: CGFloat = 420
-        let scale = targetW / mediaBox.width
-        let targetSize = CGSize(width: targetW, height: max(220, mediaBox.height * scale))
+        let maxSide: CGFloat = 420.0
+        let scale = min(maxSide / mediaBox.width, maxSide / mediaBox.height)
+        let targetSize = CGSize(
+            width: max(120, (mediaBox.width * scale).rounded()),
+            height: max(120, (mediaBox.height * scale).rounded())
+        )
         let thumb = page.thumbnail(of: targetSize, for: .cropBox)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
         return renderer.image { ctx in
             UIColor(red: 0.992, green: 0.996, blue: 0.990, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: targetSize))

@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// V5.0 Apple Pencil 悬停释义立体浮窗组：
-/// - **单词模式**：在该词正上方纵向叠出两枚随内容量自适应尺寸的液态窗——上方为【语境翻译】、下方为【词典翻译】；
-/// - **词组搭配模式**：为每个识别出的组成词正上方各弹出一枚紧凑小窗，并在所有逐词小窗统领上方同时弹出一枚双轨大窗（上：语境翻译 / 下：词典翻译）；
-/// - 悬停状态下轻捏 Apple Pencil 优先触发自动朗读并闪烁声波指示，不弹工具弧盘。
+/// 跃文 R2/R5 · Apple Pencil 悬停释义双色索引卡浮窗组：
+/// - 延续「深墨绿 `#112F23` × 暖杏纸 `#FCF4E6` × 橙棕 `#E67E37`」双色词汇索引卡美学；
+/// - 单词模式：正上方双叠自适应索引卡（语境释义卡 + 结构化词典索引卡），支持按需展开「搭配与例句」及一键「摘录收藏」；
+/// - 词组模式：逐词上方紧凑词汇卡 + 统领语境与搭配总览卡；
+/// - 克制留白、信息多而不杂，无数据时绝不留空盒子。
 public struct HoverTranslationPopupsView: View {
     public let lookup: HoverLookupResult
     public let primaryScreenRect: CGRect
@@ -11,6 +12,10 @@ public struct HoverTranslationPopupsView: View {
     public let lastSpokenText: String?
     public let onTapSpeak: () -> Void
     public let onOpenSelectionDetail: () -> Void
+    public let onSaveToDictionary: ((HoverLookupResult) -> Void)?
+
+    @State private var isExtrasExpanded: Bool = false
+    @State private var didBookmarkCurrent: Bool = false
 
     public init(
         lookup: HoverLookupResult,
@@ -18,7 +23,8 @@ public struct HoverTranslationPopupsView: View {
         wordScreenRects: [String: CGRect],
         lastSpokenText: String?,
         onTapSpeak: @escaping () -> Void,
-        onOpenSelectionDetail: @escaping () -> Void
+        onOpenSelectionDetail: @escaping () -> Void,
+        onSaveToDictionary: ((HoverLookupResult) -> Void)? = nil
     ) {
         self.lookup = lookup
         self.primaryScreenRect = primaryScreenRect
@@ -26,6 +32,16 @@ public struct HoverTranslationPopupsView: View {
         self.lastSpokenText = lastSpokenText
         self.onTapSpeak = onTapSpeak
         self.onOpenSelectionDetail = onOpenSelectionDetail
+        self.onSaveToDictionary = onSaveToDictionary
+    }
+
+    private var details: StructuredDictionaryDetails? {
+        lookup.structuredDetails
+    }
+
+    private var hasExpandableExtras: Bool {
+        guard let details else { return false }
+        return !details.collocations.isEmpty || !details.examplePairs.isEmpty
     }
 
     public var body: some View {
@@ -39,39 +55,42 @@ public struct HoverTranslationPopupsView: View {
                 singleWordLayout(safeW: safeW, safeH: safeH)
             }
         }
+        .onChange(of: lookup.id) { _, _ in
+            isExtrasExpanded = false
+            didBookmarkCurrent = false
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hover.popupContainer")
     }
 
-    // MARK: - 单词上下双窗（自适应防重叠双窗垂直紧贴词汇上方）
+    // MARK: - 单词上下双窗（双色词汇索引卡）
 
     @ViewBuilder
     private func singleWordLayout(safeW: CGFloat, safeH: CGFloat) -> some View {
-        let contextWidth = adaptiveWidth(for: lookup.contextualTranslation, minW: 184, maxW: 300)
-        let dictWidth = adaptiveWidth(for: lookup.dictionaryTranslation, minW: 184, maxW: 312)
-        let stackWidth = min(safeW - 24, max(contextWidth, dictWidth))
+        let baseContextWidth = adaptiveWidth(for: lookup.contextualTranslation + " " + (details?.headword ?? ""), minW: 224, maxW: 326)
+        let baseDictWidth = adaptiveWidth(for: lookup.dictionaryTranslation, minW: 224, maxW: 340)
+        let expandedTargetWidth: CGFloat = isExtrasExpanded ? 344 : max(baseContextWidth, baseDictWidth)
+        let stackWidth = min(safeW - 24, max(224, expandedTargetWidth))
 
         let leftX = alignedAnchorLeft(
             targetRect: primaryScreenRect,
             boxWidth: stackWidth,
             safeWidth: safeW
         )
-        let canPlaceAbove = primaryScreenRect.minY > 152
+        let canPlaceAbove = primaryScreenRect.minY > (isExtrasExpanded ? 248 : 168)
 
         VStack(alignment: .leading, spacing: 6) {
-            // 上方自适应小窗：语境翻译
             contextPopupCard(maxWidth: stackWidth)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.contextPopup")
 
-            // 下方自适应小窗：词典翻译
             dictionaryPopupCard(maxWidth: stackWidth)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.dictionaryPopup")
         }
         .frame(width: stackWidth, alignment: .leading)
         .frame(
-            height: canPlaceAbove ? max(84, primaryScreenRect.minY - 8) : max(84, safeH - primaryScreenRect.maxY - 8),
+            height: canPlaceAbove ? max(92, primaryScreenRect.minY - 8) : max(92, safeH - primaryScreenRect.maxY - 8),
             alignment: canPlaceAbove ? .bottomLeading : .topLeading
         )
         .offset(x: leftX, y: canPlaceAbove ? 0 : primaryScreenRect.maxY + 8)
@@ -81,7 +100,7 @@ public struct HoverTranslationPopupsView: View {
         ))
     }
 
-    // MARK: - 词组多窗协同（上方总体的词境翻译 + 下方每个词一个词典翻译且与词对齐）
+    // MARK: - 词组多窗协同（逐词小窗 + 统领语境大窗）
 
     @ViewBuilder
     private func phraseLayout(safeW: CGFloat, safeH: CGFloat) -> some View {
@@ -94,17 +113,17 @@ public struct HoverTranslationPopupsView: View {
         let unionWordRect = phraseScreenRects.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         let spanAnchor = unionWordRect.isNull ? primaryScreenRect : unionWordRect
 
-        let canPlaceAbove = minTopY > 206
+        let canPlaceAbove = minTopY > 218
         let resolvedMiniPopups = resolveHorizontalPositions(items: phraseScreenRects, safeW: safeW)
-        let miniRowMidY = canPlaceAbove ? (minTopY - 30) : min(safeH - 148, maxBotY + 30)
+        let miniRowMidY = canPlaceAbove ? (minTopY - 30) : min(safeH - 156, maxBotY + 30)
         let miniSpanLeft = resolvedMiniPopups.map { $0.centerX - $0.width * 0.5 }.min() ?? spanAnchor.minX
         let miniSpanRight = resolvedMiniPopups.map { $0.centerX + $0.width * 0.5 }.max() ?? spanAnchor.maxX
         let miniUnionRect = CGRect(x: miniSpanLeft, y: minTopY, width: max(80, miniSpanRight - miniSpanLeft), height: max(12, spanAnchor.height))
 
         let largeCardWidth = adaptiveWidth(
             for: lookup.contextualTranslation + " " + lookup.spokenText,
-            minW: max(224, min(320, miniUnionRect.width + 24)),
-            maxW: min(392, safeW - 28)
+            minW: max(236, min(330, miniUnionRect.width + 24)),
+            maxW: min(404, safeW - 28)
         )
         let clampedLargeLeftX = alignedAnchorLeft(
             targetRect: miniUnionRect,
@@ -113,12 +132,11 @@ public struct HoverTranslationPopupsView: View {
         )
 
         ZStack(alignment: .topLeading) {
-            // 1. 每个组成词正上/下方对应的「词典翻译」独立小窗（严格与原词水平对齐，绝不重叠）
             ForEach(Array(resolvedMiniPopups.enumerated()), id: \.element.item.id) { idx, entry in
                 VStack(alignment: .center, spacing: 2) {
                     Text(entry.item.word)
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(YuewenTheme.Colors.swissOchre)
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                         .lineLimit(1)
                     Text(TranslationSanitizer.pureTranslation(entry.item.shortGloss, maxSegments: 1))
                         .font(.footnote.weight(.semibold))
@@ -129,11 +147,9 @@ public struct HoverTranslationPopupsView: View {
                 .padding(.vertical, 5)
                 .frame(minWidth: entry.width)
                 .background(
-                    LiquidPuddleSurface(
-                        cornerRadius: YuewenMath.fib8,
-                        accentTint: YuewenTheme.Colors.sunflowerGold,
-                        seed: UInt64(9001 + idx),
-                        clarity: .adaptive
+                    YuewenIndexCardSurface(
+                        cornerRadius: YuewenMath.fib5,
+                        accentTint: YuewenAtelierTokens.vermilionAmber
                     )
                 )
                 .accessibilityElement(children: .contain)
@@ -141,38 +157,48 @@ public struct HoverTranslationPopupsView: View {
                 .position(x: entry.centerX, y: miniRowMidY)
             }
 
-            // 2. 统领在逐词词典小窗之上的「语境翻译」大窗（仅呈现纯正译文，不堆砌音标与语法标签）
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
                     Text(lookup.spokenText)
-                        .font(.subheadline.weight(.bold))
+                        .font(YuewenFonts.displaySerif(size: 14.5, bold: true))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                         .lineLimit(1)
-                    Spacer(minLength: 6)
+                    if let badge = details?.domainBadge ?? lookup.dictionaryPackBadge, !badge.isEmpty {
+                        microTagPill(badge, tint: YuewenTheme.Colors.botanicalEmerald)
+                    }
+                    Spacer(minLength: 4)
+                    saveDictionaryPill
                     speakButtonPill
                 }
 
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text("语境翻译")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("语境释义")
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(YuewenTheme.Colors.swissCobalt)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
                     Text(TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3))
-                        .font(.callout.weight(.semibold))
+                        .font(YuewenFonts.humanistUI(size: 14, weight: .semibold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let details, !details.secondarySenses.isEmpty {
+                    Text("词典 · \(details.secondarySenses.prefix(2).joined(separator: "；"))")
+                        .font(.caption)
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .lineLimit(2)
+                }
+
+                if hasExpandableExtras {
+                    extrasDisclosureBlock
                 }
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 10)
             .frame(width: largeCardWidth, alignment: .leading)
             .background(
-                LiquidPuddleSurface(
-                    cornerRadius: 16,
-                    accentTint: YuewenTheme.Colors.swissCobalt,
-                    seed: 0x7068_7261_7365,
-                    clarity: .adaptive
+                YuewenIndexCardSurface(
+                    cornerRadius: YuewenMath.fib8,
+                    accentTint: YuewenAtelierTokens.vermilionAmber
                 )
             )
             .onTapGesture {
@@ -181,7 +207,7 @@ public struct HoverTranslationPopupsView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("hover.phraseSummaryPopup")
             .frame(
-                height: canPlaceAbove ? max(84, miniRowMidY - 30) : max(84, safeH - (miniRowMidY + 30)),
+                height: canPlaceAbove ? max(92, miniRowMidY - 30) : max(92, safeH - (miniRowMidY + 30)),
                 alignment: canPlaceAbove ? .bottomLeading : .topLeading
             )
             .offset(x: clampedLargeLeftX, y: canPlaceAbove ? 0 : miniRowMidY + 30)
@@ -192,47 +218,66 @@ public struct HoverTranslationPopupsView: View {
         ))
     }
 
-    private func alignedAnchorLeft(targetRect: CGRect, boxWidth: CGFloat, safeWidth: CGFloat) -> CGFloat {
-        let minEdge: CGFloat = 12
-        let maxEdge = max(minEdge, safeWidth - boxWidth - 12)
-        // 短词优先居中对齐词身，长窗适度贴近词首并整体留边不越界
-        let centered = targetRect.midX - boxWidth * 0.5
-        let clampedCentered = max(minEdge, min(maxEdge, centered))
-        let delta = abs(clampedCentered + boxWidth * 0.5 - targetRect.midX)
-        if delta > boxWidth * 0.35 {
-            return max(minEdge, min(maxEdge, targetRect.minX - 6))
-        }
-        return clampedCentered
-    }
-
-    // MARK: - 单词双层自适应窗体卡片
+    // MARK: - 单词双色索引卡卡片
 
     @ViewBuilder
     private func contextPopupCard(maxWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text("语境翻译")
+        let primaryText = details?.primarySense.isEmpty == false
+            ? (details?.primarySense ?? "")
+            : TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3)
+
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Text("语境释义")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+
+                if let domain = details?.domainBadge, !domain.isEmpty {
+                    microTagPill(domain, tint: YuewenTheme.Colors.botanicalEmerald)
+                }
+                if let level = details?.frequencyOrLevel, !level.isEmpty {
+                    microTagPill(level, tint: YuewenAtelierTokens.vermilionAmber)
+                }
+
                 Spacer(minLength: 4)
+                saveDictionaryPill
                 speakButtonPill
             }
-            Text(TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3))
-                .font(.callout.weight(.semibold))
+
+            if let details {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(details.headword)
+                        .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .lineLimit(1)
+                    if let inflection = details.inflectionRelation, !inflection.isEmpty {
+                        Text(inflection)
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .lineLimit(1)
+                    } else if let lemma = details.lemma, !lemma.isEmpty, lemma.caseInsensitiveCompare(details.headword) != .orderedSame {
+                        Text("← \(lemma)")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            Text(primaryText)
+                .font(YuewenFonts.humanistUI(size: 14.5, weight: .semibold))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.vertical, 9)
         .frame(maxWidth: maxWidth, alignment: .leading)
         .background(
-            LiquidPuddleSurface(
-                cornerRadius: 16,
-                accentTint: YuewenTheme.Colors.swissCobalt,
-                seed: 0x636F_6E74_6578,
-                clarity: .adaptive
+            YuewenIndexCardSurface(
+                cornerRadius: YuewenMath.fib8,
+                accentTint: YuewenAtelierTokens.vermilionAmber
             )
         )
         .onTapGesture {
@@ -242,47 +287,196 @@ public struct HoverTranslationPopupsView: View {
 
     @ViewBuilder
     private func dictionaryPopupCard(maxWidth: CGFloat) -> some View {
-        let cleanDictText = TranslationSanitizer.pureTranslation(lookup.dictionaryTranslation, maxSegments: 5)
-        VStack(alignment: .leading, spacing: 3) {
+        let secondaryList = Array((details?.secondarySenses ?? []).prefix(2))
+        let fallbackDictText = TranslationSanitizer.pureTranslation(lookup.dictionaryTranslation, maxSegments: 4)
+        let sensesDisplay: String = {
+            if !secondaryList.isEmpty {
+                return secondaryList.enumerated()
+                    .map { idx, text in "\(idx == 0 ? "①" : "②") \(text)" }
+                    .joined(separator: "  ")
+            }
+            return fallbackDictText
+        }()
+
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Text("词典翻译")
+                Text("词典索引")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(YuewenTheme.Colors.swissOchre)
+                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+
                 if let badge = lookup.dictionaryPackBadge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
+                    microTagPill(badge, tint: YuewenTheme.Colors.botanicalEmerald)
+                }
+
+                Spacer(minLength: 4)
+
+                if hasExpandableExtras {
+                    Button {
+                        withAnimation(YuewenMotion.snappyTap) {
+                            isExtrasExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(isExtrasExpanded ? "收起" : "搭配·例句")
+                                .font(.system(size: 10, weight: .semibold))
+                            Image(systemName: isExtrasExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
                         .background(
-                            Capsule()
-                                .fill(YuewenTheme.Colors.swissOchre.opacity(0.14))
+                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 4, bottomTrailing: 1, bottomLeading: 3)
+                                .fill(YuewenAtelierTokens.vermilionAmber.opacity(0.12))
                         )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("hover.expandExtrasBtn")
                 }
             }
-            Text(cleanDictText)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                .fixedSize(horizontal: false, vertical: true)
+
+            if !sensesDisplay.isEmpty {
+                Text(sensesDisplay)
+                    .font(YuewenFonts.humanistUI(size: 12.5, weight: .medium))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if isExtrasExpanded && hasExpandableExtras {
+                extrasExpandedBody
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.vertical, 9)
         .frame(maxWidth: maxWidth, alignment: .leading)
         .background(
-            LiquidPuddleSurface(
-                cornerRadius: 16,
-                accentTint: YuewenTheme.Colors.aqueousCyan,
-                seed: 0x6469_6374_696F,
-                clarity: .adaptive
+            YuewenIndexCardSurface(
+                cornerRadius: YuewenMath.fib8,
+                accentTint: YuewenTheme.Colors.botanicalEmerald
             )
         )
         .onTapGesture {
             onOpenSelectionDetail()
         }
+    }
+
+    @ViewBuilder
+    private var extrasDisclosureBlock: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button {
+                withAnimation(YuewenMotion.snappyTap) {
+                    isExtrasExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(isExtrasExpanded ? "收起搭配与例句" : "展开搭配与例句")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Image(systemName: isExtrasExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("hover.expandExtrasBtn")
+
+            if isExtrasExpanded {
+                extrasExpandedBody
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var extrasExpandedBody: some View {
+        if let details {
+            VStack(alignment: .leading, spacing: 6) {
+                SwissRule(axis: .horizontal, weight: 0.7, color: YuewenTheme.Colors.hairlineBorder)
+
+                if !details.collocations.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("常用搭配")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        ForEach(details.collocations.prefix(3), id: \.self) { collocation in
+                            Text("· \(collocation)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                if let pair = details.examplePairs.first {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("语境例句")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        Text(pair.source)
+                            .font(YuewenFonts.poeticItalic(size: 11.5))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !pair.translation.isEmpty {
+                            Text(pair.translation)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("hover.extrasSection")
+        }
+    }
+
+    private func microTagPill(_ text: String, tint: Color) -> some View {
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 0, topTrailing: 4, bottomTrailing: 0, bottomLeading: 2.5)
+        return Text(text)
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(shape.fill(tint.opacity(0.12)))
+            .overlay(shape.strokeBorder(tint.opacity(0.32), lineWidth: 0.6))
+    }
+
+    private var saveDictionaryPill: some View {
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+        return Button {
+            if let onSaveToDictionary {
+                onSaveToDictionary(lookup)
+                withAnimation(YuewenMotion.snappyTap) {
+                    didBookmarkCurrent = true
+                }
+            } else {
+                onOpenSelectionDetail()
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: didBookmarkCurrent ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(didBookmarkCurrent ? "已摘录" : "摘录收藏")
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(didBookmarkCurrent ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.botanicalEmerald)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                shape
+                    .fill(didBookmarkCurrent ? YuewenTheme.Colors.botanicalEmerald : YuewenTheme.Colors.botanicalEmerald.opacity(0.12))
+                    .overlay(shape.strokeBorder(YuewenTheme.Colors.botanicalEmerald.opacity(0.42), lineWidth: 0.75))
+            )
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("摘录收藏")
+        .accessibilityIdentifier("hover.saveDictBtn")
     }
 
     private var speakButtonPill: some View {
@@ -298,19 +492,33 @@ public struct HoverTranslationPopupsView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isSpeakingSame ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
             .background(
                 shape
                     .fill(isSpeakingSame ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.sunflowerGold.opacity(0.14))
                     .overlay(shape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.45), lineWidth: 0.8))
             )
-            .frame(minHeight: 32)
+            .frame(minHeight: 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("朗读")
         .accessibilityIdentifier("hover.speakBtn")
+    }
+
+    // MARK: - 防碰撞定位辅助
+
+    private func alignedAnchorLeft(targetRect: CGRect, boxWidth: CGFloat, safeWidth: CGFloat) -> CGFloat {
+        let minEdge: CGFloat = 12
+        let maxEdge = max(minEdge, safeWidth - boxWidth - 12)
+        let centered = targetRect.midX - boxWidth * 0.5
+        let clampedCentered = max(minEdge, min(maxEdge, centered))
+        let delta = abs(clampedCentered + boxWidth * 0.5 - targetRect.midX)
+        if delta > boxWidth * 0.35 {
+            return max(minEdge, min(maxEdge, targetRect.minX - 6))
+        }
+        return clampedCentered
     }
 
     private func resolveHorizontalPositions(
@@ -332,7 +540,6 @@ public struct HoverTranslationPopupsView: View {
             xs.append(max(10 + w * 0.5, min(safeW - 10 - w * 0.5, pair.rect.midX)))
         }
 
-        // Pass 1: left -> right push-apart
         xs[0] = max(10 + widths[0] * 0.5, xs[0])
         if xs.count > 1 {
             for i in 1..<xs.count {
@@ -343,7 +550,6 @@ public struct HoverTranslationPopupsView: View {
             }
         }
 
-        // Pass 2: right -> left clamp & push-back
         let last = xs.count - 1
         xs[last] = min(safeW - 10 - widths[last] * 0.5, xs[last])
         if xs.count > 1 {
@@ -362,7 +568,7 @@ public struct HoverTranslationPopupsView: View {
     }
 
     private func adaptiveWidth(for content: String, minW: CGFloat, maxW: CGFloat) -> CGFloat {
-        let approx = CGFloat(content.count) * 8.2 + 44.0
+        let approx = CGFloat(content.count) * 8.2 + 48.0
         return max(minW, min(maxW, approx))
     }
 }
