@@ -24,6 +24,11 @@ struct PersonalDictionarySheet: View {
     @State private var selectedTab: DictionaryTab = .packs
     @State private var searchText: String = ""
     @State private var dictSearchHits: [(word: String, translation: String)] = []
+    @State private var dictSearchToken: Int = 0
+    @State private var statsEntries: Int = 0
+    @State private var statsLemmas: Int = 0
+    @State private var statsCustom: Int = 0
+    @State private var statsLoaded: Bool = false
     @State private var showingCustomDictImporter = false
     @State private var importFeedback: String?
 
@@ -164,6 +169,16 @@ struct PersonalDictionarySheet: View {
             }
         }
         .background(Color.clear)
+        .task {
+            let service = model.dictionaryService
+            let snap = await Task.detached(priority: .utility) {
+                service.statsSnapshot()
+            }.value
+            statsEntries = snap.entries
+            statsLemmas = snap.lemmas
+            statsCustom = snap.custom
+            statsLoaded = true
+        }
         .fileImporter(
             isPresented: $showingCustomDictImporter,
             allowedContentTypes: [.commaSeparatedText, .tabSeparatedText, .json, .plainText],
@@ -177,6 +192,7 @@ struct PersonalDictionarySheet: View {
                 if let data = try? Data(contentsOf: url) {
                     do {
                         let count = try model.dictionaryService.importCustomGlossary(data: data)
+                        statsCustom = model.dictionaryService.customEntryCount
                         model.notifyDictionaryLibraryMutated()
                         importFeedback = "已导入自定义词条 \(count) 条（优先于通用词典生效）"
                     } catch {
@@ -241,11 +257,17 @@ struct PersonalDictionarySheet: View {
                 // 词典总览与导入自定义词典按钮
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("已内置开源多领域词库：\(model.dictionaryService.totalEntryCount.formatted()) 词条 · \(model.dictionaryService.totalLemmaCount.formatted()) 词形")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        if model.dictionaryService.customEntryCount > 0 {
-                            Text("已叠加自备专业词表：\(model.dictionaryService.customEntryCount.formatted()) 条")
+                        if statsLoaded {
+                            Text("已内置开源多领域词库：\(statsEntries.formatted()) 词条 · \(statsLemmas.formatted()) 词形")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        } else {
+                            Text("正在后台预载多领域开源词库…")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        }
+                        if statsCustom > 0 {
+                            Text("已叠加自备专业词表：\(statsCustom.formatted()) 条")
                                 .font(.caption2)
                                 .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
                         }
@@ -267,9 +289,10 @@ struct PersonalDictionarySheet: View {
                             .font(.caption)
                             .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
                         Spacer()
-                        if model.dictionaryService.customEntryCount > 0 {
+                        if statsCustom > 0 {
                             Button("清空自备词表") {
                                 model.dictionaryService.clearCustomGlossary()
+                                statsCustom = 0
                                 model.notifyDictionaryLibraryMutated()
                                 self.importFeedback = "已恢复纯净内置词典库"
                             }
@@ -439,10 +462,20 @@ struct PersonalDictionarySheet: View {
 
     private func refreshLiveDictionarySearch(query: String) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        dictSearchToken &+= 1
+        let token = dictSearchToken
         guard !q.isEmpty else {
             dictSearchHits = []
             return
         }
-        dictSearchHits = model.dictionaryService.searchEntries(keyword: q, pack: model.activeDictionaryPack, limit: 40)
+        let service = model.dictionaryService
+        let pack = model.activeDictionaryPack
+        Task {
+            let hits = await Task.detached(priority: .userInitiated) {
+                service.searchEntries(keyword: q, pack: pack, limit: 40)
+            }.value
+            guard token == dictSearchToken else { return }
+            dictSearchHits = hits
+        }
     }
 }

@@ -181,6 +181,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
 
     private var cachedEntryCount: Int = 0
     private var cachedLemmaCount: Int = 0
+    private var cachedCustomEntryCount: Int = 0
 
     public init(workingDirectory: URL? = nil, bundle: Bundle = .main) {
         let dir = workingDirectory ?? (
@@ -221,9 +222,18 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
     public var customEntryCount: Int {
         lock.lock()
         ensureOpenLocked()
-        let count = queryCountLocked(db: customDB, sql: "SELECT COUNT(*) FROM custom_entries;")
+        let count = cachedCustomEntryCount
         lock.unlock()
         return count
+    }
+
+    /// 单次加锁返回内置词条、词形还原表与自定义词表统计（避免 SwiftUI 视图反复触发 SQLite 全表计数）。
+    public func statsSnapshot() -> (entries: Int, lemmas: Int, custom: Int) {
+        lock.lock()
+        ensureOpenLocked()
+        let snapshot = (cachedEntryCount, cachedLemmaCount, cachedCustomEntryCount)
+        lock.unlock()
+        return snapshot
     }
 
     /// 严格按当前选定词典分库优先查词；若分库未收录特定释义则回落通用综合大词典与词形还原。
@@ -431,6 +441,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             sqlite3_finalize(stmt)
         }
         sqlite3_exec(cdb, "COMMIT;", nil, nil, nil)
+        cachedCustomEntryCount = queryCountLocked(db: cdb, sql: "SELECT COUNT(*) FROM custom_entries;")
         hotLookupCache.removeAll()
         lock.unlock()
         return pairs.count
@@ -442,6 +453,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         if let cdb = customDB {
             sqlite3_exec(cdb, "DELETE FROM custom_entries;", nil, nil, nil)
         }
+        cachedCustomEntryCount = 0
         hotLookupCache.removeAll()
         lock.unlock()
     }
@@ -475,6 +487,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         if sqlite3_open_v2(customSQLiteURL.path, &cHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK {
             sqlite3_exec(cHandle, "CREATE TABLE IF NOT EXISTS custom_entries (w TEXT PRIMARY KEY NOT NULL, tr TEXT NOT NULL) WITHOUT ROWID;", nil, nil, nil)
             customDB = cHandle
+            cachedCustomEntryCount = queryCountLocked(db: cHandle, sql: "SELECT COUNT(*) FROM custom_entries;")
         } else if let cHandle {
             sqlite3_close(cHandle)
         }

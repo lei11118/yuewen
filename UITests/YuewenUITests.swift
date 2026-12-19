@@ -82,21 +82,31 @@ final class YuewenUITests: XCTestCase {
         let dictBtn = app.buttons["home.dictionaryBtn"]
         if dictBtn.waitForExistence(timeout: 3.0) {
             dictBtn.tap()
-            let financePack = app.buttons["dict.pack.finance"]
-            XCTAssertTrue(financePack.waitForExistence(timeout: 3.0), "Finance dictionary pack button must exist")
-            financePack.tap()
+            let financeChip = app.buttons["dict.chip.finance"]
+            if financeChip.waitForExistence(timeout: 3.0) {
+                financeChip.tap()
+            } else {
+                let financePack = app.buttons["dict.pack.finance"]
+                XCTAssertTrue(financePack.waitForExistence(timeout: 3.0), "Finance dictionary pack button must exist")
+                financePack.tap()
+            }
             let textSearch = app.textFields["dict.searchField"].firstMatch
             if textSearch.waitForExistence(timeout: 2.0) {
                 textSearch.tap()
                 Thread.sleep(forTimeInterval: 0.35)
                 if (textSearch.value(forKey: "hasKeyboardFocus") as? Bool) == true {
                     textSearch.typeText("equity\n")
-                    Thread.sleep(forTimeInterval: 0.35)
+                    Thread.sleep(forTimeInterval: 0.55)
                 }
             }
             attachScreenshot(named: "02c_dictionary_domain_packs")
-            let generalPack = app.buttons["dict.pack.general"]
-            if generalPack.exists && generalPack.isHittable { generalPack.tap() }
+            let generalChip = app.buttons["dict.chip.general"]
+            if generalChip.exists && generalChip.isHittable {
+                generalChip.tap()
+            } else {
+                let generalPack = app.buttons["dict.pack.general"]
+                if generalPack.exists && generalPack.isHittable { generalPack.tap() }
+            }
             let closeDict = app.descendants(matching: .any)["dictionary.closeBtn"].firstMatch
             if closeDict.waitForExistence(timeout: 2.0) { closeDict.tap() }
             Thread.sleep(forTimeInterval: 0.25)
