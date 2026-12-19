@@ -122,14 +122,13 @@ public final class SystemTranslationBridge: ObservableObject, DirectTranslationP
 
         while let job = popNextJob(matchingSource: srcID, target: tgtID) {
             do {
-                if job.texts.count == 1, let single = job.texts.first {
-                    let response = try await session.translate(single)
-                    job.continuation.resume(returning: [response.targetText])
-                } else {
-                    let requests = job.texts.map { TranslationSession.Request(sourceText: $0) }
-                    let responses = try await session.translations(from: requests)
-                    job.continuation.resume(returning: responses.map(\.targetText))
+                var translatedTexts: [String] = []
+                translatedTexts.reserveCapacity(job.texts.count)
+                for text in job.texts {
+                    let response = try await session.translate(text)
+                    translatedTexts.append(response.targetText)
                 }
+                job.continuation.resume(returning: translatedTexts)
             } catch {
                 job.continuation.resume(throwing: error)
             }

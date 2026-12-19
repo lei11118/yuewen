@@ -85,17 +85,20 @@ final class YuewenUITests: XCTestCase {
             let financePack = app.buttons["dict.pack.finance"]
             XCTAssertTrue(financePack.waitForExistence(timeout: 3.0), "Finance dictionary pack button must exist")
             financePack.tap()
-            let searchField = app.descendants(matching: .any)["dict.searchField"].firstMatch
-            if searchField.waitForExistence(timeout: 2.0) {
-                searchField.tap()
-                searchField.typeText("equity")
+            let textSearch = app.textFields["dict.searchField"].firstMatch
+            if textSearch.waitForExistence(timeout: 2.0) {
+                textSearch.tap()
                 Thread.sleep(forTimeInterval: 0.35)
+                if (textSearch.value(forKey: "hasKeyboardFocus") as? Bool) == true {
+                    textSearch.typeText("equity\n")
+                    Thread.sleep(forTimeInterval: 0.35)
+                }
             }
             attachScreenshot(named: "02c_dictionary_domain_packs")
             let generalPack = app.buttons["dict.pack.general"]
-            if generalPack.exists { generalPack.tap() }
+            if generalPack.exists && generalPack.isHittable { generalPack.tap() }
             let closeDict = app.descendants(matching: .any)["dictionary.closeBtn"].firstMatch
-            if closeDict.exists { closeDict.tap() }
+            if closeDict.waitForExistence(timeout: 2.0) { closeDict.tap() }
             Thread.sleep(forTimeInterval: 0.25)
         }
 

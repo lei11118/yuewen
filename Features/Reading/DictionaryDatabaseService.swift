@@ -58,7 +58,7 @@ public enum TranslationSanitizer {
         var result: [String] = []
         var seen = Set<String>()
         for item in rawPieces {
-            var clean = replacingMatches(posRegex, in: item, with: "")
+            let clean = replacingMatches(posRegex, in: item, with: "")
                 .replacingOccurrences(of: "(", with: "")
                 .replacingOccurrences(of: ")", with: "")
                 .replacingOccurrences(of: "（", with: "")
@@ -460,7 +460,8 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
                 return size.intValue < 1_000_000
             }()
 
-            if needsUnpack, let compressed = try? NSData(contentsOf: bundledURL) {
+            if needsUnpack, let compressedData = try? Data(contentsOf: bundledURL) {
+            let compressed = compressedData as NSData
                 if let plain = try? compressed.decompressed(using: .zlib) as Data {
                     let tempURL = workingDirectory.appendingPathComponent("yuewen_dicts_v1.tmp.sqlite")
                     try? FileManager.default.removeItem(at: tempURL)
