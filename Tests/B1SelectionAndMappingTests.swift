@@ -289,13 +289,15 @@ final class B1SelectionAndMappingTests: XCTestCase {
         let extractor = DocumentTextExtractor(ocrService: spyOCR)
         let diag = DiagnosticsTracker()
 
-        let nativeLayer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "pua-native", pageIndex: 0, diagnostics: diag))
+        let rawNativeLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "pua-native", pageIndex: 0, diagnostics: diag)
+        let nativeLayer = try XCTUnwrap(rawNativeLayer)
         XCTAssertEqual(nativeLayer.sourceKind, .nativePDF)
         XCTAssertEqual(diag.ocrInvocationCount, 0)
         let callsBeforeForce = await spyOCR.callCount
         XCTAssertEqual(callsBeforeForce, 0)
 
-        let forcedLayer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "pua-native", pageIndex: 0, forceOCR: true, diagnostics: diag))
+        let rawForcedLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "pua-native", pageIndex: 0, forceOCR: true, diagnostics: diag)
+        let forcedLayer = try XCTUnwrap(rawForcedLayer)
         XCTAssertEqual(forcedLayer.sourceKind, .visionOCR)
         let callsAfterForce = await spyOCR.callCount
         XCTAssertEqual(callsAfterForce, 1)
