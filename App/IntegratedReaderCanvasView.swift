@@ -996,6 +996,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             pendingRestorePage = parent.restorePageIndex
             lastFreePanInsetSize = .zero
             isProgrammaticNavigation = true
+            if pdfView.bounds.width > 20 && pdfView.bounds.height > 20 {
+                performPendingInitialFitIfReady(on: pdfView)
+            }
             Task { @MainActor [weak self, weak pdfView] in
                 try? await Task.sleep(nanoseconds: 45_000_000)
                 guard let self, let pdfView else { return }
@@ -1025,9 +1028,11 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                 }
                 pdfView.scaleFactor = targetScale
                 pdfView.layoutDocumentView()
-                if let targetPage = pendingRestorePage,
-                   let page = doc.page(at: max(0, min(doc.pageCount - 1, targetPage))) {
-                    pdfView.go(to: page)
+                // 首次打开显式定位到目标页（默认第 1 页）顶部，避免 scaleFactor 放大时围绕双页中缝跳到第 2 页
+                let targetIdx = max(0, min(doc.pageCount - 1, pendingRestorePage ?? 0))
+                if let page = doc.page(at: targetIdx) {
+                    let media = page.bounds(for: .mediaBox)
+                    pdfView.go(to: PDFDestination(page: page, at: CGPoint(x: media.minX, y: media.maxY)))
                 }
                 pendingRestoreZoom = nil
                 pendingRestorePage = nil

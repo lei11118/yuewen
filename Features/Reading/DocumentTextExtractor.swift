@@ -577,8 +577,8 @@ public final class DocumentTextExtractor {
         let hasInternalUpper = chars.dropFirst().contains(where: \.isUppercase)
         if hasInternalUpper { return [fragment] }
 
-        // 原词本身已在开源大词典/词形表中，直接原样保留
-        if dictionaryService.lookup(wordOrPhrase: text, pack: .general) != nil {
+        // 原词本身已在开源大词典/词形表中（精确匹配，不含启发式词干猜测），直接原样保留
+        if dictionaryService.containsExactWordOrLemma(text) {
             return [fragment]
         }
 
@@ -604,7 +604,7 @@ public final class DocumentTextExtractor {
                 if len == 1 {
                     guard piece == "a" || piece == "i" else { continue }
                 }
-                guard dictionaryService.lookup(wordOrPhrase: piece, pack: .general) != nil else { continue }
+                guard dictionaryService.containsExactWordOrLemma(piece) else { continue }
                 // 偏向较长真实词、轻度惩罚碎片化单/双字母切分
                 let pieceScore = Double(len * len) - 1.25 - (len == 1 ? 2.2 : 0.0)
                 let cand = dp[start] + pieceScore

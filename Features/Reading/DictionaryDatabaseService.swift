@@ -261,6 +261,19 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         return hitMain
     }
 
+    /// 精确词表/词形命中检测（不启用启发式去后缀 `ruleStems`，专用于粘连分词 DP 防止如 `placest` 误判为 `place`）。
+    public func containsExactWordOrLemma(_ raw: String) -> Bool {
+        let key = normalizeKey(raw)
+        guard !key.isEmpty else { return false }
+        lock.lock()
+        ensureOpenLocked()
+        let hit = queryCustomSingleLocked(key: key) != nil
+            || queryEntryRowLocked(key: key) != nil
+            || queryLemmaLocked(form: key) != nil
+        lock.unlock()
+        return hit
+    }
+
     public func searchEntries(keyword rawQuery: String, pack: DictionaryPackKind = .general, limit: Int = 50) -> [(word: String, translation: String)] {
         let q = normalizeKey(rawQuery)
         guard !q.isEmpty else { return [] }
