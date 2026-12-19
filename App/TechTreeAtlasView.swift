@@ -1068,7 +1068,7 @@ public struct TechTreeAtlasView: View {
 
 // MARK: - 隔离星图渲染层（仅在图数据/状态变化时重绘，保障拖曳与缩放 60/120fps）
 
-private struct TechTreeStarMapContentView: View, Equatable {
+private struct TechTreeStarMapContentView: View, @MainActor Equatable {
     let graph: TechTreeGraph
     let snapshot: TechTreeLayoutSnapshot
     let masteredIDs: Set<String>
@@ -1084,7 +1084,10 @@ private struct TechTreeStarMapContentView: View, Equatable {
     let onSelectNode: (String) -> Void
 
     static func == (lhs: TechTreeStarMapContentView, rhs: TechTreeStarMapContentView) -> Bool {
-        lhs.snapshot == rhs.snapshot
+        lhs.graph.id == rhs.graph.id
+            && lhs.graph.revision == rhs.graph.revision
+            && lhs.graph.nodes.count == rhs.graph.nodes.count
+            && lhs.snapshot == rhs.snapshot
             && lhs.masteredIDs == rhs.masteredIDs
             && lhs.inProgressIDs == rhs.inProgressIDs
             && lhs.bookmarkedIDs == rhs.bookmarkedIDs

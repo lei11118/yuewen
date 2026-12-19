@@ -546,6 +546,10 @@ public final class ViewportContextTranslator {
             .filter { !$0.isEmpty && cachedTranslation(forSentence: $0, targetLanguage: targetLanguage) == nil }
         guard !uncached.isEmpty else { return }
 
+        let pageIndicesBySentence = Dictionary(
+            visibleSentences.map { (normalizeSentence($0.sentence), $0.pageIndex) },
+            uniquingKeysWith: { first, _ in first }
+        )
         viewportGeneration &+= 1
         let gen = viewportGeneration
         viewportTask?.cancel()
@@ -555,10 +559,7 @@ public final class ViewportContextTranslator {
             await self.translateVisibleSentencesBatch(
                 uncached,
                 documentFingerprint: documentFingerprint,
-                pageIndicesBySentence: Dictionary(
-                    visibleSentences.map { (normalizeSentence($0.sentence), $0.pageIndex) },
-                    uniquingKeysWith: { first, _ in first }
-                ),
+                pageIndicesBySentence: pageIndicesBySentence,
                 targetLanguage: targetLanguage
             )
         }

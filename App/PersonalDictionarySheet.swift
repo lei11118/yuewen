@@ -2,6 +2,13 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private struct LiveDictionaryHit: Identifiable, Sendable {
+    let word: String
+    let translation: String
+    let details: StructuredDictionaryDetails?
+    var id: String { word }
+}
+
 /// 跃文 R2/R5 · 精装双色词汇索引卡与多领域词典分库管理面板：
 /// - 专业词典库：支持在 7 套开源多领域大词典间一键切换，后台异步实时查词与结构化词条预览，支持导入自定义 CSV/JSON 词表；
 /// - 个人生词本：双色词汇索引卡陈列 + 「生词书摘遮挡自测」巧思，随词呈现语境例句与个人笔记，彻底告别原生灰白表单质感。
@@ -17,13 +24,6 @@ struct PersonalDictionarySheet: View {
             case .saved: return "个人生词本"
             }
         }
-    }
-
-    private struct LiveDictionaryHit: Identifiable {
-        let word: String
-        let translation: String
-        let details: StructuredDictionaryDetails?
-        var id: String { word }
     }
 
     @Bindable var model: PrototypeWorkspaceModel

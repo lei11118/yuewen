@@ -418,6 +418,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             throw NSError(domain: "DictionaryDatabaseService", code: 1, userInfo: [NSLocalizedDescriptionKey: "未识别到有效的英汉词条格式（支持 JSON 或 CSV/TSV）。"])
         }
 
+        let finalPairs = pairs
         return lock.withLock {
             ensureOpenLocked()
             guard let cdb = customDB else {
@@ -427,7 +428,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             let sql = "INSERT OR REPLACE INTO custom_entries (w, tr) VALUES (?, ?);"
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(cdb, sql, -1, &stmt, nil) == SQLITE_OK {
-                for (w, tr) in pairs {
+                for (w, tr) in finalPairs {
                     sqlite3_reset(stmt)
                     sqlite3_bind_text(stmt, 1, w, -1, dictSqliteTransient)
                     sqlite3_bind_text(stmt, 2, tr, -1, dictSqliteTransient)
@@ -438,7 +439,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             sqlite3_exec(cdb, "COMMIT;", nil, nil, nil)
             cachedCustomEntryCount = queryCountLocked(db: cdb, sql: "SELECT COUNT(*) FROM custom_entries;")
             hotLookupCache.removeAll()
-            return pairs.count
+            return finalPairs.count
         }
     }
 

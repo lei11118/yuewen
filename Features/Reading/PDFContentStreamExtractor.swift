@@ -530,7 +530,7 @@ private final class StreamScanContext {
             return
         }
 
-        let streamID = Int(bitPattern: UnsafeRawPointer(xobjStream))
+        let streamID = Int(bitPattern: UnsafeRawPointer(xobjStream.rawValue))
         guard !activeFormStreams.contains(streamID) else { return }
         activeFormStreams.insert(streamID)
         formDepth += 1
@@ -576,7 +576,7 @@ private final class StreamScanContext {
             }
         }
 
-        let effectiveRes = resourceStack.last
+        guard let effectiveRes = resourceStack.last else { return }
         let parentStream = CGPDFScannerGetContentStream(parentScanner)
         let formStream = CGPDFContentStreamCreateWithStream(xobjStream, effectiveRes, parentStream)
 
@@ -604,7 +604,7 @@ private final class StreamScanContext {
             if CGPDFDictionaryGetDictionary(resDict, "Font", &fontsDict), let fontsDict {
                 var fontDict: CGPDFDictionaryRef?
                 if CGPDFDictionaryGetDictionary(fontsDict, name, &fontDict), let fontDict {
-                    let key = Int(bitPattern: UnsafeRawPointer(fontDict))
+                    let key = Int(bitPattern: UnsafeRawPointer(fontDict.rawValue))
                     if let cached = fontCache[key] {
                         return cached
                     }
