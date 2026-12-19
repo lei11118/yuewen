@@ -133,10 +133,27 @@ public final class RangeSelectionEngine {
             selectedReading.append(piece)
         }
 
-        let sentenceRange = expandedRange(for: normalizedRange, unit: .sentence, in: layer.normalizedText)
-        let sentenceText = sentenceRange.substring(in: layer.normalizedText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawSentenceRange = expandedRange(for: normalizedRange, unit: .sentence, in: layer.normalizedText)
+        let rawSentenceText = rawSentenceRange.substring(in: layer.normalizedText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let sentenceText: String
+        if rawSentenceText.count > 240, let swiftTarget = normalizedRange.toSwiftRange(in: layer.normalizedText) {
+            // 针对无句号的密集目录/表格页，截取选中词所在最近子句（±95 字符，并按词边界对齐），避免把整页糊进「原文上下文」且不截断首尾单词
+            let text = layer.normalizedText
+            var startIdx = text.index(swiftTarget.lowerBound, offsetBy: -95, limitedBy: text.startIndex) ?? text.startIndex
+            var endIdx = text.index(swiftTarget.upperBound, offsetBy: 95, limitedBy: text.endIndex) ?? text.endIndex
+            if startIdx > text.startIndex, let nextSpace = text[startIdx..<swiftTarget.lowerBound].firstIndex(where: { $0.isWhitespace }) {
+                startIdx = text.index(after: nextSpace)
+            }
+            if endIdx < text.endIndex, let prevSpace = text[swiftTarget.upperBound..<endIdx].lastIndex(where: { $0.isWhitespace }) {
+                endIdx = prevSpace
+            }
+            let clipped = String(text[startIdx..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            sentenceText = clipped.isEmpty ? rawSentenceText : clipped
+        } else {
+            sentenceText = rawSentenceText
+        }
 
-        let paragraphRange = expandedWindow(around: sentenceRange, maxChars: 600, in: layer.normalizedText)
+        let paragraphRange = expandedWindow(around: rawSentenceRange, maxChars: 600, in: layer.normalizedText)
         let paragraphText = paragraphRange.substring(in: layer.normalizedText).trimmingCharacters(in: .whitespacesAndNewlines)
 
         revisionCounter += 1

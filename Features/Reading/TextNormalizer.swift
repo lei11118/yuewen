@@ -24,37 +24,90 @@ public struct RawTextFragment: Hashable, Sendable {
 /// 负责视觉行聚类、双栏/多栏阅读顺序恢复、以及 Reading -> Normalized 双向偏移表构造。
 public enum TextNormalizer {
 
-    /// 将同一页上无序或分栏的原始片段恢复为符合阅读习惯的视觉行列表。
+    /// 将同一页上无序、分栏或表格多列的原始片段恢复为符合阅读习惯的视觉行列表（支持 2/3/4 栏自动识别）。
     public static func restoreReadingLines(from fragments: [RawTextFragment], pageWidth: CGFloat) -> [[RawTextFragment]] {
         let nonEmpty = fragments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !nonEmpty.isEmpty else { return [] }
 
-        // 先尝试检测是否存在双栏分界沟槽（例如学术论文双栏排版）。
-        if let splitX = detectTwoColumnSplitX(fragments: nonEmpty, pageWidth: pageWidth) {
-            let leftFragments = nonEmpty.filter { $0.bounds.cgRect.midX < splitX && $0.bounds.width < pageWidth * 0.65 }
-            let rightFragments = nonEmpty.filter { $0.bounds.cgRect.midX >= splitX && $0.bounds.width < pageWidth * 0.65 }
-            let fullWidthFragments = nonEmpty.filter { $0.bounds.width >= pageWidth * 0.65 }
+        // 检测所有垂直空白栏沟槽（同时兼容双栏论文与 3~4 栏目录表格，如 Cambridge IELTS 目录页）
+        let splitXs = detectMultiColumnSplitXs(fragments: nonEmpty, pageWidth: pageWidth)
+        if !splitXs.isEmpty {
+            let maxColFragWidth = pageWidth * (splitXs.count == 1 ? 0.65 : 0.48)
+            let columnFrags = nonEmpty.filter { $0.bounds.width < maxColFragWidth }
+            let bannerFrags = nonEmpty.filter { $0.bounds.width >= maxColFragWidth }
 
-            if leftFragments.count >= 2 && rightFragments.count >= 2 {
-                let colTopY = max(
-                    leftFragments.map(\.bounds.cgRect.maxY).max() ?? 0,
-                    rightFragments.map(\.bounds.cgRect.maxY).max() ?? 0
-                )
-                let colBottomY = min(
-                    leftFragments.map(\.bounds.cgRect.minY).min() ?? 0,
-                    rightFragments.map(\.bounds.cgRect.minY).min() ?? 0
-                )
-                let topBanners = fullWidthFragments.filter { $0.bounds.cgRect.midY > colTopY }
-                let bottomFooters = fullWidthFragments.filter { $0.bounds.cgRect.midY < colBottomY }
+            var buckets = Array(repeating: [RawTextFragment](), count: splitXs.count + 1)
+            for frag in columnFrags {
+                let mid = frag.bounds.cgRect.midX
+                var colIdx = splitXs.count
+                for (i, sx) in splitXs.enumerated() where mid < sx {
+                    colIdx = i
+                    break
+                }
+                buckets[colIdx].append(frag)
+            }
 
-                return groupIntoLines(topBanners)
-                    + groupIntoLines(leftFragments)
-                    + groupIntoLines(rightFragments)
-                    + groupIntoLines(bottomFooters)
+            let populated = buckets.filter { $0.count >= 2 }
+            if populated.count >= 2 {
+                let colTopY = columnFrags.map(\.bounds.cgRect.maxY).max() ?? 0
+                let colBottomY = columnFrags.map(\.bounds.cgRect.minY).min() ?? 0
+                let topBanners = bannerFrags.filter { $0.bounds.cgRect.midY > colTopY }
+                let bottomFooters = bannerFrags.filter { $0.bounds.cgRect.midY < colBottomY }
+                var ordered = groupIntoLines(topBanners)
+                for bucket in buckets where !bucket.isEmpty {
+                    ordered.append(contentsOf: groupIntoLines(bucket))
+                }
+                ordered.append(contentsOf: groupIntoLines(bottomFooters))
+                return ordered
             }
         }
 
         return groupIntoLines(nonEmpty)
+    }
+
+    private static func detectMultiColumnSplitXs(fragments: [RawTextFragment], pageWidth: CGFloat) -> [CGFloat] {
+        guard pageWidth > 140 else { return [] }
+        let bucketCount = 60
+        let bucketWidth = pageWidth / CGFloat(bucketCount)
+        var histogram = [Int](repeating: 0, count: bucketCount)
+
+        for frag in fragments {
+            if frag.bounds.width >= pageWidth * 0.45 { continue }
+            let startB = max(0, min(bucketCount - 1, Int(frag.bounds.x / bucketWidth)))
+            let endB = max(0, min(bucketCount - 1, Int((frag.bounds.x + frag.bounds.width) / bucketWidth)))
+            for b in startB...endB {
+                histogram[b] += 1
+            }
+        }
+
+        let minGapWidth = max(14.0, pageWidth * 0.022)
+        var candidates: [CGFloat] = []
+        var curStart: Int?
+        for b in 0..<bucketCount {
+            if histogram[b] == 0 {
+                if curStart == nil { curStart = b }
+            } else if let start = curStart {
+                let x0 = CGFloat(start) * bucketWidth
+                let x1 = CGFloat(b) * bucketWidth
+                let mid = (x0 + x1) * 0.5
+                if (x1 - x0) >= minGapWidth, mid > pageWidth * 0.16, mid < pageWidth * 0.84 {
+                    candidates.append(mid)
+                }
+                curStart = nil
+            }
+        }
+
+        guard !candidates.isEmpty else { return [] }
+        let rows = groupIntoLines(fragments)
+        let verified = candidates.filter { sx in
+            let parallelRows = rows.filter { row in
+                let hasLeft = row.contains { $0.bounds.cgRect.maxX <= sx && $0.bounds.width < pageWidth * 0.55 }
+                let hasRight = row.contains { $0.bounds.cgRect.minX >= sx && $0.bounds.width < pageWidth * 0.55 }
+                return hasLeft && hasRight
+            }.count
+            return parallelRows >= 2
+        }
+        return Array(verified.prefix(3))
     }
 
     /// 构造完整的三层文本映射快照（Original / Reading / Normalized）。
@@ -237,68 +290,8 @@ public enum TextNormalizer {
 
     // MARK: - Private Helpers
 
-    private static func detectTwoColumnSplitX(fragments: [RawTextFragment], pageWidth: CGFloat) -> CGFloat? {
-        guard pageWidth > 100 else { return nil }
-        let midLow = pageWidth * 0.38
-        let midHigh = pageWidth * 0.62
-        let bucketCount = 40
-        let bucketWidth = pageWidth / CGFloat(bucketCount)
-        var histogram = [Int](repeating: 0, count: bucketCount)
-
-        for frag in fragments {
-            // 忽略跨越页面大半宽度的通栏标题
-            if frag.bounds.width >= pageWidth * 0.60 { continue }
-            let startBucket = max(0, min(bucketCount - 1, Int(frag.bounds.x / bucketWidth)))
-            let endBucket = max(0, min(bucketCount - 1, Int((frag.bounds.x + frag.bounds.width) / bucketWidth)))
-            for b in startBucket...endBucket {
-                histogram[b] += 1
-            }
-        }
-
-        var bestStart: Int?
-        var bestLen = 0
-        var curStart: Int?
-        for b in 0..<bucketCount {
-            let centerX = (CGFloat(b) + 0.5) * bucketWidth
-            let inMiddleBand = centerX >= midLow && centerX <= midHigh
-            if histogram[b] == 0 && inMiddleBand {
-                if curStart == nil { curStart = b }
-            } else {
-                if let start = curStart {
-                    let len = b - start
-                    if len > bestLen {
-                        bestLen = len
-                        bestStart = start
-                    }
-                    curStart = nil
-                }
-            }
-        }
-        if let start = curStart {
-            let len = bucketCount - start
-            if len > bestLen {
-                bestLen = len
-                bestStart = start
-            }
-        }
-
-        guard let gutterStart = bestStart, CGFloat(bestLen) * bucketWidth >= 16.0 else {
-            return nil
-        }
-        let splitX = (CGFloat(gutterStart) + CGFloat(bestLen) * 0.5) * bucketWidth
-
-        // 严格校验：必须至少存在 2 个不同 Y 行同时包含分界线左侧与右侧片段，防止单栏短行被误判为双栏
-        let rows = groupIntoLines(fragments)
-        let parallelColumnRowCount = rows.filter { row in
-            let hasLeft = row.contains { $0.bounds.cgRect.maxX <= splitX && $0.bounds.width < pageWidth * 0.60 }
-            let hasRight = row.contains { $0.bounds.cgRect.minX >= splitX && $0.bounds.width < pageWidth * 0.60 }
-            return hasLeft && hasRight
-        }.count
-
-        guard parallelColumnRowCount >= 2 else {
-            return nil
-        }
-        return splitX
+    private static func isGluedPunctuationPairInternal(_ prev: String, _ next: String) -> Bool {
+        isGluedPunctuationPair(prev: prev, next: next)
     }
 
     /// 判定相邻字符是否属于天然紧贴的标点/撇号边界（避免给 `position.`、`(Figure 5.20).`、`we’re` 插入多余空格）。

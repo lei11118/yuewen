@@ -230,6 +230,18 @@ public final class PrototypeWorkspaceModel {
         didSet { arcController.currentInkHex = brushHexColor }
     }
     public var baseStrokeWidth: CGFloat = 2.4
+    public var eraserMode: EraserMode = .partial {
+        didSet {
+            guard shouldPersistDefaults else { return }
+            UserDefaults.standard.set(eraserMode.rawValue, forKey: Self.keyEraserMode)
+        }
+    }
+    public var eraserScreenRadius: CGFloat = 18.0 {
+        didSet {
+            guard shouldPersistDefaults else { return }
+            UserDefaults.standard.set(Double(eraserScreenRadius), forKey: Self.keyEraserRadius)
+        }
+    }
     public var gesturePreferences: PencilGesturePreferences = PencilGesturePreferences()
     public var canvasRevisionToken: Int = 0
     public var rulerState = PhysicalRulerState()
@@ -285,10 +297,19 @@ public final class PrototypeWorkspaceModel {
         ("琥珀", "#D99B16")
     ]
 
+    private static let keyEraserMode = "yuewen.eraser_mode.v1"
+    private static let keyEraserRadius = "yuewen.eraser_radius.v1"
+
     public static let availableStrokeWeights: [(name: String, width: CGFloat)] = [
         ("细", 1.6),
         ("中", 2.4),
         ("粗", 3.6)
+    ]
+
+    public static let availableEraserSizes: [(name: String, radius: CGFloat)] = [
+        ("小", 10.0),
+        ("中", 18.0),
+        ("大", 32.0)
     ]
 
     #if canImport(Translation)
@@ -336,6 +357,14 @@ public final class PrototypeWorkspaceModel {
             self.readerCustomBackdropFileName = storedPrefs.readerCustomBackdropFileName
             self.readerBackdropFrostDensity = storedPrefs.readerBackdropFrostDensity
             self.defaultExportFolderName = AppPreferencesStore.defaultExportFolderDisplayName()
+            if let rawEraser = UserDefaults.standard.string(forKey: Self.keyEraserMode),
+               let parsedEraser = EraserMode(rawValue: rawEraser) {
+                self.eraserMode = parsedEraser
+            }
+            let savedR = UserDefaults.standard.double(forKey: Self.keyEraserRadius)
+            if savedR >= 6.0 && savedR <= 64.0 {
+                self.eraserScreenRadius = CGFloat(savedR)
+            }
         }
         syncActiveThemePalette()
 
@@ -1024,7 +1053,16 @@ public final class PrototypeWorkspaceModel {
         cachedPDFDocument = doc
         textExtractor.invalidateCache(documentFingerprint: currentDocumentFingerprint, pageIndex: activePageIndex)
         ocrCorrectionsByPage.removeValue(forKey: activePageIndex)
-        await loadPageLayer(pageIndex: activePageIndex)
+        let layer = await textExtractor.pageTextLayer(
+            for: doc,
+            documentFingerprint: currentDocumentFingerprint,
+            pageIndex: activePageIndex,
+            recognitionLanguages: ocrLanguages,
+            forceOCR: true,
+            diagnostics: diagnostics
+        )
+        currentPageLayer = layer
+        showSelectionBanner("已使用高精度 OCR 重提取第 \(activePageIndex + 1) 页")
     }
 
     public func clearOCRCorrectionForCurrentPage() {
@@ -1116,6 +1154,8 @@ public final class PrototypeWorkspaceModel {
 
     @ObservationIgnored
     private var hoverLookupToken: Int = 0
+    @ObservationIgnored
+    private var translationRequestToken: Int = 0
 
     public func setActiveDictionaryPack(_ pack: DictionaryPackKind) {
         activeDictionaryPack = pack
@@ -1363,15 +1403,29 @@ public final class PrototypeWorkspaceModel {
 
     public func translateCurrentSelection() async {
         guard let selection = activeSelection else { return }
-        isTranslating = true
-        translationErrorMessage = nil
-        defer { isTranslating = false }
-
+        translationRequestToken &+= 1
+        let reqToken = translationRequestToken
         let detectedSource = sourceLanguageOverride == "auto"
             ? ContextTranslationEngine.detectLanguageCode(for: selection.selectedNormalizedText)
             : sourceLanguageOverride
         let context = ContextTranslationEngine.extractDeterministicContext(from: selection)
         let glossaryHints = translationEngine.matchingGlossaryHints(for: selection)
+
+        // 0ms 即时兜底：立刻展示离线多领域词典/逐词对照结果，彻底杜绝「解析语境释义中…」无限转圈
+        translationResult = Self.cleanOfflineSelectionTranslation(
+            for: selection,
+            targetLanguage: targetLanguage,
+            savedEntries: translationEngine.savedEntries,
+            pack: activeDictionaryPack,
+            dictionaryService: dictionaryService
+        )
+        translationErrorMessage = nil
+        isTranslating = true
+        defer {
+            if reqToken == translationRequestToken {
+                isTranslating = false
+            }
+        }
 
         let request = ContextTranslationRequest(
             selectionRevision: selection.selectionRevision,
@@ -1390,7 +1444,7 @@ public final class PrototypeWorkspaceModel {
                     engineKind: engineKind,
                     openAIConfig: openAIConfig
                 )
-                if selection.selectionRevision == activeSelection?.selectionRevision {
+                if reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision {
                     translationResult = result
                     translationErrorMessage = nil
                 }
@@ -1404,12 +1458,14 @@ public final class PrototypeWorkspaceModel {
                 documentFingerprint: selection.documentFingerprint,
                 pageIndex: selection.pageIndex
             )
+            guard reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision else { return }
+
             let directTranslation = try? await translationEngine.translate(
                 request: request,
                 engineKind: .systemAppleTranslation,
                 openAIConfig: openAIConfig
             )
-            guard selection.selectionRevision == activeSelection?.selectionRevision else { return }
+            guard reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision else { return }
 
             let isWordOrPhrase = (selection.granularity == .word || selection.granularity == .phrase || !selection.selectedNormalizedText.contains(" "))
             if isWordOrPhrase {
@@ -1469,27 +1525,9 @@ public final class PrototypeWorkspaceModel {
                     elapsedMs: 0.4
                 )
                 translationErrorMessage = nil
-            } else {
-                translationResult = Self.cleanOfflineSelectionTranslation(
-                    for: selection,
-                    targetLanguage: targetLanguage,
-                    savedEntries: translationEngine.savedEntries,
-                    pack: activeDictionaryPack,
-                    dictionaryService: dictionaryService
-                )
-                translationErrorMessage = nil
             }
         } catch {
-            if selection.selectionRevision == activeSelection?.selectionRevision {
-                translationResult = Self.cleanOfflineSelectionTranslation(
-                    for: selection,
-                    targetLanguage: targetLanguage,
-                    savedEntries: translationEngine.savedEntries,
-                    pack: activeDictionaryPack,
-                    dictionaryService: dictionaryService
-                )
-                translationErrorMessage = nil
-            }
+            // 保留已即时显示的离线释义，不覆盖成空白错误
         }
     }
 
@@ -1500,24 +1538,51 @@ public final class PrototypeWorkspaceModel {
         pack: DictionaryPackKind,
         dictionaryService: DictionaryDatabaseService
     ) -> ContextTranslationResult {
+        let trimmed = selection.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let dual = HoverLookupEngine.dualMeanings(
-            for: selection.selectedNormalizedText,
+            for: trimmed,
             contextSentence: selection.contextSentence,
             savedEntries: savedEntries,
             dictionaryPack: pack,
             dictionaryService: dictionaryService
         )
+        var primary = dual.contextMeaning
+        var sense: String? = dual.dictionarySummary
+
+        let words = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if words.count >= 2 && dictionaryService.lookup(wordOrPhrase: trimmed, pack: pack) == nil {
+            let glossParts: [String] = words.compactMap { rawWord in
+                let clean = rawWord.trimmingCharacters(in: .punctuationCharacters)
+                guard !clean.isEmpty else { return nil }
+                if let entry = dictionaryService.lookup(wordOrPhrase: clean, pack: pack)
+                    ?? dictionaryService.lookup(wordOrPhrase: clean, pack: .general) {
+                    let g = TranslationSanitizer.pureTranslation(entry.packPrimaryMeaning, maxSegments: 1)
+                    return g.isEmpty ? nil : "\(clean): \(g)"
+                }
+                return nil
+            }
+            if !glossParts.isEmpty {
+                let joined = glossParts.prefix(8).joined(separator: " · ")
+                sense = joined
+                if primary.isEmpty || primary.caseInsensitiveCompare(trimmed) == .orderedSame {
+                    primary = glossParts.prefix(6).map { part in
+                        part.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? part
+                    }.joined(separator: " ")
+                }
+            }
+        }
+
         return ContextTranslationResult(
             selectionRevision: selection.selectionRevision,
             targetText: selection.selectedNormalizedText,
             contextText: selection.contextSentence,
             sourceLanguage: "en",
             targetLanguage: targetLanguage,
-            primaryTranslation: dual.contextMeaning,
+            primaryTranslation: primary,
             partOfSpeech: nil,
             phonetic: nil,
-            senseNote: dual.dictionarySummary,
-            otherMeanings: [dual.dictionarySummary],
+            senseNote: sense,
+            otherMeanings: sense.map { [$0] } ?? [],
             relatedPhrases: [],
             mode: .contextAware,
             engineName: pack.title,
@@ -1646,6 +1711,15 @@ public final class PrototypeWorkspaceModel {
 
     public func addHighlightFromCurrentSelection() {
         guard let sel = activeSelection else { return }
+        let exists = savedHighlights.contains {
+            $0.documentFingerprint == sel.documentFingerprint
+                && $0.pageIndex == sel.pageIndex
+                && $0.normalizedRange == sel.normalizedRange
+        }
+        guard !exists else {
+            showSelectionBanner("该处已有高亮")
+            return
+        }
         let annotation = TextHighlightAnnotation(
             documentFingerprint: sel.documentFingerprint,
             pageIndex: sel.pageIndex,
@@ -1656,6 +1730,7 @@ public final class PrototypeWorkspaceModel {
         savedHighlights.append(annotation)
         canvasRevisionToken += 1
         scheduleAnnotationSave()
+        showSelectionBanner("已高亮标黄原文")
     }
 
     public func saveCurrentTranslationToDictionary(note: String? = nil) {
@@ -1700,6 +1775,13 @@ public final class PrototypeWorkspaceModel {
         strokeEditor.redo()
         onCanvasStrokeMutated()
         canvasRevisionToken += 1
+    }
+
+    public func clearCurrentPageStrokes() {
+        strokeEditor.clearStrokes(onPage: activePageIndex)
+        onCanvasStrokeMutated()
+        canvasRevisionToken += 1
+        showSelectionBanner("已清空第 \(activePageIndex + 1) 页手写（可撤销）")
     }
 
     public func clearAllStrokes() {

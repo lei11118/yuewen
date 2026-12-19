@@ -400,6 +400,68 @@ final class B3StrokeEngineTests: XCTestCase {
         XCTAssertNil(decoded.groupID)
     }
 
+    func testPartialEraserSplitsStrokeAtomicSessionUndoAndPageClear() {
+        let editor = StrokeEditor()
+        let horizontal = StrokeRecord(
+            pageIndex: 0,
+            brush: .neutralPen,
+            baseWidth: 2.0,
+            hexColor: "#1B232E",
+            alpha: 1.0,
+            samples: [
+                RawTouchSample(point: PDFPagePoint(x: 100, y: 200), timestamp: 0.0, force: 0.5),
+                RawTouchSample(point: PDFPagePoint(x: 300, y: 200), timestamp: 0.1, force: 0.5)
+            ]
+        )
+        let otherPageStroke = StrokeRecord(
+            pageIndex: 1,
+            brush: .neutralPen,
+            baseWidth: 2.0,
+            hexColor: "#1E5494",
+            alpha: 1.0,
+            samples: [
+                RawTouchSample(point: PDFPagePoint(x: 100, y: 200), timestamp: 0.2, force: 0.5),
+                RawTouchSample(point: PDFPagePoint(x: 200, y: 200), timestamp: 0.3, force: 0.5)
+            ]
+        )
+        editor.addStroke(horizontal)
+        editor.addStroke(otherPageStroke)
+
+        // 开启单次擦除手势事务：先从中间切开成左右两段，再削掉左端
+        editor.beginEraseSession()
+        XCTAssertTrue(editor.erasePartialStrokes(near: PDFPagePoint(x: 200, y: 200), pageIndex: 0, radius: 16.0))
+        let page0AfterCut = editor.strokes.filter { $0.pageIndex == 0 }.sorted { $0.boundingRect.x < $1.boundingRect.x }
+        XCTAssertEqual(page0AfterCut.count, 2, "局部擦除横线中段应精准切分成左右 2 段独立矢量笔迹")
+        XCTAssertEqual(page0AfterCut[0].samples.last!.x, 183.0, accuracy: 0.6)
+        XCTAssertEqual(page0AfterCut[1].samples.first!.x, 217.0, accuracy: 0.6)
+        XCTAssertEqual(editor.strokes.filter { $0.pageIndex == 1 }.count, 1, "跨页笔迹不得受第 0 页擦除影响")
+
+        XCTAssertTrue(editor.erasePartialStrokes(near: PDFPagePoint(x: 100, y: 200), pageIndex: 0, radius: 16.0))
+        editor.commitEraseSession()
+        let trimmedState = editor.strokes
+        XCTAssertEqual(trimmedState.filter { $0.pageIndex == 0 }.count, 2)
+
+        // 单次撤销必须完整还原整次手势之前未切分的原始笔迹
+        editor.undo()
+        let restoredPage0 = editor.strokes.filter { $0.pageIndex == 0 }
+        XCTAssertEqual(restoredPage0.count, 1)
+        XCTAssertEqual(restoredPage0[0].id, horizontal.id)
+        XCTAssertEqual(restoredPage0[0].samples.first!.x, 100.0, accuracy: 0.01)
+        XCTAssertEqual(restoredPage0[0].samples.last!.x, 300.0, accuracy: 0.01)
+
+        // 单次重做再次恢复整次手势擦除后的结果
+        editor.redo()
+        XCTAssertEqual(editor.strokes.count, trimmedState.count)
+
+        // 清空当前页：仅清空 page 0，不影响 page 1，且可一键撤销恢复
+        editor.clearStrokes(onPage: 0)
+        XCTAssertEqual(editor.strokes.filter { $0.pageIndex == 0 }.count, 0)
+        XCTAssertEqual(editor.strokes.filter { $0.pageIndex == 1 }.count, 1)
+        editor.undo()
+        XCTAssertEqual(editor.strokes.filter { $0.pageIndex == 0 }.count, 2)
+        XCTAssertEqual(editor.strokes.filter { $0.pageIndex == 1 }.count, 1)
+    }
+
     private func pointOnRing(center: CGPoint, angleDeg: CGFloat, radius: CGFloat = ArcPaletteStateMachine.innerRadius) -> CGPoint {
         let rad = angleDeg * .pi / 180.0
         return CGPoint(x: center.x + cos(rad) * radius, y: center.y + sin(rad) * radius)

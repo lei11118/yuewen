@@ -252,6 +252,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
     private(set) var visiblePageIndices: Set<Int> = []
 
     var toolMode: WritingToolMode = .neutralPen
+    var eraserMode: EraserMode = .partial
+    var eraserScreenRadius: CGFloat = 18.0
     var inputPolicy: TouchInputPolicy = .pencilOnly
     var brushHexColor: String = "#1B232E"
     var baseWidth: CGFloat = 2.4
@@ -267,6 +269,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         }
     }
     var onCanvasMutated: (() -> Void)?
+    var onImmediateCanvasRefresh: (() -> Void)?
+    var onEraserCursorChanged: ((CGPoint?, CGFloat) -> Void)?
     var onAdjustSelectionEdge: ((Int, Bool, PDFPagePoint, Bool) -> Void)?
     var onPencilInteractionBegan: (() -> Void)?
     var onPencilInteractionEnded: (() -> Void)?
@@ -332,6 +336,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
     func applyInteractionSettings() {
         for overlay in pageViews.values {
             overlay.pencilCanvasView.toolMode = toolMode
+            overlay.pencilCanvasView.eraserMode = eraserMode
+            overlay.pencilCanvasView.eraserScreenRadius = eraserScreenRadius
             // 书写笔刷由舞台级跨页协调器接管（支持跨越页缝连续一笔画）；橡皮与套索沿用单页精细交互
             let usePerPageCapture = (toolMode == .eraser || toolMode == .lasso)
             overlay.pencilCanvasView.inputPolicy = usePerPageCapture ? inputPolicy : .passThroughToReader
@@ -340,6 +346,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
             overlay.pencilCanvasView.baseStrokeWidth = baseWidth
             overlay.pencilCanvasView.geometryAssistEnabled = geometryAssistEnabled
             overlay.pencilCanvasView.onCanvasMutated = onCanvasMutated
+            overlay.pencilCanvasView.onImmediateCanvasRefresh = onImmediateCanvasRefresh
+            overlay.pencilCanvasView.onEraserCursorChanged = onEraserCursorChanged
             overlay.pencilCanvasView.onInteractionBegan = onPencilInteractionBegan
             overlay.pencilCanvasView.onInteractionEnded = onPencilInteractionEnded
         }
@@ -368,6 +376,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         let canvas = overlay.pencilCanvasView
         canvas.pageMediaBounds = pageBounds
         canvas.toolMode = toolMode
+        canvas.eraserMode = eraserMode
+        canvas.eraserScreenRadius = eraserScreenRadius
         let usePerPageCapture = (toolMode == .eraser || toolMode == .lasso)
         canvas.inputPolicy = usePerPageCapture ? inputPolicy : .passThroughToReader
         canvas.isRenderingDelegatedToStage = delegateRenderingToStage && (toolMode != .lasso)
@@ -375,6 +385,8 @@ public final class CompositeOverlayProvider: NSObject, @MainActor PDFPageOverlay
         canvas.baseStrokeWidth = baseWidth
         canvas.geometryAssistEnabled = geometryAssistEnabled
         canvas.onCanvasMutated = onCanvasMutated
+        canvas.onImmediateCanvasRefresh = onImmediateCanvasRefresh
+        canvas.onEraserCursorChanged = onEraserCursorChanged
         canvas.onInteractionBegan = onPencilInteractionBegan
         canvas.onInteractionEnded = onPencilInteractionEnded
         overlay.highlightView.onAdjustSelectionEdge = onAdjustSelectionEdge
@@ -476,6 +488,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
     public let editor: StrokeEditor
     public let diagnostics: DiagnosticsTracker
     public let toolMode: WritingToolMode
+    public let eraserMode: EraserMode
+    public let eraserScreenRadius: CGFloat
     public let inputPolicy: TouchInputPolicy
     public let brushHexColor: String
     public let baseWidth: CGFloat
@@ -510,6 +524,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         editor: StrokeEditor,
         diagnostics: DiagnosticsTracker,
         toolMode: WritingToolMode,
+        eraserMode: EraserMode = .partial,
+        eraserScreenRadius: CGFloat = 18.0,
         inputPolicy: TouchInputPolicy,
         brushHexColor: String,
         baseWidth: CGFloat,
@@ -543,6 +559,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         self.editor = editor
         self.diagnostics = diagnostics
         self.toolMode = toolMode
+        self.eraserMode = eraserMode
+        self.eraserScreenRadius = eraserScreenRadius
         self.inputPolicy = inputPolicy
         self.brushHexColor = brushHexColor
         self.baseWidth = baseWidth
@@ -605,6 +623,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private var dragStart: (pageIndex: Int, point: PDFPagePoint)?
         private var lastInputPolicy: TouchInputPolicy?
         private var lastToolMode: WritingToolMode?
+        private var lastEraserMode: EraserMode?
+        private var lastEraserScreenRadius: CGFloat?
         private var lastBrushHexColor: String?
         private var lastBaseWidth: CGFloat?
         private var lastGeometryAssist: Bool?
@@ -617,6 +637,10 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         private var hasAppliedScrollRoutingOnce = false
         private var scaleDebounceTask: Task<Void, Never>?
         private var isProgrammaticNavigation = false
+        private var pendingInitialFit = false
+        private var pendingRestoreZoom: Double?
+        private var pendingRestorePage: Int?
+        private var lastFreePanInsetSize: CGSize = .zero
         private var lastEmittedGeometry = StageScreenGeometrySnapshot()
         private var lastViewportSignature: String = ""
 
@@ -646,7 +670,10 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
         static func buildConfiguredPDFView(coordinator: Coordinator) -> PDFView {
             let pdfView = PDFView()
-            pdfView.autoScales = true
+            // 严禁开启 autoScales 自动居中/缩放重算，页面位置与缩放完全交由用户自由掌控
+            pdfView.autoScales = false
+            pdfView.minScaleFactor = 0.25
+            pdfView.maxScaleFactor = 8.0
             pdfView.displayMode = .singlePageContinuous
             pdfView.displayDirection = .vertical
             pdfView.displaysPageBreaks = true
@@ -655,6 +682,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             pdfView.backgroundColor = .clear
             pdfView.isInMarkupMode = true
             pdfView.pageOverlayViewProvider = coordinator.overlayProvider
+            if let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first {
+                scrollView.contentInsetAdjustmentBehavior = .never
+            }
 
             // 双指不冲突的手指双击选词
             let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
@@ -762,6 +792,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             let settingsChanged = isInitialSetup
                 || (lastInputPolicy != newParent.inputPolicy)
                 || (lastToolMode != newParent.toolMode)
+                || (lastEraserMode != newParent.eraserMode)
+                || (lastEraserScreenRadius != newParent.eraserScreenRadius)
                 || (lastBrushHexColor != newParent.brushHexColor)
                 || (lastBaseWidth != newParent.baseWidth)
                 || (lastGeometryAssist != newParent.geometryAssistEnabled)
@@ -803,6 +835,7 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
             if zoomChanged {
                 lastZoomToken = newParent.zoomRequestToken
+                pdfView.autoScales = false
                 if let requestedZoom = newParent.requestedZoomScale {
                     isProgrammaticNavigation = true
                     pdfView.scaleFactor = max(pdfView.minScaleFactor, min(pdfView.maxScaleFactor, requestedZoom))
@@ -814,7 +847,9 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
                     }
                 } else {
                     isProgrammaticNavigation = true
-                    pdfView.autoScales = true
+                    let oneShotFit = max(pdfView.minScaleFactor, min(pdfView.maxScaleFactor, pdfView.scaleFactorForSizeToFit))
+                    pdfView.scaleFactor = oneShotFit
+                    overlayProvider.applyZoomScale(pdfView.scaleFactor)
                     Task { @MainActor [weak self] in
                         try? await Task.sleep(nanoseconds: 160_000_000)
                         self?.isProgrammaticNavigation = false
@@ -825,11 +860,16 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
             if settingsChanged {
                 overlayProvider.toolMode = newParent.toolMode
+                overlayProvider.eraserMode = newParent.eraserMode
+                overlayProvider.eraserScreenRadius = newParent.eraserScreenRadius
                 overlayProvider.inputPolicy = newParent.inputPolicy
                 overlayProvider.brushHexColor = newParent.brushHexColor
                 overlayProvider.baseWidth = newParent.baseWidth
                 overlayProvider.geometryAssistEnabled = newParent.geometryAssistEnabled
                 overlayProvider.onCanvasMutated = newParent.onCanvasMutated
+                overlayProvider.onImmediateCanvasRefresh = { [weak self] in
+                    self?.refreshStageVectorInk()
+                }
                 overlayProvider.onAdjustSelectionEdge = newParent.onAdjustSelectionEdge
                 overlayProvider.applyInteractionSettings()
 
@@ -840,6 +880,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
 
                 lastInputPolicy = newParent.inputPolicy
                 lastToolMode = newParent.toolMode
+                lastEraserMode = newParent.eraserMode
+                lastEraserScreenRadius = newParent.eraserScreenRadius
                 lastBrushHexColor = newParent.brushHexColor
                 lastBaseWidth = newParent.baseWidth
                 lastGeometryAssist = newParent.geometryAssistEnabled
@@ -948,24 +990,70 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         }
 
         private func applyInitialRestoreState(_ parent: IntegratedPDFWorkspaceView, to pdfView: PDFView) {
-            guard let doc = pdfView.document else { return }
+            pdfView.autoScales = false
+            pendingInitialFit = true
+            pendingRestoreZoom = parent.restoreZoomScale
+            pendingRestorePage = parent.restorePageIndex
+            lastFreePanInsetSize = .zero
             isProgrammaticNavigation = true
             Task { @MainActor [weak self, weak pdfView] in
-                try? await Task.sleep(nanoseconds: 60_000_000)
+                try? await Task.sleep(nanoseconds: 45_000_000)
                 guard let self, let pdfView else { return }
-                if let targetScale = parent.restoreZoomScale, targetScale > 0.15 {
-                    pdfView.scaleFactor = max(pdfView.minScaleFactor, min(pdfView.maxScaleFactor, targetScale))
-                    self.overlayProvider.applyZoomScale(pdfView.scaleFactor)
-                }
-                if let targetPage = parent.restorePageIndex, let page = doc.page(at: max(0, min(doc.pageCount - 1, targetPage))) {
-                    pdfView.go(to: page)
-                }
-                self.overlayProvider.applyZoomScale(pdfView.scaleFactor)
+                self.performPendingInitialFitIfReady(on: pdfView)
                 try? await Task.sleep(nanoseconds: 140_000_000)
                 self.isProgrammaticNavigation = false
                 self.overlayProvider.applyZoomScale(pdfView.scaleFactor)
                 self.emitScreenGeometrySnapshot()
                 self.refreshStageVectorInk()
+            }
+        }
+
+        func performPendingInitialFitIfReady(on pdfView: PDFView) {
+            guard let doc = pdfView.document,
+                  pdfView.bounds.width > 20,
+                  pdfView.bounds.height > 20 else {
+                return
+            }
+            pdfView.autoScales = false
+            if pendingInitialFit {
+                pendingInitialFit = false
+                let targetScale: CGFloat
+                if let savedZoom = pendingRestoreZoom, savedZoom > 0.15 {
+                    targetScale = max(pdfView.minScaleFactor, min(pdfView.maxScaleFactor, savedZoom))
+                } else {
+                    targetScale = max(0.35, min(3.5, pdfView.scaleFactorForSizeToFit))
+                }
+                pdfView.scaleFactor = targetScale
+                pdfView.layoutDocumentView()
+                if let targetPage = pendingRestorePage,
+                   let page = doc.page(at: max(0, min(doc.pageCount - 1, targetPage))) {
+                    pdfView.go(to: page)
+                }
+                pendingRestoreZoom = nil
+                pendingRestorePage = nil
+                applyFreePanContentInset(to: pdfView, preservingOffset: true)
+                overlayProvider.applyZoomScale(pdfView.scaleFactor)
+            } else {
+                // 旋转或弹出面板导致的布局变更：严禁重设缩放或跳回居中，仅更新自由拖曳边距并保留当前 contentOffset
+                applyFreePanContentInset(to: pdfView, preservingOffset: true)
+            }
+        }
+
+        private func applyFreePanContentInset(to pdfView: PDFView, preservingOffset: Bool) {
+            guard let scrollView = pdfView.subviews.compactMap({ $0 as? UIScrollView }).first else { return }
+            let size = pdfView.bounds.size
+            guard size.width > 20, size.height > 20 else { return }
+            if abs(size.width - lastFreePanInsetSize.width) < 1 && abs(size.height - lastFreePanInsetSize.height) < 1 {
+                return
+            }
+            lastFreePanInsetSize = size
+            let savedOffset = scrollView.contentOffset
+            let padX = max(220, size.width * 0.65)
+            let padY = max(200, size.height * 0.45)
+            scrollView.contentInsetAdjustmentBehavior = .never
+            scrollView.contentInset = UIEdgeInsets(top: padY, left: padX, bottom: padY, right: padX)
+            if preservingOffset {
+                scrollView.setContentOffset(savedOffset, animated: false)
             }
         }
 
@@ -1405,8 +1493,18 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     var gesturePreferences = PencilGesturePreferences()
     var activeBrushHex: String = "#1B232E"
     var activeBrushWidth: CGFloat = 2.4
+    var activeEraserScreenRadius: CGFloat = 18.0
     var activeInputPolicy: TouchInputPolicy = .pencilOnly
-    var activeToolMode: WritingToolMode = .neutralPen
+    var activeToolMode: WritingToolMode = .neutralPen {
+        didSet {
+            if oldValue == .eraser && activeToolMode != .eraser {
+                hoverNibLayer.isHidden = true
+            }
+            if activeToolMode == .eraser && oldValue != .eraser {
+                pdfCoordinator.parent.onHoverCleared()
+            }
+        }
+    }
     var hasActiveHoverLookup: () -> Bool = { false }
 
     var onSelectArcSlot: @MainActor (ArcPaletteSlotKind) -> Void
@@ -1516,6 +1614,7 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         arcController.containerBounds = view.bounds
+        pdfCoordinator.performPendingInitialFitIfReady(on: pdfView)
         pdfCoordinator.emitScreenGeometrySnapshot()
         pdfCoordinator.refreshStageVectorInk()
     }
@@ -1558,10 +1657,21 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
             self.pdfCoordinator.cancelCrossPageStroke()
             self.isPencilTouchActive = false
         }
+        pdfCoordinator.overlayProvider.onEraserCursorChanged = { [weak self] pointInWindow, radius in
+            guard let self else { return }
+            guard let pointInWindow else {
+                self.hoverNibLayer.isHidden = true
+                return
+            }
+            let localPt = self.view.window != nil ? self.view.convert(pointInWindow, from: self.view.window) : pointInWindow
+            self.updateEraserRingPreview(at: localPt, radius: radius, isDragging: true)
+        }
         pdfCoordinator.overlayProvider.onPencilInteractionBegan = { [weak self] in
             guard let self else { return }
             self.isPencilTouchActive = true
-            self.hoverNibLayer.isHidden = true
+            if self.activeToolMode != .eraser {
+                self.hoverNibLayer.isHidden = true
+            }
             self.pdfCoordinator.parent.onHoverCleared()
         }
         pdfCoordinator.overlayProvider.onPencilInteractionEnded = { [weak self] in
@@ -1613,8 +1723,8 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
             if arcController.machine.isPresented {
                 let locInPalette = view.convert(loc, to: passthroughContainer)
                 arcController.handlePencilHover(at: locInPalette, isPencilHover: true)
-            } else {
-                // 弧盘关闭时识别笔尖悬停词汇与搭配，弹出单字双窗或词组多窗
+            } else if activeToolMode != .eraser {
+                // 弧盘关闭且非橡皮擦模式时，识别笔尖悬停词汇与搭配，弹出单字双窗或词组多窗
                 let ptInPDF = view.convert(loc, to: pdfView)
                 if let page = pdfView.page(for: ptInPDF, nearest: false),
                    let doc = pdfView.document {
@@ -1624,8 +1734,12 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
                 } else {
                     pdfCoordinator.parent.onHoverCleared()
                 }
+            } else {
+                pdfCoordinator.parent.onHoverCleared()
             }
-            if gesturePreferences.enableHoverNibPreview {
+            if activeToolMode == .eraser {
+                updateEraserRingPreview(at: loc, radius: activeEraserScreenRadius, isDragging: false)
+            } else if gesturePreferences.enableHoverNibPreview {
                 updateHoverNibPreview(
                     at: loc,
                     zOffset: recognizer.zOffset,
@@ -1666,8 +1780,28 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         path.move(to: tickStart)
         path.addLine(to: tickEnd)
         hoverNibLayer.path = path.cgPath
+        hoverNibLayer.fillColor = UIColor.clear.cgColor
+        hoverNibLayer.lineDashPattern = nil
+        hoverNibLayer.lineWidth = 1.25
         hoverNibLayer.strokeColor = uiColor.cgColor
         hoverNibLayer.opacity = Float(max(0.25, 1.0 - zOffset * 0.6))
+        CATransaction.commit()
+    }
+
+    private func updateEraserRingPreview(at point: CGPoint, radius: CGFloat, isDragging: Bool) {
+        let r = max(8.0, radius)
+        let accent = UIColor(red: 0.788, green: 0.561, blue: 0.243, alpha: 1.0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverNibLayer.isHidden = false
+        hoverNibLayer.frame = CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2)
+        let path = UIBezierPath(ovalIn: CGRect(origin: .zero, size: CGSize(width: r * 2, height: r * 2)))
+        hoverNibLayer.path = path.cgPath
+        hoverNibLayer.fillColor = (isDragging ? accent.withAlphaComponent(0.18) : UIColor.white.withAlphaComponent(0.16)).cgColor
+        hoverNibLayer.strokeColor = accent.withAlphaComponent(isDragging ? 0.95 : 0.78).cgColor
+        hoverNibLayer.lineWidth = isDragging ? 1.8 : 1.35
+        hoverNibLayer.lineDashPattern = isDragging ? nil : [4, 3]
+        hoverNibLayer.opacity = 1.0
         CATransaction.commit()
     }
 
@@ -1809,6 +1943,7 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
         vc.gesturePreferences = gesturePreferences
         vc.activeBrushHex = pdfConfig.brushHexColor
         vc.activeBrushWidth = pdfConfig.baseWidth
+        vc.activeEraserScreenRadius = pdfConfig.eraserScreenRadius
         vc.activeInputPolicy = pdfConfig.inputPolicy
         vc.activeToolMode = pdfConfig.toolMode
         vc.hasActiveHoverLookup = hasActiveHoverLookup
@@ -1821,6 +1956,7 @@ public struct WorkspaceCanvasStageView: UIViewControllerRepresentable {
         uiViewController.gesturePreferences = gesturePreferences
         uiViewController.activeBrushHex = pdfConfig.brushHexColor
         uiViewController.activeBrushWidth = pdfConfig.baseWidth
+        uiViewController.activeEraserScreenRadius = pdfConfig.eraserScreenRadius
         uiViewController.activeInputPolicy = pdfConfig.inputPolicy
         uiViewController.activeToolMode = pdfConfig.toolMode
         uiViewController.hasActiveHoverLookup = hasActiveHoverLookup

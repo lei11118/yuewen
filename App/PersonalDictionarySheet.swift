@@ -117,6 +117,44 @@ struct PersonalDictionarySheet: View {
                 refreshLiveDictionarySearch(query: searchText)
             }
 
+            if selectedTab == .packs {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        let chipShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                        ForEach(DictionaryPackKind.allCases) { pack in
+                            let selected = (model.activeDictionaryPack == pack)
+                            Button {
+                                withAnimation(YuewenMotion.snappyTap) {
+                                    model.setActiveDictionaryPack(pack)
+                                }
+                            } label: {
+                                Text(pack.shortBadge)
+                                    .font(YuewenFonts.humanistUI(size: 11.5, weight: selected ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(selected ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        chipShape
+                                            .fill(selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil.opacity(0.65))
+                                            .overlay(
+                                                chipShape.strokeBorder(
+                                                    selected ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.hairlineBorder,
+                                                    lineWidth: selected ? 1.15 : 0.8
+                                                )
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("dict.chip.\(pack.rawValue)")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+            }
+
             SwissRule(weight: 1.0, color: YuewenTheme.Colors.primaryText)
 
             if selectedTab == .packs {

@@ -36,14 +36,29 @@ public enum WritingToolMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum EraserMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case partial = "partial"
+    case wholeStroke = "wholeStroke"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .partial: return "局部擦"
+        case .wholeStroke: return "整笔擦"
+        }
+    }
+}
+
 private enum StrokeCommand {
     case add(StrokeRecord)
     case addGroup([StrokeRecord])
     case remove([(index: Int, stroke: StrokeRecord)])
     case move(ids: Set<UUID>, delta: PDFPagePoint)
+    case snapshotReplace(before: [StrokeRecord], after: [StrokeRecord])
 }
 
-/// 负责笔迹存储、擦除、套索框选、平移及 Undo/Redo 历史栈（严格在页面逻辑坐标系操作）。
+/// 负责笔迹存储、局部精准切片擦除、整笔擦除、套索框选、平移及原子 Undo/Redo 历史栈（严格在页面逻辑坐标系操作）。
 @MainActor
 public final class StrokeEditor {
     public private(set) var strokes: [StrokeRecord] = []
@@ -52,6 +67,7 @@ public final class StrokeEditor {
 
     private var undoStack: [StrokeCommand] = []
     private var redoStack: [StrokeCommand] = []
+    private var eraseSessionSnapshot: [StrokeRecord]?
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -78,6 +94,65 @@ public final class StrokeEditor {
         redoStack.removeAll()
     }
 
+    /// 开启一次连续擦除手势事务：整次滑动擦除合并为单条 Undo 历史（按一次撤销即全部还原）。
+    public func beginEraseSession() {
+        if eraseSessionSnapshot == nil {
+            eraseSessionSnapshot = strokes
+        }
+    }
+
+    public func commitEraseSession() {
+        guard let before = eraseSessionSnapshot else { return }
+        eraseSessionSnapshot = nil
+        guard before != strokes else { return }
+        undoStack.append(.snapshotReplace(before: before, after: strokes))
+        redoStack.removeAll()
+    }
+
+    public func cancelEraseSession() {
+        eraseSessionSnapshot = nil
+    }
+
+    /// 局部精准切片擦除：按橡皮圆圈与线段精确求交并切开原笔迹，只擦除落入圈内的部分，不误伤整段文字。
+    @discardableResult
+    public func erasePartialStrokes(near pagePoint: PDFPagePoint, pageIndex: Int? = nil, radius: CGFloat) -> Bool {
+        var didMutate = false
+        var updated: [StrokeRecord] = []
+        updated.reserveCapacity(strokes.count)
+        let recordIndividualUndo = (eraseSessionSnapshot == nil)
+        let beforeSnapshot = recordIndividualUndo ? strokes : []
+
+        for stroke in strokes {
+            if let pageIndex, stroke.pageIndex != pageIndex {
+                updated.append(stroke)
+                continue
+            }
+            let effectiveRadius = radius + max(0.5, stroke.baseWidth * 0.5)
+            let box = stroke.boundingRect.cgRect.insetBy(dx: -effectiveRadius, dy: -effectiveRadius)
+            guard box.contains(pagePoint.cgPoint) else {
+                updated.append(stroke)
+                continue
+            }
+
+            let splitParts = Self.splitStroke(stroke, erasingCircleAt: pagePoint, radius: effectiveRadius)
+            if let splitParts {
+                didMutate = true
+                updated.append(contentsOf: splitParts)
+                selectedStrokeIDs.remove(stroke.id)
+            } else {
+                updated.append(stroke)
+            }
+        }
+
+        guard didMutate else { return false }
+        strokes = updated
+        if recordIndividualUndo {
+            undoStack.append(.snapshotReplace(before: beforeSnapshot, after: updated))
+            redoStack.removeAll()
+        }
+        return true
+    }
+
     @discardableResult
     public func eraseStrokes(near pagePoint: PDFPagePoint, pageIndex: Int? = nil, radius: CGFloat) -> Bool {
         var removed: [(Int, StrokeRecord)] = []
@@ -92,9 +167,22 @@ public final class StrokeEditor {
         let idsToRemove = Set(removed.map { $0.1.id })
         strokes.removeAll { idsToRemove.contains($0.id) }
         selectedStrokeIDs.subtract(idsToRemove)
-        undoStack.append(.remove(removed))
-        redoStack.removeAll()
+        if eraseSessionSnapshot == nil {
+            undoStack.append(.remove(removed))
+            redoStack.removeAll()
+        }
         return true
+    }
+
+    public func clearStrokes(onPage pageIndex: Int) {
+        let before = strokes
+        let remaining = strokes.filter { $0.pageIndex != pageIndex }
+        guard remaining.count != before.count else { return }
+        strokes = remaining
+        let validIDs = Set(remaining.map(\.id))
+        selectedStrokeIDs.formIntersection(validIDs)
+        undoStack.append(.snapshotReplace(before: before, after: remaining))
+        redoStack.removeAll()
     }
 
     public func replaceAllStrokes(_ newStrokes: [StrokeRecord]) {
@@ -190,6 +278,11 @@ public final class StrokeEditor {
                 strokes[i].translationOffset.y -= delta.y
             }
             redoStack.append(.move(ids: ids, delta: delta))
+        case .snapshotReplace(let before, let after):
+            strokes = before
+            let validIDs = Set(before.map(\.id))
+            selectedStrokeIDs.formIntersection(validIDs)
+            redoStack.append(.snapshotReplace(before: before, after: after))
         }
     }
 
@@ -212,6 +305,11 @@ public final class StrokeEditor {
                 strokes[i].translationOffset.y += delta.y
             }
             undoStack.append(.move(ids: ids, delta: delta))
+        case .snapshotReplace(let before, let after):
+            strokes = after
+            let validIDs = Set(after.map(\.id))
+            selectedStrokeIDs.formIntersection(validIDs)
+            undoStack.append(.snapshotReplace(before: before, after: after))
         }
     }
 
@@ -220,6 +318,126 @@ public final class StrokeEditor {
     }
 
     // MARK: - Geometry Helpers
+
+    private static func splitStroke(
+        _ stroke: StrokeRecord,
+        erasingCircleAt center: PDFPagePoint,
+        radius: CGFloat
+    ) -> [StrokeRecord]? {
+        let samples = stroke.samples
+        guard !samples.isEmpty else { return nil }
+        let localCenter = PDFPagePoint(
+            x: center.x - stroke.translationOffset.x,
+            y: center.y - stroke.translationOffset.y
+        )
+        let rSq = radius * radius
+
+        if samples.count == 1 {
+            let dx = samples[0].x - localCenter.x
+            let dy = samples[0].y - localCenter.y
+            return (dx * dx + dy * dy <= rSq) ? [] : nil
+        }
+
+        var didHit = false
+        var chunks: [[RawTouchSample]] = []
+        var activeChunk: [RawTouchSample] = []
+
+        func lerpSample(_ a: RawTouchSample, _ b: RawTouchSample, t: CGFloat) -> RawTouchSample {
+            let clamped = max(0, min(1, t))
+            return RawTouchSample(
+                point: PDFPagePoint(x: a.x + (b.x - a.x) * clamped, y: a.y + (b.y - a.y) * clamped),
+                timestamp: a.timestamp + (b.timestamp - a.timestamp) * Double(clamped),
+                force: a.force + (b.force - a.force) * clamped,
+                altitudeAngle: a.altitudeAngle + (b.altitudeAngle - a.altitudeAngle) * clamped,
+                azimuthAngle: a.azimuthAngle + (b.azimuthAngle - a.azimuthAngle) * clamped,
+                rollAngle: a.rollAngle + (b.rollAngle - a.rollAngle) * clamped
+            )
+        }
+
+        for i in 0..<(samples.count - 1) {
+            let a = samples[i]
+            let b = samples[i + 1]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let fx = a.x - localCenter.x
+            let fy = a.y - localCenter.y
+            let A = dx * dx + dy * dy
+
+            if A <= 1e-6 {
+                let inside = (fx * fx + fy * fy <= rSq)
+                if inside {
+                    didHit = true
+                    if !activeChunk.isEmpty {
+                        chunks.append(activeChunk)
+                        activeChunk = []
+                    }
+                } else {
+                    if activeChunk.isEmpty { activeChunk.append(a) }
+                }
+                continue
+            }
+
+            let B = 2.0 * (fx * dx + fy * dy)
+            let C = fx * fx + fy * fy - rSq
+            let disc = B * B - 4.0 * A * C
+
+            guard disc > 0 else {
+                // 整段完全在圆外
+                if activeChunk.isEmpty { activeChunk.append(a) }
+                activeChunk.append(b)
+                continue
+            }
+
+            let sqrtD = sqrt(disc)
+            let t1 = (-B - sqrtD) / (2.0 * A)
+            let t2 = (-B + sqrtD) / (2.0 * A)
+
+            if t2 <= 0.0 || t1 >= 1.0 {
+                // 交点在线段延长线上，整段在圆外
+                if activeChunk.isEmpty { activeChunk.append(a) }
+                activeChunk.append(b)
+                continue
+            }
+
+            // 线段与橡皮擦圆有真实交集
+            didHit = true
+            let enterT = max(0.0, t1)
+            let exitT = min(1.0, t2)
+
+            if enterT > 0.001 {
+                if activeChunk.isEmpty { activeChunk.append(a) }
+                activeChunk.append(lerpSample(a, b, t: enterT))
+            }
+            if !activeChunk.isEmpty {
+                chunks.append(activeChunk)
+                activeChunk = []
+            }
+            if exitT < 0.999 {
+                let restart = lerpSample(a, b, t: exitT)
+                activeChunk = [restart, b]
+            }
+        }
+
+        if !activeChunk.isEmpty {
+            chunks.append(activeChunk)
+        }
+        guard didHit else { return nil }
+
+        let meaningfulChunks = chunks.filter { !$0.isEmpty }
+        return meaningfulChunks.map { partSamples in
+            StrokeRecord(
+                pageIndex: stroke.pageIndex,
+                brush: stroke.brush,
+                brushVersion: stroke.brushVersion,
+                baseWidth: stroke.baseWidth,
+                hexColor: stroke.hexColor,
+                alpha: stroke.alpha,
+                samples: partSamples,
+                translationOffset: stroke.translationOffset,
+                groupID: nil
+            )
+        }
+    }
 
     private func strokeHitsPoint(_ stroke: StrokeRecord, point: PDFPagePoint, radius: CGFloat) -> Bool {
         let box = stroke.boundingRect.cgRect.insetBy(dx: -radius, dy: -radius)

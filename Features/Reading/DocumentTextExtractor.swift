@@ -24,13 +24,14 @@ public struct PageTextReliabilityReport: Hashable, Sendable {
         if totalCharacters == 0 {
             return true
         }
-        if totalCharacters < 20 && hasRasterContentHint {
+        // 只要 PDF 自带文字层存在 >= 20 个真实字符且绝大多数不是 0xFFFD/非法控制符，就严禁误触发 OCR
+        if totalCharacters < 12 && hasRasterContentHint {
             return true
         }
-        if corruptedRatio > 0.05 {
+        if corruptedRatio > 0.15 {
             return true
         }
-        if degenerateBoundsRatio > 0.25 {
+        if degenerateBoundsRatio > 0.45 && totalCharacters < 60 {
             return true
         }
         return false
@@ -82,10 +83,19 @@ public enum PageTextReliabilityEvaluator {
         )
     }
 
+    /// 常见 Word/InDesign/LaTeX Symbol 字体落在 BMP Private Use Area 的项目符号与装饰符（非乱码！）
+    private static let benignPUABullets: Set<UInt32> = [
+        0xF020, 0xF06C, 0xF06E, 0xF071, 0xF075, 0xF076, 0xF0A7, 0xF0A8,
+        0xF0B7, 0xF0D8, 0xF0E0, 0xF0FC, 0xF072, 0xF02D, 0xF0B0
+    ]
+
     private static func isSuspiciousScalar(_ scalar: UnicodeScalar) -> Bool {
         let v = scalar.value
         if v == 0xFFFD { return true } // Replacement character
-        if (0xE000...0xF8FF).contains(v) { return true } // BMP Private Use Area
+        if (0xE000...0xF8FF).contains(v) {
+            // 仅将非列表项目符号的未知 PUA 字符计入可疑乱码，杜绝把带圆点的目录/正文 PDF 误判为乱码
+            return !benignPUABullets.contains(v)
+        }
         if (0x0000...0x001F).contains(v) && v != 0x0009 && v != 0x000A && v != 0x000D { return true }
         if (0x007F...0x009F).contains(v) { return true }
         return false
@@ -107,10 +117,11 @@ public final class DocumentTextExtractor {
         documentFingerprint: String,
         pageIndex: Int,
         recognitionLanguages: [String] = ["en-US", "zh-Hans"],
+        forceOCR: Bool = false,
         diagnostics: DiagnosticsTracker? = nil
     ) async -> PageTextLayer? {
         let cacheKey = "\(documentFingerprint)#\(pageIndex)"
-        if let cached = cache[cacheKey] {
+        if !forceOCR, let cached = cache[cacheKey] {
             diagnostics?.recordExtraction(source: cached.sourceKind, didInvokeOCR: false)
             return cached
         }
@@ -121,17 +132,31 @@ public final class DocumentTextExtractor {
 
         let pageBounds = page.bounds(for: .mediaBox)
         let rawString = page.string ?? ""
-        let nativeFragments = extractWordFragmentsFromNativePage(page: page, pageIndex: pageIndex)
-        let wordBounds = nativeFragments.map { $0.bounds.cgRect }
+        let nativeFragments = forceOCR ? [] : extractWordFragmentsFromNativePage(page: page, pageIndex: pageIndex)
 
+        let readableNativeCount = rawString.unicodeScalars.reduce(into: 0) { count, scalar in
+            if CharacterSet.alphanumerics.contains(scalar) {
+                count += 1
+            }
+        }
         let hasRasterHint = rawString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // 正确对齐文本评估：若原生提取片段本身有文字，优先评估提取片段文本与包围盒；空时才用 rawString
+        let evalText = nativeFragments.isEmpty ? rawString : nativeFragments.map(\.text).joined()
+        let evalBounds: [CGRect] = nativeFragments.isEmpty
+            ? []
+            : nativeFragments.flatMap { frag in Array(repeating: frag.bounds.cgRect, count: max(1, frag.text.unicodeScalars.count)) }
         let report = PageTextReliabilityEvaluator.evaluate(
-            text: rawString,
-            characterBounds: wordBounds,
+            text: evalText,
+            characterBounds: evalBounds,
             hasRasterContentHint: hasRasterHint
         )
 
-        if !report.shouldFallbackToOCR && !nativeFragments.isEmpty {
+        // 核心原则：只要 PDF 自带可靠文字层（含足够可读字符且不是 CMap 乱码），直接使用原生文字层，绝不误走 OCR
+        let hasTrustworthyNativeText = !forceOCR
+            && !nativeFragments.isEmpty
+            && readableNativeCount >= 12
+            && !report.shouldFallbackToOCR
+        if hasTrustworthyNativeText {
             let layer = TextNormalizer.buildPageTextLayer(
                 pageIndex: pageIndex,
                 sourceKind: .nativePDF,
@@ -143,15 +168,16 @@ public final class DocumentTextExtractor {
             return layer
         }
 
-        // 回退 Vision OCR：在 @MainActor 先栅格化为 Sendable 的 CGImage，再跨隔离域执行识别
+        // 回退 Vision OCR：高清 3600px 渲染 + 对比度去底锐化，并复用与原生层完全一致的连字展开/粘连分词后处理
         let ocrFragments: [RawTextFragment]
         if let cgImage = Self.renderPageImage(page: page, pageBounds: pageBounds) {
-            ocrFragments = (try? await ocrService.recognizeImage(
+            let rawOCR = (try? await ocrService.recognizeImage(
                 cgImage,
                 pageBounds: pageBounds,
                 pageIndex: pageIndex,
                 languages: recognitionLanguages
             )) ?? []
+            ocrFragments = Self.postProcessExtractedFragments(rawOCR)
         } else {
             ocrFragments = []
         }
@@ -168,8 +194,9 @@ public final class DocumentTextExtractor {
 
     public static func renderPageImage(page: PDFPage, pageBounds: CGRect) -> CGImage? {
         guard pageBounds.width > 1, pageBounds.height > 1 else { return nil }
-        let maxDimension: CGFloat = 2200.0
-        let baseScale: CGFloat = 2.5
+        // 高分辨率渲染（最高 3600px / 3.5×）显著提升多栏表格与小号斜体字的 OCR 识别与分词精度
+        let maxDimension: CGFloat = 3600.0
+        let baseScale: CGFloat = 3.5
         let scale = min(baseScale, maxDimension / max(pageBounds.width, pageBounds.height))
         let pixelWidth = max(1, Int(pageBounds.width * scale))
         let pixelHeight = max(1, Int(pageBounds.height * scale))
@@ -223,7 +250,7 @@ public final class DocumentTextExtractor {
         }
     }
 
-    /// 仅展开常见印刷连字（ﬁ/ﬂ/ﬀ/ﬃ/ﬄ 等），完整保留全部数学符号、引号、括号、标点与数字细节。
+    /// 仅展开常见印刷连字（ﬁ/ﬂ/ﬀ/ﬃ/ﬄ 等），把 PUA 项目符号标准化为 `•`，并完整保留全部数学符号、引号、括号、标点与数字细节。
     public static func normalizeLigaturesPreservingSymbols(_ text: String) -> String {
         text
             .replacingOccurrences(of: "\u{FB00}", with: "ff")
@@ -233,8 +260,121 @@ public final class DocumentTextExtractor {
             .replacingOccurrences(of: "\u{FB04}", with: "ffl")
             .replacingOccurrences(of: "\u{FB05}", with: "st")
             .replacingOccurrences(of: "\u{FB06}", with: "st")
+            .replacingOccurrences(of: "\u{F0B7}", with: "•")
+            .replacingOccurrences(of: "\u{F0A7}", with: "▪")
+            .replacingOccurrences(of: "\u{F0A8}", with: "◦")
+            .replacingOccurrences(of: "\u{F020}", with: " ")
+            .replacingOccurrences(of: "\u{F0D8}", with: "➢")
+            .replacingOccurrences(of: "\u{F0FC}", with: "✓")
             .replacingOccurrences(of: "\u{200B}", with: "")
             .replacingOccurrences(of: "\u{FEFF}", with: "")
+    }
+
+    /// 统一后处理管道（原生文字层与 OCR 共用）：展开连字、切分项目符号与数字粘连、并按词典 DP 拆分破损无空格长串。
+    public static func postProcessExtractedFragments(
+        _ fragments: [RawTextFragment],
+        dictionaryService: DictionaryDatabaseService = .shared
+    ) -> [RawTextFragment] {
+        var out: [RawTextFragment] = []
+        out.reserveCapacity(fragments.count)
+        for frag in fragments {
+            let normalized = normalizeLigaturesPreservingSymbols(frag.text).trimmingCharacters(in: .newlines)
+            guard !normalized.isEmpty else { continue }
+            let base = RawTextFragment(
+                pageIndex: frag.pageIndex,
+                text: normalized,
+                bounds: frag.bounds,
+                followedByWhitespaceInSource: frag.followedByWhitespaceInSource
+            )
+            let prevEndedHyphen = out.last?.text.hasSuffix("-") == true
+                || out.last?.text.hasSuffix("\u{00AD}") == true
+            if prevEndedHyphen {
+                out.append(base)
+            } else {
+                for piece in splitMixedBoundaryTokens(base) {
+                    out.append(contentsOf: splitGluedASCIITokenIfNeeded(piece, dictionaryService: dictionaryService))
+                }
+            }
+        }
+        return out
+    }
+
+    /// 切分常见 OCR / 表格 PDF 粘连边界（如 `•Tablecompletion`、`1Greatplacestobe`、`Part1`），保留独立项目符号与数字细节。
+    public static func splitMixedBoundaryTokens(_ fragment: RawTextFragment) -> [RawTextFragment] {
+        let text = fragment.text
+        guard text.count >= 2 else { return [fragment] }
+
+        let bullets: Set<Character> = ["•", "▪", "◦", "●", "‣", "➢", "✓"]
+        var groups: [(text: String, trailedBySpace: Bool)] = []
+        var cur = ""
+
+        let chars = Array(text)
+        for i in 0..<chars.count {
+            let ch = chars[i]
+            if bullets.contains(ch) {
+                if !cur.isEmpty {
+                    groups.append((cur, true))
+                    cur = ""
+                }
+                groups.append((String(ch), true))
+                continue
+            }
+            if i > 0, !cur.isEmpty {
+                let prev = chars[i - 1]
+                // 仅在「数字紧贴字母词（>= 2 字母，避免误拆 75dt / 2nd / 3rd / 50px / 1st）」或「小写紧贴大写形成 Camel 黏连时」保留合理切分
+                let digitToUpperWord: Bool = {
+                    guard prev.isNumber, ch.isUppercase else { return false }
+                    let rem = chars[i...].prefix(while: \.isLetter)
+                    return rem.count >= 2
+                }()
+                let wordToDigit: Bool = {
+                    guard prev.isLetter, ch.isNumber else { return false }
+                    let leadLetters = cur.reversed().prefix(while: \.isLetter)
+                    let lowerLead = String(leadLetters.reversed()).lowercased()
+                    if ["part", "unit", "chapter", "section", "page", "fig", "figure", "table", "reading", "listening", "speaking", "task", "test"].contains(lowerLead) {
+                        return true
+                    }
+                    return false
+                }()
+                if digitToUpperWord || wordToDigit {
+                    groups.append((cur, true))
+                    cur = String(ch)
+                    continue
+                }
+            }
+            cur.append(ch)
+        }
+        if !cur.isEmpty {
+            groups.append((cur, fragment.followedByWhitespaceInSource))
+        }
+
+        guard groups.count > 1 else { return [fragment] }
+
+        let totalRect = fragment.bounds.cgRect
+        let totalCount = max(1, chars.count)
+        var consumed = 0
+        var out: [RawTextFragment] = []
+        out.reserveCapacity(groups.count)
+        for (idx, g) in groups.enumerated() {
+            let len = g.text.count
+            let fStart = CGFloat(consumed) / CGFloat(totalCount)
+            let fEnd = CGFloat(consumed + len) / CGFloat(totalCount)
+            consumed += len
+            let subRect = CGRect(
+                x: totalRect.minX + totalRect.width * fStart,
+                y: totalRect.minY,
+                width: max(1.0, totalRect.width * (fEnd - fStart)),
+                height: totalRect.height
+            )
+            let isLast = (idx == groups.count - 1)
+            out.append(RawTextFragment(
+                pageIndex: fragment.pageIndex,
+                text: g.text,
+                bounds: PDFPageRect(subRect),
+                followedByWhitespaceInSource: isLast ? fragment.followedByWhitespaceInSource : g.trailedBySpace
+            ))
+        }
+        return out
     }
 
     private func extractWordFragmentsFromNativePage(page: PDFPage, pageIndex: Int) -> [RawTextFragment] {
@@ -242,7 +382,7 @@ public final class DocumentTextExtractor {
         let nsText = rawText as NSString
         let total = nsText.length
         var fragments: [RawTextFragment] = []
-        var perCharQueryBudget = 6000
+        var perCharQueryBudget = 12000
 
         var tokenStart: Int?
 
@@ -273,7 +413,9 @@ public final class DocumentTextExtractor {
                     if prevEndedHyphen {
                         fragments.append(frag)
                     } else {
-                        fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(frag))
+                        for piece in Self.splitMixedBoundaryTokens(frag) {
+                            fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(piece))
+                        }
                     }
                 }
                 return
@@ -297,7 +439,9 @@ public final class DocumentTextExtractor {
                 if prevEndedHyphen {
                     fragments.append(baseFrag)
                 } else {
-                    fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(baseFrag))
+                    for sub in Self.splitMixedBoundaryTokens(baseFrag) {
+                        fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(sub))
+                    }
                 }
             }
         }
@@ -332,23 +476,30 @@ public final class DocumentTextExtractor {
         var clusters: [(text: String, rect: CGRect)] = []
         var cursor = range.location
         let upper = range.location + range.length
+        let startBudget = budget
         while cursor < upper {
             let cr = nsText.rangeOfComposedCharacterSequence(at: cursor)
             let clippedLen = min(cr.length, upper - cr.location)
             guard clippedLen > 0 else { break }
             let subRange = NSRange(location: cr.location, length: clippedLen)
             let str = Self.normalizeLigaturesPreservingSymbols(nsText.substring(with: subRange))
-            if !str.isEmpty,
-               budget > 0,
-               let sel = page.selection(for: subRange) {
-                budget -= 1
-                let rect = sel.bounds(for: page)
-                if !rect.isNull && !rect.isEmpty && rect.height > 0.2 {
-                    clusters.append((str, rect))
+            if !str.isEmpty {
+                // 若逐字查询预算耗尽，立即回退整词/整行提取，绝不在词元中途截断丢字！
+                guard budget > 0 else {
+                    budget = 0
+                    return nil
+                }
+                if let sel = page.selection(for: subRange) {
+                    budget -= 1
+                    let rect = sel.bounds(for: page)
+                    if !rect.isNull && !rect.isEmpty && rect.height > 0.2 {
+                        clusters.append((str, rect))
+                    }
                 }
             }
             cursor = max(cursor + 1, cr.location + clippedLen)
         }
+        _ = startBudget
 
         // 单字簇无需再拆
         guard clusters.count >= 2 else { return nil }
@@ -477,10 +628,17 @@ public final class DocumentTextExtractor {
         ranges.reverse()
         guard ranges.count >= 2 else { return [fragment] }
 
-        // 短词切分禁止夹带孤立单字母（防止把断行后缀误切为 `sent a tion` 之类碎片）
+        // 允许切分 `Bookinga` -> `Booking a` / `Pickfromalist` -> `Pick from a list` 这类含单个 `a` 的真实黏连短语，
+        // 仅当长度极短且包含非独立词缀或全部变成孤立单字母时拒绝拆分。
         let singleCount = ranges.filter { $0.count == 1 }.count
-        if (n < 12 && singleCount > 0) || singleCount > max(1, ranges.count / 3) {
+        if singleCount > max(1, ranges.count / 2) {
             return [fragment]
+        }
+        if singleCount > 0 {
+            let maxOtherWordLen = ranges.filter { $0.count > 1 }.map(\.count).max() ?? 0
+            if maxOtherWordLen < 3 {
+                return [fragment]
+            }
         }
 
         let totalRect = fragment.bounds.cgRect

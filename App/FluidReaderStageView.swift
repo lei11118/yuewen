@@ -209,6 +209,8 @@ public struct FluidReaderStageView: View {
                     editor: model.strokeEditor,
                     diagnostics: model.diagnostics,
                     toolMode: model.effectiveToolMode,
+                    eraserMode: model.eraserMode,
+                    eraserScreenRadius: model.eraserScreenRadius,
                     inputPolicy: model.effectiveInputPolicy,
                     brushHexColor: model.brushHexColor,
                     baseWidth: model.baseStrokeWidth,
@@ -548,7 +550,8 @@ public struct FluidReaderStageView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭笔盒")
@@ -686,6 +689,76 @@ public struct FluidReaderStageView: View {
             }
             .buttonStyle(.plain)
             .font(.system(size: 13, weight: .semibold))
+
+            if model.workspaceTool == .eraser {
+                Divider().opacity(0.35)
+                HStack(spacing: 10) {
+                    let modeShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                    HStack(spacing: 5) {
+                        ForEach(EraserMode.allCases) { mode in
+                            let active = (model.eraserMode == mode)
+                            Button(mode.title) {
+                                model.eraserMode = mode
+                            }
+                            .font(YuewenFonts.humanistUI(size: 11.5, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                modeShape
+                                    .fill(active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil)
+                                    .overlay(modeShape.strokeBorder(active ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
+                            )
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("ink.eraserMode.\(mode.rawValue)")
+                        }
+                    }
+
+                    Divider().frame(height: 16)
+
+                    HStack(spacing: 4) {
+                        Text("半径")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        ForEach(PrototypeWorkspaceModel.availableEraserSizes, id: \.name) { preset in
+                            let active = abs(model.eraserScreenRadius - preset.radius) < 1.5
+                            Button(preset.name) {
+                                model.eraserScreenRadius = preset.radius
+                            }
+                            .font(YuewenFonts.humanistUI(size: 11, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.primaryText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                modeShape
+                                    .fill(active ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil)
+                                    .overlay(modeShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                            )
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("ink.eraserSize.\(preset.name)")
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        model.clearCurrentPageStrokes()
+                    } label: {
+                        Label("清空本页", systemImage: "trash")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(YuewenTheme.Colors.swissRed)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                modeShape
+                                    .fill(YuewenTheme.Colors.swissRed.opacity(0.10))
+                                    .overlay(modeShape.strokeBorder(YuewenTheme.Colors.swissRed.opacity(0.35), lineWidth: 0.8))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("ink.clearPageBtn")
+                }
+            }
         }
         .padding(14)
         .frame(width: min(676, viewport.width - 28))
@@ -727,7 +800,7 @@ public struct FluidReaderStageView: View {
         .accessibilityIdentifier("reader.inkDrawer")
         .position(
             x: max(220, min(viewport.width - 220, viewport.width * 0.5 + inkDrawerOffset.width + inkDrawerDrag.width)),
-            y: max(74, min(viewport.height - 90, 74 + inkDrawerOffset.height + inkDrawerDrag.height))
+            y: max(model.workspaceTool == .eraser ? 104 : 78, min(viewport.height - 96, (model.workspaceTool == .eraser ? 104 : 78) + inkDrawerOffset.height + inkDrawerDrag.height))
         )
     }
 
@@ -769,9 +842,15 @@ public struct FluidReaderStageView: View {
 
                     if let res = model.translationResult {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("语境翻译 · 上下文对齐")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                            HStack(spacing: 6) {
+                                Text("语境翻译 · 上下文对齐")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                                if model.isTranslating {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                }
+                            }
                             SelectableEditorialTextView(
                                 text: res.primaryTranslation,
                                 font: .systemFont(ofSize: 15, weight: .semibold),
@@ -797,28 +876,28 @@ public struct FluidReaderStageView: View {
                             }
                         }
 
-                        HStack(spacing: 8) {
-                            Button("收入个人词典") {
-                                model.saveCurrentTranslationToDictionary()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                detailActionButtons
                             }
-                            .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
-
-                            Button("高亮标黄原文") {
-                                model.addHighlightFromCurrentSelection()
+                            VStack(alignment: .leading, spacing: 6) {
+                                detailActionButtons
                             }
-                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
-
-                            Button("修改译文") {
-                                model.beginEditingCurrentSelection()
-                            }
-                            .buttonStyle(SwissButtonStyle(.outline, compact: true))
                         }
                     } else if model.isTranslating {
                         ProgressView("解析语境释义中…")
-                    } else if let err = model.translationErrorMessage {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(YuewenTheme.Colors.swissRed)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let err = model.translationErrorMessage {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(YuewenTheme.Colors.swissRed)
+                            }
+                            Button("重试翻译") {
+                                Task { await model.translateCurrentSelection() }
+                            }
+                            .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+                        }
                     }
 
                     if !selection.contextSentence.isEmpty {
@@ -890,6 +969,24 @@ public struct FluidReaderStageView: View {
             }
             .padding(16)
         }
+    }
+
+    @ViewBuilder
+    private var detailActionButtons: some View {
+        Button("收入个人词典") {
+            model.saveCurrentTranslationToDictionary()
+        }
+        .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+
+        Button("高亮标黄原文") {
+            model.addHighlightFromCurrentSelection()
+        }
+        .buttonStyle(SwissButtonStyle(.outline, compact: true))
+
+        Button("修改译文") {
+            model.beginEditingCurrentSelection()
+        }
+        .buttonStyle(SwissButtonStyle(.outline, compact: true))
     }
 
     private func inkSwiftColor(hex: String) -> Color {

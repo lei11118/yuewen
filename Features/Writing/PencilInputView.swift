@@ -148,6 +148,8 @@ public final class PencilCanvasView: UIView {
     }
 
     public var toolMode: WritingToolMode = .neutralPen
+    public var eraserMode: EraserMode = .partial
+    public var eraserScreenRadius: CGFloat = 18.0
     public var inputPolicy: TouchInputPolicy = .pencilOnly {
         didSet {
             guard oldValue != inputPolicy else { return }
@@ -158,6 +160,8 @@ public final class PencilCanvasView: UIView {
     public var baseStrokeWidth: CGFloat = 2.4
     public var geometryAssistEnabled: Bool = false
     public var onCanvasMutated: (() -> Void)?
+    public var onImmediateCanvasRefresh: (() -> Void)?
+    public var onEraserCursorChanged: ((CGPoint?, CGFloat) -> Void)?
     public var onInteractionBegan: (() -> Void)?
     public var onInteractionEnded: (() -> Void)?
 
@@ -215,6 +219,7 @@ public final class PencilCanvasView: UIView {
     private var lassoDragLastPoint: PDFPagePoint?
     private var lassoDragTotalDelta: PDFPagePoint = PDFPagePoint(x: 0, y: 0)
     private var isDraggingSelectedStrokes = false
+    private var didMutateInCurrentEraseSession = false
     private var recordedSamples: [RawTouchSample] = []
     private var lastLayoutSize: CGSize = .zero
     private var lastRequestedZoomScale: CGFloat = 1.0
@@ -417,9 +422,14 @@ public final class PencilCanvasView: UIView {
             scheduleRender()
 
         case .eraser:
-            if editor.eraseStrokes(near: pagePoint, pageIndex: pageIndex, radius: 14.0) {
+            editor.beginEraseSession()
+            let rPage = currentEraserPageRadius()
+            didMutateInCurrentEraseSession = false
+            emitEraserCursor(for: touch)
+            if performErase(at: pagePoint, radius: rPage) {
+                didMutateInCurrentEraseSession = true
                 syncFromEditor(forceInvalidate: true)
-                onCanvasMutated?()
+                onImmediateCanvasRefresh?()
             }
 
         case .lasso:
@@ -451,9 +461,20 @@ public final class PencilCanvasView: UIView {
             scheduleRender()
 
         case .eraser:
-            if editor.eraseStrokes(near: pagePoint, pageIndex: pageIndex, radius: 14.0) {
+            let rPage = currentEraserPageRadius()
+            emitEraserCursor(for: touch)
+            let coalesced = event.coalescedTouches(for: touch) ?? [touch]
+            var erasedAny = false
+            for sampleTouch in coalesced {
+                let pt = convertTouchToPagePoint(sampleTouch)
+                if performErase(at: pt, radius: rPage) {
+                    erasedAny = true
+                }
+            }
+            if erasedAny {
+                didMutateInCurrentEraseSession = true
                 syncFromEditor(forceInvalidate: true)
-                onCanvasMutated?()
+                onImmediateCanvasRefresh?()
             }
 
         case .lasso:
@@ -496,7 +517,14 @@ public final class PencilCanvasView: UIView {
             onCanvasMutated?()
 
         case .eraser:
-            break
+            onEraserCursorChanged?(nil, eraserScreenRadius)
+            editor.commitEraseSession()
+            if didMutateInCurrentEraseSession {
+                didMutateInCurrentEraseSession = false
+                syncFromEditor(forceInvalidate: true)
+                onImmediateCanvasRefresh?()
+                onCanvasMutated?()
+            }
 
         case .lasso:
             if isDraggingSelectedStrokes {
@@ -519,6 +547,16 @@ public final class PencilCanvasView: UIView {
         renderer.lassoOverlayPoints = []
         fallbackView?.activeStroke = nil
         isDraggingSelectedStrokes = false
+        if toolMode == .eraser {
+            onEraserCursorChanged?(nil, eraserScreenRadius)
+            editor.commitEraseSession()
+            if didMutateInCurrentEraseSession {
+                didMutateInCurrentEraseSession = false
+                syncFromEditor(forceInvalidate: true)
+                onImmediateCanvasRefresh?()
+                onCanvasMutated?()
+            }
+        }
         scheduleRender()
         renderer.flushDiagnostics()
         onInteractionEnded?()
@@ -561,6 +599,27 @@ public final class PencilCanvasView: UIView {
 
     private func currentTransform() -> PageCoordinateTransform {
         PageCoordinateTransform(pageMediaBounds: pageMediaBounds, overlayBounds: bounds)
+    }
+
+    private func currentEraserPageRadius() -> CGFloat {
+        let viewToPageScale = pageMediaBounds.width / max(1.0, bounds.width)
+        return max(3.0, eraserScreenRadius * viewToPageScale)
+    }
+
+    private func performErase(at pagePoint: PDFPagePoint, radius: CGFloat) -> Bool {
+        switch eraserMode {
+        case .partial:
+            return editor.erasePartialStrokes(near: pagePoint, pageIndex: pageIndex, radius: radius)
+        case .wholeStroke:
+            return editor.eraseStrokes(near: pagePoint, pageIndex: pageIndex, radius: radius)
+        }
+    }
+
+    private func emitEraserCursor(for touch: UITouch) {
+        let locInSelf = touch.preciseLocation(in: self)
+        let locInWindow = convert(locInSelf, to: window)
+        let targetPt = window != nil ? locInWindow : locInSelf
+        onEraserCursorChanged?(targetPt, eraserScreenRadius)
     }
 
     private func convertTouchToPagePoint(_ touch: UITouch) -> PDFPagePoint {

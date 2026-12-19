@@ -425,7 +425,7 @@ public enum HoverLookupEngine {
                     continue
                 }
                 let rawSpan = String(layer.normalizedText[range])
-                if rawSpan.contains("\n\n") || rawSpan.contains(".") || rawSpan.contains(";") {
+                if rawSpan.contains("\n\n") || rawSpan.contains(".") || rawSpan.contains(";") || rawSpan.contains("•") || rawSpan.contains("|") || rawSpan.contains("▪") {
                     continue
                 }
                 let candidate = wordRanges[startIdx...endIdx]
@@ -523,7 +523,7 @@ public enum HoverLookupEngine {
                 let subRect = CGRect(
                     x: box.minX + box.width * startRatio,
                     y: box.minY,
-                    width: max(8.0, box.width * (endRatio - startRatio)),
+                    width: max(4.0, box.width * (endRatio - startRatio)),
                     height: box.height
                 )
                 rects.append(subRect)

@@ -263,4 +263,97 @@ final class B1SelectionAndMappingTests: XCTestCase {
         XCTAssertTrue(layer.normalizedText.contains("(Figure 5.20)."), "Actual: \(layer.normalizedText)")
         XCTAssertTrue(layer.normalizedText.contains("75dt = 150."), "Actual: \(layer.normalizedText)")
     }
+
+    func testNativePDFWithPUABulletsStaysNativeAndForceOCRWorks() async throws {
+        // 1. PUA 项目符号（\u{F0B7} / \u{F0A7}）绝不得被误判为乱码
+        let bulleted = "\u{F0B7} Flow-chart completion \u{F0B7} Short-answer questions \u{F0A7} Note completion"
+        let bulletReport = PageTextReliabilityEvaluator.evaluate(
+            text: bulleted,
+            characterBounds: Array(repeating: CGRect(x: 40, y: 100, width: 8, height: 12), count: bulleted.unicodeScalars.count),
+            hasRasterContentHint: false
+        )
+        XCTAssertFalse(bulletReport.shouldFallbackToOCR, "含 Word/Symbol PUA 项目符号的原生 PDF 不得误触发 OCR")
+
+        // 2. 构造原生 PDF（含大量项目符号），验证默认直读原生层（OCR 调用 0 次），且 forceOCR = true 才会触发 OCR
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        let pdfData = renderer.pdfData { ctx in
+            ctx.beginPage()
+            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 14)]
+            "\u{F0B7} Pick from a list\n\u{F0B7} Table completion\n\u{F0B7} Labelling a diagram".draw(
+                in: CGRect(x: 50, y: 80, width: 450, height: 200),
+                withAttributes: attrs
+            )
+        }
+        let doc = try XCTUnwrap(PDFDocument(data: pdfData))
+        let spyOCR = SpyOCRService(stubText: "FORCED HIGH PRECISION OCR")
+        let extractor = DocumentTextExtractor(ocrService: spyOCR)
+        let diag = DiagnosticsTracker()
+
+        let nativeLayer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "pua-native", pageIndex: 0, diagnostics: diag))
+        XCTAssertEqual(nativeLayer.sourceKind, .nativePDF)
+        XCTAssertEqual(diag.ocrInvocationCount, 0)
+        let callsBeforeForce = await spyOCR.callCount
+        XCTAssertEqual(callsBeforeForce, 0)
+
+        let forcedLayer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "pua-native", pageIndex: 0, forceOCR: true, diagnostics: diag))
+        XCTAssertEqual(forcedLayer.sourceKind, .visionOCR)
+        let callsAfterForce = await spyOCR.callCount
+        XCTAssertEqual(callsAfterForce, 1)
+    }
+
+    func testOCRMixedBoundariesAndGluedTablePhrasesSplitCleanly() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("yuewen_v86_glue_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+
+        func process(_ s: String) -> String {
+            let frag = RawTextFragment(pageIndex: 0, text: s, bounds: PDFPageRect(x: 50, y: 500, width: 160, height: 12))
+            return DocumentTextExtractor.postProcessExtractedFragments([frag], dictionaryService: dict)
+                .map(\.text)
+                .joined(separator: " ")
+        }
+
+        XCTAssertEqual(process("Pickfromalist"), "Pick from a list")
+        XCTAssertEqual(process("1Greatplacestobe"), "1 Great places to be")
+        XCTAssertEqual(process("Bookinga"), "Booking a")
+        XCTAssertEqual(process("Tablecompletion"), "Table completion")
+        XCTAssertEqual(process("Part1"), "Part 1")
+        XCTAssertEqual(process("theworld"), "the world")
+        XCTAssertEqual(process("•Tablecompletion"), "• Table completion")
+        XCTAssertEqual(process("\u{F0B7}Formcompletion"), "• Form completion")
+        // 合法数字缩写与专名不得误拆
+        XCTAssertEqual(process("75dt"), "75dt")
+        XCTAssertEqual(process("2nd"), "2nd")
+        XCTAssertEqual(process("OpenStax"), "OpenStax")
+    }
+
+    func testThreeColumnTableReadingOrderAndLongContextClipping() throws {
+        let frags = [
+            // Row 1 across 3 columns
+            RawTextFragment(pageIndex: 0, text: "Reading1", bounds: PDFPageRect(x: 30, y: 700, width: 90, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Listening1", bounds: PDFPageRect(x: 230, y: 700, width: 90, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Speaking1", bounds: PDFPageRect(x: 430, y: 700, width: 90, height: 12)),
+            // Row 2 across 3 columns
+            RawTextFragment(pageIndex: 0, text: "Reading2", bounds: PDFPageRect(x: 30, y: 675, width: 90, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Listening2", bounds: PDFPageRect(x: 230, y: 675, width: 90, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Speaking2", bounds: PDFPageRect(x: 430, y: 675, width: 90, height: 12))
+        ]
+        let layer = TextNormalizer.buildPageTextLayer(pageIndex: 0, sourceKind: .nativePDF, fragments: frags, pageWidth: 612)
+        let r2 = try XCTUnwrap(layer.normalizedText.range(of: "Reading2")?.lowerBound)
+        let l1 = try XCTUnwrap(layer.normalizedText.range(of: "Listening1")?.lowerBound)
+        let l2 = try XCTUnwrap(layer.normalizedText.range(of: "Listening2")?.lowerBound)
+        let s1 = try XCTUnwrap(layer.normalizedText.range(of: "Speaking1")?.lowerBound)
+        XCTAssertLessThan(r2, l1, "三栏表格必须按列完整读取：第 1 列全部行在第 2 列之前")
+        XCTAssertLessThan(l2, s1, "三栏表格必须按列完整读取：第 2 列全部行在第 3 列之前")
+
+        // 无句号密集目录页：上下文必须截断至合理长度且不腰斩单词
+        let denseTOC = Array(repeating: "Table completion Listening practice Speaking skills Vocabulary notes", count: 8).joined(separator: " ")
+        let tocFrag = [RawTextFragment(pageIndex: 0, text: denseTOC, bounds: PDFPageRect(x: 40, y: 500, width: 500, height: 120))]
+        let tocLayer = TextNormalizer.buildPageTextLayer(pageIndex: 0, sourceKind: .nativePDF, fragments: tocFrag, pageWidth: 612)
+        let targetNS = (tocLayer.normalizedText as NSString).range(of: "Vocabulary")
+        XCTAssertNotEqual(targetNS.location, NSNotFound)
+        let sel = try XCTUnwrap(RangeSelectionEngine().selectNormalizedRange(UTF16Range(targetNS), granularity: .word, in: tocLayer, documentFingerprint: "toc"))
+        XCTAssertLessThanOrEqual(sel.contextSentence.count, 240, "无句号长表格页不得把半页文本全部灌入上下文")
+        XCTAssertTrue(sel.contextSentence.contains("Vocabulary"))
+    }
 }

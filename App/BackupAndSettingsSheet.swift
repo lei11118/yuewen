@@ -69,6 +69,12 @@ struct BackupAndSettingsSheet: View {
                 }
             }
 
+            Picker("橡皮默认模式", selection: $model.eraserMode) {
+                ForEach(EraserMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+
             Toggle("笔尖悬停预览与倾角指示环", isOn: $model.gesturePreferences.enableHoverNibPreview)
                 .tint(YuewenTheme.Colors.swissRed)
             Toggle("双指轻点撤销 / 三指轻点重做", isOn: $model.gesturePreferences.enableTwoFingerUndoThreeFingerRedo)
@@ -229,7 +235,7 @@ struct BackupAndSettingsSheet: View {
                 Task { await model.translationEngine.purgeTemporaryCacheOnly() }
             }
 
-            Button("重跑当前页 OCR 文字重提取") {
+            Button("强制重跑当前页高精度 OCR（默认直读原生文字层）") {
                 Task { await model.rerunOCRForCurrentPage() }
             }
         } header: {

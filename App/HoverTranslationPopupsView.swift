@@ -286,6 +286,8 @@ public struct HoverTranslationPopupsView: View {
                     .font(.caption2.weight(.semibold))
                 Text("轻捏朗读")
                     .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isSpeakingSame ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold)
             .padding(.horizontal, 9)

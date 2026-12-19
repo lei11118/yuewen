@@ -139,7 +139,9 @@ final class WorkspaceResponsivenessTests: XCTestCase {
 
         XCTAssertTrue(pdfView.isInMarkupMode)
         XCTAssertNotNil(pdfView.document)
+        XCTAssertFalse(pdfView.autoScales, "PDF 必须关闭 autoScales，严禁自动居中或布局变化后重置用户位置")
         let scrollView = try XCTUnwrap(pdfView.subviews.compactMap { $0 as? UIScrollView }.first)
+        XCTAssertGreaterThanOrEqual(scrollView.contentInset.left, 200, "PDF 必须配置自由拖曳水平留白边距，避免强制贴中回弹")
 
         // 1. 相同参数连续触发 30 次 updateUIView（模拟开关弹窗/翻译卡片变化）：不得做任何多余刷新
         let countAfterSetup = coordinator.updateInvocationCount
