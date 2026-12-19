@@ -91,7 +91,8 @@ public enum EPUBDocumentService {
         var chapters: [EPUBChapter] = []
         for (idx, idref) in opfParsed.spineItemIDs.enumerated() {
             guard let href = opfParsed.manifestHrefs[idref] else { continue }
-            let cleanHref = href.components(separatedBy: "#").first ?? href
+            let cleanHref = (href.components(separatedBy: "#").first ?? href)
+                .removingPercentEncoding ?? (href.components(separatedBy: "#").first ?? href)
             let fullEntryPath = opfDirectory.isEmpty ? cleanHref : "\(opfDirectory)/\(cleanHref)"
             guard let htmlData = lookupEntry(in: entries, named: fullEntryPath)
                 ?? lookupEntry(in: entries, named: cleanHref),
@@ -337,15 +338,43 @@ public enum EPUBDocumentService {
     }
 
     private static func stripHTMLTagsPreservingNewlines(_ raw: String) -> String {
-        raw
+        var text = raw
             .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
             .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&mdash;", with: "—")
+            .replacingOccurrences(of: "&ndash;", with: "–")
+            .replacingOccurrences(of: "&hellip;", with: "…")
+            .replacingOccurrences(of: "&rsquo;", with: "’")
+            .replacingOccurrences(of: "&lsquo;", with: "‘")
+            .replacingOccurrences(of: "&rdquo;", with: "”")
+            .replacingOccurrences(of: "&ldquo;", with: "“")
+            .replacingOccurrences(of: "&copy;", with: "©")
+            .replacingOccurrences(of: "&reg;", with: "®")
+            .replacingOccurrences(of: "&times;", with: "×")
+            .replacingOccurrences(of: "&minus;", with: "−")
+        if let numRegex = numericEntityRegex {
+            let ns = text as NSString
+            let matches = numRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let isHex = m.range(at: 1).location != NSNotFound
+                let valStr = isHex ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 2))
+                if let code = UInt32(valStr, radix: isHex ? 16 : 10), let scalar = UnicodeScalar(code) {
+                    text = (text as NSString).replacingCharacters(in: m.range, with: String(scalar))
+                }
+            }
+        }
+        return text
     }
+
+    private static let numericEntityRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "&#[xX]([0-9A-Fa-f]+);|&#([0-9]+);"
+    )
 }
 
 private final class ContainerXMLDelegate: NSObject, XMLParserDelegate {
@@ -384,7 +413,8 @@ private final class OPFPackageDelegate: NSObject, XMLParserDelegate {
     }
 
     private var output = Output()
-    private var currentElement: String = ""
+    private var elementStack: [String] = []
+    private var activeMetadataTag: String?
     private var currentCharacters: String = ""
 
     static func parse(data: Data) -> Output {
@@ -403,10 +433,12 @@ private final class OPFPackageDelegate: NSObject, XMLParserDelegate {
         attributes attributeDict: [String: String] = [:]
     ) {
         let lower = elementName.lowercased()
-        currentElement = lower
-        currentCharacters = ""
+        elementStack.append(lower)
 
-        if lower == "item" || lower.hasSuffix(":item") {
+        if lower == "dc:title" || lower == "title" || lower == "dc:creator" || lower == "creator" {
+            activeMetadataTag = lower
+            currentCharacters = ""
+        } else if lower == "item" || lower.hasSuffix(":item") {
             if let id = attributeDict["id"], let href = attributeDict["href"] {
                 output.manifestHrefs[id] = href
                 if let props = attributeDict["properties"]?.lowercased(), props.contains("cover-image") {
@@ -426,7 +458,9 @@ private final class OPFPackageDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        currentCharacters += string
+        if activeMetadataTag != nil {
+            currentCharacters += string
+        }
     }
 
     func parser(
@@ -435,15 +469,19 @@ private final class OPFPackageDelegate: NSObject, XMLParserDelegate {
         namespaceURI: String?,
         qualifiedName qName: String?
     ) {
-        let trimmed = currentCharacters.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            if (currentElement == "dc:title" || currentElement == "title") && output.title == nil {
-                output.title = trimmed
-            } else if (currentElement == "dc:creator" || currentElement == "creator") && output.author == nil {
-                output.author = trimmed
+        let lower = elementName.lowercased()
+        if let active = activeMetadataTag, active == lower {
+            let trimmed = currentCharacters.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                if (active == "dc:title" || active == "title") && output.title == nil {
+                    output.title = trimmed
+                } else if (active == "dc:creator" || active == "creator") && output.author == nil {
+                    output.author = trimmed
+                }
             }
+            activeMetadataTag = nil
+            currentCharacters = ""
         }
-        currentElement = ""
-        currentCharacters = ""
+        _ = elementStack.popLast()
     }
 }

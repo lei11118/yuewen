@@ -176,6 +176,42 @@ public struct FluidReaderStageView: View {
                     .zIndex(52)
                 }
 
+                if model.isTOCWindowOpen {
+                    ResizableFloatingWindow(
+                        windowID: "readerTOC",
+                        title: model.currentMediaFormat == .epub ? "书目章回" : "文档目录",
+                        subtitle: model.currentDocumentTitle,
+                        minSize: CGSize(width: 280, height: 240),
+                        defaultSize: CGSize(width: 360, height: 420),
+                        initialNormalizedOrigin: CGPoint(x: 0.28, y: 0.50),
+                        entranceStyle: .bookUnfold,
+                        allowsBackgroundInteraction: true,
+                        closeIdentifier: "readerTOC.closeBtn",
+                        onClose: { model.isTOCWindowOpen = false }
+                    ) {
+                        readerOutlineListView
+                    }
+                    .zIndex(54)
+                }
+
+                if model.isEPUBTypographyOpen, model.currentMediaFormat == .epub {
+                    ResizableFloatingWindow(
+                        windowID: "epubTypography",
+                        title: "版心字号与字体",
+                        subtitle: "EPUB TYPOGRAPHY",
+                        minSize: CGSize(width: 280, height: 150),
+                        defaultSize: CGSize(width: 340, height: 175),
+                        initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.72),
+                        entranceStyle: .scaleFromAnchor,
+                        allowsBackgroundInteraction: true,
+                        closeIdentifier: "epubTypography.closeBtn",
+                        onClose: { model.isEPUBTypographyOpen = false }
+                    ) {
+                        epubTypographyPanel
+                    }
+                    .zIndex(55)
+                }
+
                 // 7. 轻量操作反馈液态小提示
                 if let banner = model.selectionActionBanner {
                     Text(banner)
@@ -195,96 +231,92 @@ public struct FluidReaderStageView: View {
         }
     }
 
-    // MARK: - 主文档阅读画布
+    // MARK: - 主文档阅读画布（PDF 与 EPUB 完全统一走同一矢量舞台与全部 Pencil/擦除/直尺/弧盘能力）
 
     @ViewBuilder
     private func readerCanvasBody(viewportSize: CGSize) -> some View {
-        if model.currentMediaFormat == .epub {
-            EPUBReaderView(model: model)
-        } else {
-            WorkspaceCanvasStageView(
-                pdfConfig: IntegratedPDFWorkspaceView(
-                    documentURL: model.currentPDFURL,
-                    documentFingerprint: model.currentDocumentFingerprint,
-                    editor: model.strokeEditor,
-                    diagnostics: model.diagnostics,
-                    toolMode: model.effectiveToolMode,
-                    eraserMode: model.eraserMode,
-                    eraserScreenRadius: model.eraserScreenRadius,
-                    inputPolicy: model.effectiveInputPolicy,
-                    brushHexColor: model.brushHexColor,
-                    baseWidth: model.baseStrokeWidth,
-                    geometryAssistEnabled: model.geometryAssistEnabled,
-                    granularity: model.selectionGranularity,
-                    activeSelection: model.activeSelection,
-                    savedHighlights: model.savedHighlights,
-                    hoverLookup: model.hoverLookupTarget,
-                    rulerState: model.rulerState,
-                    revisionToken: model.canvasRevisionToken,
-                    restorePageIndex: model.restorePageIndex,
-                    restoreZoomScale: model.restoreZoomScale,
-                    jumpToPageToken: model.jumpToPageToken,
-                    requestedPageIndex: model.requestedPageIndex,
-                    zoomRequestToken: model.zoomRequestToken,
-                    requestedZoomScale: model.requestedZoomScale,
-                    onSelectTextAtPoint: { pageIdx, point in
-                        model.handleTapSelection(pageIndex: pageIdx, pagePoint: point)
-                    },
-                    onSelectTextRange: { pageIdx, fromPt, toPt in
-                        model.handleRangeSelection(pageIndex: pageIdx, from: fromPt, to: toPt, isFinal: true)
-                    },
-                    onSelectTextRangeLive: { pageIdx, fromPt, toPt, isFinal in
-                        model.handleRangeSelection(pageIndex: pageIdx, from: fromPt, to: toPt, isFinal: isFinal)
-                    },
-                    onAdjustSelectionEdge: { pageIdx, isStart, point, isFinal in
-                        model.adjustSelectionEdge(pageIndex: pageIdx, isStartEdge: isStart, to: point, isFinal: isFinal)
-                    },
-                    onCanvasMutated: {
-                        model.onCanvasStrokeMutated()
-                    },
-                    onCommitCrossPageStrokes: { slices in
-                        model.commitCrossPageStrokeGroup(slices)
-                    },
-                    onReadingStateChanged: { pageIdx, zoomScale in
-                        model.updateReadingPosition(pageIndex: pageIdx, zoomScale: zoomScale)
-                    },
-                    onHoverPagePoint: { pageIdx, pt in
-                        model.updateHoverLookup(pageIndex: pageIdx, pagePoint: pt)
-                    },
-                    onHoverCleared: {
-                        model.clearHoverLookup()
-                    },
-                    onScreenGeometryChanged: { snapshot in
-                        screenGeometry = snapshot
-                    },
-                    onVisibleViewportChanged: { clips in
-                        model.updateVisibleViewport(clipsByPage: clips)
-                    }
-                ),
-                arcController: model.arcController,
-                gesturePreferences: model.gesturePreferences,
-                hasActiveHoverLookup: { model.hoverLookupTarget != nil },
-                onSelectArcSlot: { slot in
-                    model.handleArcSlotSelection(slot)
+        WorkspaceCanvasStageView(
+            pdfConfig: IntegratedPDFWorkspaceView(
+                documentURL: model.currentPDFURL,
+                documentFingerprint: model.currentDocumentFingerprint,
+                editor: model.strokeEditor,
+                diagnostics: model.diagnostics,
+                toolMode: model.effectiveToolMode,
+                eraserMode: model.eraserMode,
+                eraserScreenRadius: model.eraserScreenRadius,
+                inputPolicy: model.effectiveInputPolicy,
+                brushHexColor: model.brushHexColor,
+                baseWidth: model.baseStrokeWidth,
+                geometryAssistEnabled: model.geometryAssistEnabled,
+                granularity: model.selectionGranularity,
+                activeSelection: model.activeSelection,
+                savedHighlights: model.savedHighlights,
+                hoverLookup: model.hoverLookupTarget,
+                rulerState: model.rulerState,
+                revisionToken: model.canvasRevisionToken,
+                restorePageIndex: model.restorePageIndex,
+                restoreZoomScale: model.restoreZoomScale,
+                jumpToPageToken: model.jumpToPageToken,
+                requestedPageIndex: model.requestedPageIndex,
+                zoomRequestToken: model.zoomRequestToken,
+                requestedZoomScale: model.requestedZoomScale,
+                onSelectTextAtPoint: { pageIdx, point in
+                    model.handleTapSelection(pageIndex: pageIdx, pagePoint: point)
                 },
-                onSelectOuterArcSlot: { outer in
-                    model.handleOuterArcSlotSelection(outer)
+                onSelectTextRange: { pageIdx, fromPt, toPt in
+                    model.handleRangeSelection(pageIndex: pageIdx, from: fromPt, to: toPt, isFinal: true)
                 },
-                onExecutePencilShortcut: { action, loc, bounds in
-                    model.executePencilShortcut(action, at: loc, containerBounds: bounds)
+                onSelectTextRangeLive: { pageIdx, fromPt, toPt, isFinal in
+                    model.handleRangeSelection(pageIndex: pageIdx, from: fromPt, to: toPt, isFinal: isFinal)
                 },
-                onTwoFingerUndo: {
-                    model.undoStroke()
+                onAdjustSelectionEdge: { pageIdx, isStart, point, isFinal in
+                    model.adjustSelectionEdge(pageIndex: pageIdx, isStartEdge: isStart, to: point, isFinal: isFinal)
                 },
-                onThreeFingerRedo: {
-                    model.redoStroke()
+                onCanvasMutated: {
+                    model.onCanvasStrokeMutated()
                 },
-                onAttachPDFView: { pdfView in
-                    attachedPDFView = pdfView
+                onCommitCrossPageStrokes: { slices in
+                    model.commitCrossPageStrokeGroup(slices)
+                },
+                onReadingStateChanged: { pageIdx, zoomScale in
+                    model.updateReadingPosition(pageIndex: pageIdx, zoomScale: zoomScale)
+                },
+                onHoverPagePoint: { pageIdx, pt in
+                    model.updateHoverLookup(pageIndex: pageIdx, pagePoint: pt)
+                },
+                onHoverCleared: {
+                    model.clearHoverLookup()
+                },
+                onScreenGeometryChanged: { snapshot in
+                    screenGeometry = snapshot
+                },
+                onVisibleViewportChanged: { clips in
+                    model.updateVisibleViewport(clipsByPage: clips)
                 }
-            )
-            .frame(width: viewportSize.width, height: viewportSize.height)
-        }
+            ),
+            arcController: model.arcController,
+            gesturePreferences: model.gesturePreferences,
+            hasActiveHoverLookup: { model.hoverLookupTarget != nil },
+            onSelectArcSlot: { slot in
+                model.handleArcSlotSelection(slot)
+            },
+            onSelectOuterArcSlot: { outer in
+                model.handleOuterArcSlotSelection(outer)
+            },
+            onExecutePencilShortcut: { action, loc, bounds in
+                model.executePencilShortcut(action, at: loc, containerBounds: bounds)
+            },
+            onTwoFingerUndo: {
+                model.undoStroke()
+            },
+            onThreeFingerRedo: {
+                model.redoStroke()
+            },
+            onAttachPDFView: { pdfView in
+                attachedPDFView = pdfView
+            }
+        )
+        .frame(width: viewportSize.width, height: viewportSize.height)
     }
 
     // MARK: - 可自由移动的液态水滴胶囊 + 点击向外散发工具花瓣
@@ -293,7 +325,7 @@ public struct FluidReaderStageView: View {
     private func movableCapsuleAndRadialPetals(in viewport: CGSize) -> some View {
         let defaultPos = CGPoint(x: viewport.width - 42, y: viewport.height - 44)
         let saved = capsulePosition ?? defaultPos
-        let minEdgeX: CGFloat = model.isCapsuleExpanded ? 112 : 34
+        let minEdgeX: CGFloat = model.isCapsuleExpanded ? 172 : 34
         let minEdgeY: CGFloat = model.isCapsuleExpanded ? 46 : 36
         let livePos = CGPoint(
             x: max(minEdgeX, min(viewport.width - minEdgeX, saved.x + capsuleDragTranslation.width)),
@@ -391,7 +423,7 @@ public struct FluidReaderStageView: View {
                                 state = val.translation
                             }
                             .onEnded { val in
-                                let clampX: CGFloat = model.isCapsuleExpanded ? 112 : 34
+                                let clampX: CGFloat = model.isCapsuleExpanded ? 172 : 34
                                 let clampY: CGFloat = model.isCapsuleExpanded ? 46 : 36
                                 let nx = max(clampX, min(viewport.width - clampX, saved.x + val.translation.width))
                                 let ny = max(clampY, min(viewport.height - clampY, saved.y + val.translation.height))
@@ -493,6 +525,50 @@ public struct FluidReaderStageView: View {
                     Text("\(model.activePageIndex + 1)/\(max(1, model.currentDocumentPageCount))")
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+
+                    Button {
+                        model.toggleCurrentPageBookmark()
+                    } label: {
+                        Image(systemName: model.currentBookmarks.contains(model.activePageIndex) ? "bookmark.fill" : "bookmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(model.currentBookmarks.contains(model.activePageIndex) ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.secondaryText)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("reader.bookmarkBtn")
+
+                    if !model.pdfOutlineItems.isEmpty {
+                        Button {
+                            model.isCapsuleExpanded = false
+                            model.isTOCWindowOpen.toggle()
+                        } label: {
+                            Image(systemName: "list.bullet.indent")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                .frame(minWidth: 28, minHeight: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("目录")
+                        .accessibilityIdentifier("reader.tocBtn")
+                    }
+
+                    if model.currentMediaFormat == .epub {
+                        Button {
+                            model.isCapsuleExpanded = false
+                            model.isEPUBTypographyOpen.toggle()
+                        } label: {
+                            Image(systemName: "textformat.size")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                .frame(minWidth: 28, minHeight: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("字号与字体")
+                        .accessibilityIdentifier("epub.typographyToggle")
+                    }
 
                     Image(systemName: model.workspaceTool.iconName)
                         .font(.system(size: 12, weight: .semibold))
@@ -987,6 +1063,82 @@ public struct FluidReaderStageView: View {
             model.beginEditingCurrentSelection()
         }
         .buttonStyle(SwissButtonStyle(.outline, compact: true))
+    }
+
+    @ViewBuilder
+    private var readerOutlineListView: some View {
+        if model.pdfOutlineItems.isEmpty {
+            YuewenEmptyState(
+                icon: "list.bullet.indent",
+                title: "当前文档无目录项",
+                subtitle: "可使用书签标记关键页码。"
+            )
+        } else {
+            List(model.pdfOutlineItems) { node in
+                let isCurrent: Bool = {
+                    if let next = model.pdfOutlineItems.first(where: { $0.pageIndex > node.pageIndex }) {
+                        return model.activePageIndex >= node.pageIndex && model.activePageIndex < next.pageIndex
+                    }
+                    return model.activePageIndex >= node.pageIndex
+                }()
+                Button {
+                    model.jumpToPage(node.pageIndex)
+                    model.isTOCWindowOpen = false
+                } label: {
+                    HStack(spacing: 8) {
+                        Rectangle()
+                            .fill(isCurrent ? YuewenTheme.Colors.sunflowerGold : Color.clear)
+                            .frame(width: 3, height: 16)
+                        Text(node.title)
+                            .font(.callout.weight(isCurrent ? .bold : .regular))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .padding(.leading, CGFloat(node.level) * 12)
+                            .lineLimit(2)
+                        Spacer()
+                        Text("P\(node.pageIndex + 1)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+                }
+                .listRowBackground(isCurrent ? YuewenTheme.Colors.botanicalVeil.opacity(0.6) : Color.clear)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    @ViewBuilder
+    private var epubTypographyPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Button("A-") {
+                    model.updateEPUBTypography(fontSize: model.epubFontSize - 1.5)
+                }
+                .buttonStyle(SwissButtonStyle(.outline, compact: true))
+
+                Text("\(Int(model.epubFontSize.rounded())) pt")
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    .frame(minWidth: 52)
+
+                Button("A+") {
+                    model.updateEPUBTypography(fontSize: model.epubFontSize + 1.5)
+                }
+                .buttonStyle(SwissButtonStyle(.outline, compact: true))
+
+                Spacer()
+
+                Button(model.epubUseSerifFont ? "宋体衬线" : "无衬线") {
+                    model.updateEPUBTypography(useSerif: !model.epubUseSerifFont)
+                }
+                .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+            }
+
+            Text("更改字号后会重排矢量书页，原有书签与章节自动对齐。")
+                .font(.caption2)
+                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+        }
+        .padding(16)
     }
 
     private func inkSwiftColor(hex: String) -> Color {

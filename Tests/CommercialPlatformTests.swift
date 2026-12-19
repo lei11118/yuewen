@@ -1,5 +1,6 @@
 import Compression
 import Foundation
+import PDFKit
 import XCTest
 @testable import YuewenPrototype
 
@@ -465,5 +466,96 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertEqual(model.palettePreset(for: .home), .emeraldApricot, "调整文内背景不得联动改动首页")
         XCTAssertEqual(model.backdropPreset(for: .home), .deepNordicGlass)
         XCTAssertEqual(model.backdropPreset(for: .reader), .rainMistSlate)
+    }
+
+    @MainActor
+    func testEPUBVectorPDFParityOutlineEntitiesHoverAndTypography() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let epubData = EPUBDocumentService.buildSampleEPUBData(
+            title: "River Bank & Memory",
+            author: "Yuewen Press",
+            chapters: [
+                (
+                    title: "Chapter 1: Foundations",
+                    bodyHTML: "<p>The engineer walked along the river bank&mdash;we&rsquo;re testing active retrieval&hellip;</p>"
+                ),
+                (
+                    title: "Chapter 2: Consolidation",
+                    bodyHTML: "<p>Long-term recall consolidates over spaced intervals across cognitive domains.</p>"
+                )
+            ]
+        )
+        let epubURL = dir.appendingPathComponent("parity_sample.epub")
+        try epubData.write(to: epubURL)
+
+        let parsed = try EPUBDocumentService.parseBook(at: epubURL)
+        XCTAssertTrue(parsed.chapters[0].fullText.contains("—"), "HTML entity &mdash; must decode cleanly")
+        XCTAssertTrue(parsed.chapters[0].fullText.contains("’"), "HTML entity &rsquo; must decode cleanly")
+        XCTAssertTrue(parsed.chapters[0].fullText.contains("…"), "HTML entity &hellip; must decode cleanly")
+
+        let cacheDir = dir.appendingPathComponent("EPUBPDFCache", isDirectory: true)
+        let firstRender = try EPUBToPDFRenderer.renderPDF(
+            for: parsed,
+            fingerprint: "parity-fp-001",
+            fontSize: 16.0,
+            useSerif: true,
+            cacheDirectory: cacheDir
+        )
+        XCTAssertGreaterThanOrEqual(firstRender.pageCount, 2)
+        XCTAssertEqual(firstRender.chapterStartPages.count, 2)
+        XCTAssertEqual(firstRender.chapterStartPages[0], 0)
+        XCTAssertGreaterThanOrEqual(firstRender.chapterStartPages[1], 1)
+
+        // 验证磁盘缓存 sidecar 命中
+        let cachedRender = try EPUBToPDFRenderer.renderPDF(
+            for: parsed,
+            fingerprint: "parity-fp-001",
+            fontSize: 16.0,
+            useSerif: true,
+            cacheDirectory: cacheDir
+        )
+        XCTAssertEqual(cachedRender.pageCount, firstRender.pageCount)
+        XCTAssertEqual(cachedRender.chapterStartPages, firstRender.chapterStartPages)
+
+        // 验证渲染后的 EPUB PDF 为纯原生矢量文字层（零 OCR 调用），且支持词组悬停识别
+        let pdfDoc = try XCTUnwrap(PDFDocument(url: firstRender.pdfURL))
+        let extractor = DocumentTextExtractor()
+        let diag = DiagnosticsTracker()
+        let rawLayer = await extractor.pageTextLayer(for: pdfDoc, documentFingerprint: "parity-fp-001", pageIndex: 0, diagnostics: diag)
+        let layer = try XCTUnwrap(rawLayer)
+        XCTAssertEqual(layer.sourceKind, .nativePDF)
+        XCTAssertEqual(diag.ocrInvocationCount, 0)
+        XCTAssertTrue(layer.normalizedText.contains("river bank"), "Actual EPUB PDF text: \(layer.normalizedText)")
+        XCTAssertTrue(layer.normalizedText.contains("active retrieval"))
+
+        if let riverRun = layer.originalRuns.first(where: { $0.text.lowercased().contains("river") }) {
+            let hover = HoverLookupEngine.resolveHover(
+                at: PDFPagePoint(x: riverRun.bounds.cgRect.midX, y: riverRun.bounds.cgRect.midY),
+                in: layer,
+                documentFingerprint: "parity-fp-001"
+            )
+            XCTAssertNotNil(hover)
+            XCTAssertEqual(hover?.kind, .phrase)
+            XCTAssertEqual(hover?.spokenText.lowercased(), "river bank")
+        }
+
+        // 验证 WorkspaceModel 打开 EPUB 与 PDF 同构（目录、持久化路径、字号重排）
+        let model = PrototypeWorkspaceModel(
+            databaseStore: UserDatabaseStore(databaseURL: dir.appendingPathComponent("epub-parity.sqlite")),
+            assetsDirectory: dir,
+            shouldLoadDefaults: false
+        )
+        model.openLocalEPUB(at: epubURL, title: "River Bank & Memory", precomputedFingerprint: "parity-fp-001")
+        XCTAssertEqual(model.currentMediaFormat, .epub)
+        XCTAssertNotNil(model.currentPDFURL)
+        XCTAssertEqual(model.pdfOutlineItems.count, 2)
+        XCTAssertEqual(model.epubChapterStartPages.count, 2)
+
+        model.updateEPUBTypography(fontSize: 20.0, useSerif: false)
+        XCTAssertEqual(model.epubFontSize, 20.0)
+        XCTAssertFalse(model.epubUseSerifFont)
+        XCTAssertNotNil(model.currentPDFURL)
     }
 }

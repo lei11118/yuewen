@@ -299,59 +299,15 @@ public final class DocumentTextExtractor {
         return out
     }
 
-    /// 切分常见 OCR / 表格 PDF 粘连边界（如 `•Tablecompletion`、`1Greatplacestobe`、`Part1`），保留独立项目符号与数字细节。
+    /// 切分常见 OCR / 表格 PDF / TeX 无空格文字层粘连边界（如 `•Tablecompletion`、`1Greatplacestobe`、`Part1`、`triangles:onefrom`、`line.Using`），
+    /// 保留独立项目符号、小数点 `5.19`、缩写 `e.g.`、撇号缩写 `we're`、连字符复合词 `x-axis` 与数字细节。
     public static func splitMixedBoundaryTokens(_ fragment: RawTextFragment) -> [RawTextFragment] {
         let text = fragment.text
-        guard text.count >= 2 else { return [fragment] }
-
-        let bullets: Set<Character> = ["•", "▪", "◦", "●", "‣", "➢", "✓"]
-        var groups: [(text: String, trailedBySpace: Bool)] = []
-        var cur = ""
-
-        let chars = Array(text)
-        for i in 0..<chars.count {
-            let ch = chars[i]
-            if bullets.contains(ch) {
-                if !cur.isEmpty {
-                    groups.append((cur, true))
-                    cur = ""
-                }
-                groups.append((String(ch), true))
-                continue
-            }
-            if i > 0, !cur.isEmpty {
-                let prev = chars[i - 1]
-                // 仅在「数字紧贴字母词（>= 2 字母，避免误拆 75dt / 2nd / 3rd / 50px / 1st）」或「小写紧贴大写形成 Camel 黏连时」保留合理切分
-                let digitToUpperWord: Bool = {
-                    guard prev.isNumber, ch.isUppercase else { return false }
-                    let rem = chars[i...].prefix(while: \.isLetter)
-                    return rem.count >= 2
-                }()
-                let wordToDigit: Bool = {
-                    guard prev.isLetter, ch.isNumber else { return false }
-                    let leadLetters = cur.reversed().prefix(while: \.isLetter)
-                    let lowerLead = String(leadLetters.reversed()).lowercased()
-                    if ["part", "unit", "chapter", "section", "page", "fig", "figure", "table", "reading", "listening", "speaking", "task", "test"].contains(lowerLead) {
-                        return true
-                    }
-                    return false
-                }()
-                if digitToUpperWord || wordToDigit {
-                    groups.append((cur, true))
-                    cur = String(ch)
-                    continue
-                }
-            }
-            cur.append(ch)
-        }
-        if !cur.isEmpty {
-            groups.append((cur, fragment.followedByWhitespaceInSource))
-        }
-
+        let groups = splitBoundaryGroups(in: text, trailingSpaceAtEnd: fragment.followedByWhitespaceInSource)
         guard groups.count > 1 else { return [fragment] }
 
         let totalRect = fragment.bounds.cgRect
-        let totalCount = max(1, chars.count)
+        let totalCount = max(1, text.count)
         var consumed = 0
         var out: [RawTextFragment] = []
         out.reserveCapacity(groups.count)
@@ -375,6 +331,92 @@ public final class DocumentTextExtractor {
             ))
         }
         return out
+    }
+
+    private static let boundaryBullets: Set<Character> = ["•", "▪", "◦", "●", "‣", "➢", "✓"]
+    private static let boundarySplitPunct: Set<Character> = [":", ";", ",", "!", "?", "(", ")", "[", "]", "{", "}", "|", "/", "=", "+", "—", "–", "“", "”", "‘", "\"", "<", ">"]
+    private static let boundaryClosingTrailSpacePunct: Set<Character> = [":", ";", ",", "!", "?", ")", "]", "}"]
+    private static let boundaryKeywordsBeforeDigit: Set<String> = [
+        "part", "unit", "chapter", "section", "page", "fig", "figure",
+        "table", "reading", "listening", "speaking", "task", "test"
+    ]
+
+    private static func splitBoundaryGroups(in text: String, trailingSpaceAtEnd: Bool) -> [(text: String, trailedBySpace: Bool)] {
+        guard text.count >= 2 else { return [(text, trailingSpaceAtEnd)] }
+        let chars = Array(text)
+        let n = chars.count
+        var groups: [(text: String, trailedBySpace: Bool)] = []
+        var cur = ""
+
+        for i in 0..<n {
+            let ch = chars[i]
+            let prev: Character? = i > 0 ? chars[i - 1] : nil
+            let next: Character? = (i + 1 < n) ? chars[i + 1] : nil
+
+            if boundaryBullets.contains(ch) {
+                if !cur.isEmpty {
+                    groups.append((cur, true))
+                    cur = ""
+                }
+                groups.append((String(ch), true))
+                continue
+            }
+
+            if boundarySplitPunct.contains(ch) {
+                if !cur.isEmpty {
+                    groups.append((cur, false))
+                    cur = ""
+                }
+                let trail = boundaryClosingTrailSpacePunct.contains(ch)
+                    && (next.map { !boundarySplitPunct.contains($0) && $0 != "." } ?? false)
+                groups.append((String(ch), trail))
+                continue
+            }
+
+            if ch == "." {
+                // 保留小数（5.19）、千分位等数字间小数点
+                if prev?.isNumber == true && next?.isNumber == true {
+                    cur.append(ch)
+                    continue
+                }
+                // 保留单字母缩写（e.g. / U.S.）
+                if cur.count == 1, cur.first?.isLetter == true, next?.isLetter == true, i + 2 < n, chars[i + 2] == "." {
+                    cur.append(ch)
+                    continue
+                }
+                if !cur.isEmpty {
+                    groups.append((cur, false))
+                    cur = ""
+                }
+                let trail = (next.map { $0.isLetter || $0.isNumber } ?? false)
+                groups.append((".", trail))
+                continue
+            }
+
+            if let prev, !cur.isEmpty {
+                let digitToUpperWord: Bool = {
+                    guard prev.isNumber, ch.isUppercase else { return false }
+                    let rem = chars[i...].prefix(while: \.isLetter)
+                    return rem.count >= 2
+                }()
+                let wordToDigit: Bool = {
+                    guard prev.isLetter, ch.isNumber else { return false }
+                    let leadLetters = cur.reversed().prefix(while: \.isLetter)
+                    let lowerLead = String(leadLetters.reversed()).lowercased()
+                    return boundaryKeywordsBeforeDigit.contains(lowerLead)
+                }()
+                if digitToUpperWord || wordToDigit {
+                    groups.append((cur, true))
+                    cur = String(ch)
+                    continue
+                }
+            }
+            cur.append(ch)
+        }
+        if !cur.isEmpty {
+            groups.append((cur, trailingSpaceAtEnd))
+        }
+        return groups
     }
 
     private func extractWordFragmentsFromNativePage(page: PDFPage, pageIndex: Int) -> [RawTextFragment] {
@@ -407,16 +449,13 @@ public final class DocumentTextExtractor {
                 followedBySpaceAtEnd: followedBySpace,
                 budget: &perCharQueryBudget
             ), !visualSplit.isEmpty {
-                for frag in visualSplit {
-                    let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
-                        || fragments.last?.text.hasSuffix("\u{00AD}") == true
-                    if prevEndedHyphen {
-                        fragments.append(frag)
-                    } else {
-                        for piece in Self.splitMixedBoundaryTokens(frag) {
-                            fragments.append(contentsOf: Self.splitGluedASCIITokenIfNeeded(piece))
-                        }
-                    }
+                let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
+                    || fragments.last?.text.hasSuffix("\u{00AD}") == true
+                if prevEndedHyphen, let first = visualSplit.first {
+                    fragments.append(first)
+                    fragments.append(contentsOf: visualSplit.dropFirst())
+                } else {
+                    fragments.append(contentsOf: visualSplit)
                 }
                 return
             }
@@ -508,9 +547,29 @@ public final class DocumentTextExtractor {
         let p85Index = min(sortedHeights.count - 1, Int(Double(sortedHeights.count - 1) * 0.85))
         let refH = max(8.0, sortedHeights[p85Index])
 
-        var out: [RawTextFragment] = []
-        var curText = clusters[0].text
-        var curBounds = clusters[0].rect
+        // 自适应双峰字距检测：针对 OpenStax/LaTeX/STIX 等衬线体 PDF，词内字距接近 0pt，词间空格可能仅 0.8~1.9pt
+        var smallGaps: [CGFloat] = []
+        smallGaps.reserveCapacity(clusters.count)
+        for i in 1..<clusters.count {
+            let prev = clusters[i - 1]
+            let cur = clusters[i]
+            let lineBreak = abs(cur.rect.midY - prev.rect.midY) > max(4.0, min(prev.rect.height, cur.rect.height) * 0.55)
+            let columnWrap = cur.rect.minX < prev.rect.minX - refH * 0.35
+            if !lineBreak && !columnWrap {
+                let g = cur.rect.minX - prev.rect.maxX
+                if g > -refH * 0.2 && g < refH * 0.45 {
+                    smallGaps.append(g)
+                }
+            }
+        }
+        let baseGap: CGFloat = {
+            guard smallGaps.count >= 6 else { return 0.0 }
+            let sorted = smallGaps.sorted()
+            return sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.35))]
+        }()
+
+        var visualSegments: [(clusters: [(text: String, rect: CGRect)], followedBySpace: Bool)] = []
+        var curSeg: [(text: String, rect: CGRect)] = [clusters[0]]
 
         for i in 1..<clusters.count {
             let prev = clusters[i - 1]
@@ -521,41 +580,255 @@ public final class DocumentTextExtractor {
             let gap = cur.rect.minX - prev.rect.maxX
 
             let isTightPunct = TextNormalizer.isGluedPunctuationPair(prev: prev.text, next: cur.text)
-            let gapThreshold = isTightPunct ? max(1.8, refH * 0.28) : max(1.2, refH * 0.16)
+            let adaptiveThresh = max(0.70, min(refH * 0.145, baseGap + refH * 0.085))
+            let gapThreshold = isTightPunct ? max(1.4, refH * 0.24) : adaptiveThresh
             let hasVisualSpaceGap = !lineBreak && !columnWrap && (gap > gapThreshold)
 
             if lineBreak || columnWrap || hasVisualSpaceGap {
-                out.append(RawTextFragment(
-                    pageIndex: pageIndex,
-                    text: curText,
-                    bounds: PDFPageRect(curBounds),
-                    followedByWhitespaceInSource: hasVisualSpaceGap
-                ))
-                curText = cur.text
-                curBounds = cur.rect
+                visualSegments.append((curSeg, hasVisualSpaceGap))
+                curSeg = [cur]
             } else {
-                curText.append(cur.text)
-                curBounds = curBounds.union(cur.rect)
+                curSeg.append(cur)
             }
         }
+        visualSegments.append((curSeg, followedBySpaceAtEnd))
 
-        out.append(RawTextFragment(
-            pageIndex: pageIndex,
-            text: curText,
-            bounds: PDFPageRect(curBounds),
-            followedByWhitespaceInSource: followedBySpaceAtEnd
-        ))
+        // 对每一个视觉分段再用精确字簇包围盒做标点/CamelCase/词典频次 DP 拆词（即使 PDFKit 把整句合并为 0pt 间距也能像素级对齐每个词框！）
+        var out: [RawTextFragment] = []
+        out.reserveCapacity(visualSegments.count)
+        for seg in visualSegments {
+            out.append(contentsOf: Self.splitClusterSegmentWithExactBounds(
+                seg.clusters,
+                pageIndex: pageIndex,
+                followedBySpaceAtEnd: seg.followedBySpace
+            ))
+        }
         return out
     }
 
-    /// 兜底防粘连拆分：针对少数把整行字母无间隙压成单个 PDF 操作符的破损流，
-    /// 仅在纯小写/首字母大写 ASCII 长串未收录于 29.8 万开源词典且能 100% 合法分词时按比例矩形拆开；绝不误拆驼峰专名或合法生僻词。
+    /// 用逐字簇真实 `CGRect` 切分无空格粘连段，确保 `OpenStax` 等比例字体上每个词的高亮框与悬停框都严丝合缝。
+    private static func splitClusterSegmentWithExactBounds(
+        _ segClusters: [(text: String, rect: CGRect)],
+        pageIndex: Int,
+        followedBySpaceAtEnd: Bool,
+        dictionaryService: DictionaryDatabaseService = .shared
+    ) -> [RawTextFragment] {
+        guard !segClusters.isEmpty else { return [] }
+        let fullText = segClusters.map(\.text).joined()
+        var charToCluster: [Int] = []
+        charToCluster.reserveCapacity(fullText.count)
+        for (cIdx, item) in segClusters.enumerated() {
+            for _ in 0..<item.text.count {
+                charToCluster.append(cIdx)
+            }
+        }
+
+        func unionRect(charStart: Int, charEnd: Int) -> CGRect {
+            let safeStart = max(0, min(charToCluster.count - 1, charStart))
+            let safeEnd = max(safeStart + 1, min(charToCluster.count, charEnd))
+            var r = CGRect.null
+            for ci in safeStart..<safeEnd {
+                let clusterRect = segClusters[charToCluster[ci]].rect
+                r = r.isNull ? clusterRect : r.union(clusterRect)
+            }
+            return r.isNull ? segClusters[0].rect : r
+        }
+
+        let groups = splitBoundaryGroups(in: fullText, trailingSpaceAtEnd: followedBySpaceAtEnd)
+        var out: [RawTextFragment] = []
+        var cursor = 0
+        for (gIdx, g) in groups.enumerated() {
+            let gLen = g.text.count
+            let isLastGroup = (gIdx == groups.count - 1)
+            let gTrail = isLastGroup ? followedBySpaceAtEnd : g.trailedBySpace
+
+            if let dpRanges = splitASCIIWordRangesIfGlued(g.text, dictionaryService: dictionaryService) {
+                for (rIdx, r) in dpRanges.enumerated() {
+                    let word = String(Array(g.text)[r])
+                    let rect = unionRect(charStart: cursor + r.lowerBound, charEnd: cursor + r.upperBound)
+                    let isLastWord = (rIdx == dpRanges.count - 1)
+                    out.append(RawTextFragment(
+                        pageIndex: pageIndex,
+                        text: word,
+                        bounds: PDFPageRect(rect),
+                        followedByWhitespaceInSource: isLastWord ? gTrail : true
+                    ))
+                }
+            } else {
+                let rect = unionRect(charStart: cursor, charEnd: cursor + gLen)
+                out.append(RawTextFragment(
+                    pageIndex: pageIndex,
+                    text: g.text,
+                    bounds: PDFPageRect(rect),
+                    followedByWhitespaceInSource: gTrail
+                ))
+            }
+            cursor += gLen
+        }
+        return out
+    }
+
+    private static let nonWordAffixes: Set<String> = [
+        "tion", "sion", "ment", "ness", "able", "ible", "ing", "ed", "er", "est",
+        "ity", "ous", "ive", "ful", "less", "pre", "sub", "non", "trans", "dis", "mis", "un", "re"
+    ]
+
+    private static let validTwoLetterEnglishWords: Set<String> = [
+        "am", "an", "as", "at", "be", "by", "do", "go", "he", "hi", "if", "in", "is", "it",
+        "me", "my", "no", "of", "on", "or", "ox", "pi", "so", "to", "up", "us", "we", "vs", "id"
+    ]
+
+    private static let coreHighFrequencyWords: Set<String> = [
+        "the", "and", "for", "that", "this", "with", "you", "not", "are", "from", "have", "one",
+        "all", "were", "when", "can", "there", "use", "using", "your", "how", "said", "each",
+        "she", "which", "their", "time", "will", "way", "about", "many", "then", "them", "write",
+        "would", "like", "these", "her", "long", "make", "thing", "see", "him", "two", "has",
+        "look", "more", "day", "could", "come", "did", "number", "most", "people", "over", "know",
+        "water", "than", "call", "first", "who", "may", "down", "side", "been", "now", "find",
+        "any", "new", "work", "part", "take", "get", "place", "places", "made", "live", "where",
+        "after", "back", "little", "only", "round", "man", "year", "came", "show", "every", "good",
+        "give", "our", "under", "name", "very", "through", "just", "form", "forms", "great",
+        "think", "say", "help", "low", "line", "much", "mean", "before", "move", "right", "old",
+        "too", "same", "tell", "does", "set", "three", "want", "air", "well", "also", "play",
+        "small", "end", "put", "home", "read", "hand", "large", "add", "even", "land", "here",
+        "must", "big", "high", "such", "follow", "act", "why", "ask", "change", "light", "kind",
+        "off", "need", "house", "try", "again", "point", "world", "near", "build", "self", "into",
+        "between", "above", "below", "area", "net", "axis", "list", "pick", "book", "booking",
+        "table", "city", "straight", "function", "produces", "triangle", "triangles", "geometric",
+        "formula", "interval", "signed", "vector", "integral", "value", "values", "limit", "limits",
+        "rate", "graph", "slope", "curve", "base", "height", "thus", "equal", "sum", "both", "let",
+        "since", "given", "found", "shown", "total", "real", "left", "next", "last", "page", "unit",
+        "note", "notes", "task", "test", "step", "data", "case", "type", "true", "false", "open",
+        "free", "less", "still", "while", "during", "until", "without", "within", "across", "along",
+        "around", "against", "toward", "towards", "among", "upon", "per", "via", "onto", "because",
+        "although", "though"
+    ]
+
+    private static let camelBoundaryRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z]+"
+    )
+
+    /// 对纯 ASCII 字母串做词典学术频次加权 DP 拆分（或超长驼峰标题切分），返回各词在 `text` 内的字符索引区间。
+    private static func splitASCIIWordRangesIfGlued(
+        _ text: String,
+        dictionaryService: DictionaryDatabaseService
+    ) -> [Range<Int>]? {
+        guard text.count >= 6, text.count <= 400 else { return nil }
+        let scalars = Array(text.unicodeScalars)
+        guard scalars.allSatisfy({ (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value) }) else {
+            return nil
+        }
+        let chars = Array(text)
+        if chars.allSatisfy(\.isUppercase) { return nil }
+        let hasInternalUpper = chars.dropFirst().contains(where: \.isUppercase)
+        if hasInternalUpper {
+            // 短驼峰品牌/专名（如 OpenStax / PDFKit / YouTube / GitHub）保持原样；超长粘连标题按驼峰拆词
+            guard text.count > 16, let regex = camelBoundaryRegex else { return nil }
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            guard matches.count >= 2 else { return nil }
+            var totalLen = 0
+            var expanded: [Range<Int>] = []
+            for m in matches {
+                totalLen += m.range.length
+                let chunkStart = m.range.location
+                let chunk = ns.substring(with: m.range)
+                if let subRanges = splitLowerOrTitleCaseASCII(chunk, dictionaryService: dictionaryService) {
+                    for sr in subRanges {
+                        expanded.append((chunkStart + sr.lowerBound)..<(chunkStart + sr.upperBound))
+                    }
+                } else {
+                    expanded.append(chunkStart..<(chunkStart + m.range.length))
+                }
+            }
+            return totalLen == text.count && expanded.count >= 2 ? expanded : nil
+        }
+        return splitLowerOrTitleCaseASCII(text, dictionaryService: dictionaryService)
+    }
+
+    private static func splitLowerOrTitleCaseASCII(
+        _ text: String,
+        dictionaryService: DictionaryDatabaseService
+    ) -> [Range<Int>]? {
+        guard text.count >= 6, text.count <= 400 else { return nil }
+        if dictionaryService.exactWordSegmentationMeta(text).exists {
+            return nil
+        }
+        let lowerChars = Array(text.lowercased())
+        let n = lowerChars.count
+        let inf = -1_000_000_000.0
+        var dp = [Double](repeating: inf, count: n + 1)
+        var back = [Int](repeating: -1, count: n + 1)
+        dp[0] = 0.0
+
+        for i in 1...n {
+            let maxLen = min(i, 22)
+            for len in 1...maxLen {
+                let start = i - len
+                guard dp[start] > inf * 0.5 else { continue }
+                let piece = String(lowerChars[start..<i])
+                if nonWordAffixes.contains(piece) { continue }
+
+                let score: Double
+                if len == 1 {
+                    guard piece == "a" || piece == "i" else { continue }
+                    score = 2.0
+                } else if len == 2 {
+                    guard validTwoLetterEnglishWords.contains(piece) else { continue }
+                    guard dictionaryService.exactWordSegmentationMeta(piece).exists else { continue }
+                    score = 12.0
+                } else {
+                    let meta = dictionaryService.exactWordSegmentationMeta(piece)
+                    guard meta.exists else { continue }
+                    let acadBonus = meta.hasAcademic ? 18.0 : -6.0
+                    if coreHighFrequencyWords.contains(piece) {
+                        score = Double(len * len) + 14.0 + acadBonus
+                    } else {
+                        var s = Double(len * len) - 2.0 + acadBonus + Double(meta.domainCount) * 3.0
+                        if len == 3 && !meta.hasAcademic && meta.glossLength < 12 {
+                            s -= 8.0
+                        }
+                        score = s
+                    }
+                }
+
+                let cand = dp[start] + score
+                if cand > dp[i] {
+                    dp[i] = cand
+                    back[i] = start
+                }
+            }
+        }
+
+        guard dp[n] > inf * 0.5 else { return nil }
+        var ranges: [Range<Int>] = []
+        var cur = n
+        while cur > 0 {
+            let prev = back[cur]
+            guard prev >= 0 else { return nil }
+            ranges.append(prev..<cur)
+            cur = prev
+        }
+        ranges.reverse()
+        guard ranges.count >= 2 else { return nil }
+
+        let singleCount = ranges.filter { $0.count == 1 }.count
+        if singleCount > max(1, ranges.count / 2) { return nil }
+        if singleCount > 0 {
+            let maxOtherWordLen = ranges.filter { $0.count > 1 }.map(\.count).max() ?? 0
+            if maxOtherWordLen < 3 { return nil }
+        }
+        return ranges
+    }
+
+    /// 兜底防粘连拆分：针对少数把整行字母无间隙压成单个 PDF/OCR 操作符的破损流，
+    /// 结合词典学术频次加权 DP 拆分并保留首尾标点细节；保护短驼峰专名（OpenStax / PDFKit）与合法生僻词。
     public static func splitGluedASCIITokenIfNeeded(
         _ fragment: RawTextFragment,
         dictionaryService: DictionaryDatabaseService = .shared
     ) -> [RawTextFragment] {
         let raw = fragment.text
-        guard raw.count >= 6, raw.count <= 104 else { return [fragment] }
+        guard raw.count >= 6, raw.count <= 420 else { return [fragment] }
         let punctSet = CharacterSet(charactersIn: "()[]{},.;:!?'\"“”‘’")
         let scalars = Array(raw.unicodeScalars)
         var leadCount = 0
@@ -566,81 +839,11 @@ public final class DocumentTextExtractor {
         let leadText = String(String.UnicodeScalarView(scalars[0..<leadCount]))
         let trailText = String(String.UnicodeScalarView(scalars[(scalars.count - trailCount)..<scalars.count]))
         let text = String(String.UnicodeScalarView(coreScalars))
-        guard text.count >= 6, text.count <= 96 else { return [fragment] }
-        guard coreScalars.allSatisfy({ (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value) }) else {
+        guard let ranges = splitASCIIWordRangesIfGlued(text, dictionaryService: dictionaryService) else {
             return [fragment]
         }
-        // 跳过全大写缩略词（如 OPENSTAX / HTTP）与驼峰专名（如 OpenStax / PDFKit）
+
         let chars = Array(text)
-        let allUpper = chars.allSatisfy(\.isUppercase)
-        if allUpper { return [fragment] }
-        let hasInternalUpper = chars.dropFirst().contains(where: \.isUppercase)
-        if hasInternalUpper { return [fragment] }
-
-        // 原词本身已在开源大词典/词形表中（精确匹配，不含启发式词干猜测），直接原样保留
-        if dictionaryService.containsExactWordOrLemma(text) {
-            return [fragment]
-        }
-
-        let lower = text.lowercased()
-        let lowerChars = Array(lower)
-        let n = lowerChars.count
-        let nonWordAffixes: Set<String> = [
-            "tion", "sion", "ment", "ness", "able", "ible", "ing", "ed", "er", "est",
-            "ity", "ous", "ive", "ful", "less", "pre", "sub", "non", "trans", "dis", "mis", "un", "re"
-        ]
-        let inf = -1_000_000.0
-        var dp = [Double](repeating: inf, count: n + 1)
-        var back = [Int](repeating: -1, count: n + 1)
-        dp[0] = 0.0
-
-        for i in 1...n {
-            let maxLen = min(i, 20)
-            for len in 1...maxLen {
-                let start = i - len
-                guard dp[start] > inf * 0.5 else { continue }
-                let piece = String(lowerChars[start..<i])
-                if nonWordAffixes.contains(piece) { continue }
-                if len == 1 {
-                    guard piece == "a" || piece == "i" else { continue }
-                }
-                guard dictionaryService.containsExactWordOrLemma(piece) else { continue }
-                // 偏向较长真实词、轻度惩罚碎片化单/双字母切分
-                let pieceScore = Double(len * len) - 1.25 - (len == 1 ? 2.2 : 0.0)
-                let cand = dp[start] + pieceScore
-                if cand > dp[i] {
-                    dp[i] = cand
-                    back[i] = start
-                }
-            }
-        }
-
-        guard dp[n] > inf * 0.5 else { return [fragment] }
-
-        var ranges: [Range<Int>] = []
-        var cur = n
-        while cur > 0 {
-            let prev = back[cur]
-            guard prev >= 0 else { return [fragment] }
-            ranges.append(prev..<cur)
-            cur = prev
-        }
-        ranges.reverse()
-        guard ranges.count >= 2 else { return [fragment] }
-
-        // 允许切分 `Bookinga` -> `Booking a` / `Pickfromalist` -> `Pick from a list` 这类含单个 `a` 的真实黏连短语，
-        // 仅当长度极短且包含非独立词缀或全部变成孤立单字母时拒绝拆分。
-        let singleCount = ranges.filter { $0.count == 1 }.count
-        if singleCount > max(1, ranges.count / 2) {
-            return [fragment]
-        }
-        if singleCount > 0 {
-            let maxOtherWordLen = ranges.filter { $0.count > 1 }.map(\.count).max() ?? 0
-            if maxOtherWordLen < 3 {
-                return [fragment]
-            }
-        }
-
         let totalRect = fragment.bounds.cgRect
         let totalLen = max(1, scalars.count)
         var result: [RawTextFragment] = []

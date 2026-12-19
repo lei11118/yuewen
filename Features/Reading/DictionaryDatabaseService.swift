@@ -263,15 +263,38 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
 
     /// 精确词表/词形命中检测（不启用启发式去后缀 `ruleStems`，专用于粘连分词 DP 防止如 `placest` 误判为 `place`）。
     public func containsExactWordOrLemma(_ raw: String) -> Bool {
+        exactWordSegmentationMeta(raw).exists
+    }
+
+    /// 精确词表/词形词频特征（无缓存污染、无启发式词干猜测），专供粘连文本 DP 分词权衡高频学术词与生僻缩写。
+    public func exactWordSegmentationMeta(_ raw: String) -> (exists: Bool, hasAcademic: Bool, domainCount: Int, glossLength: Int) {
         let key = normalizeKey(raw)
-        guard !key.isEmpty else { return false }
+        guard !key.isEmpty else { return (false, false, 0, 0) }
         lock.lock()
         ensureOpenLocked()
-        let hit = queryCustomSingleLocked(key: key) != nil
-            || queryEntryRowLocked(key: key) != nil
-            || queryLemmaLocked(form: key) != nil
+        if queryCustomSingleLocked(key: key) != nil {
+            lock.unlock()
+            return (true, true, 1, 16)
+        }
+        if let row = queryEntryRowLocked(key: key) {
+            let hasAcademic = (row.a?.isEmpty == false)
+            var domains = 0
+            if row.a?.isEmpty == false { domains += 1 }
+            if row.c?.isEmpty == false { domains += 1 }
+            if row.s?.isEmpty == false { domains += 1 }
+            if row.f?.isEmpty == false { domains += 1 }
+            if row.m?.isEmpty == false { domains += 1 }
+            if row.l?.isEmpty == false { domains += 1 }
+            let glossLen = row.g.count
+            lock.unlock()
+            return (true, hasAcademic, domains, glossLen)
+        }
+        if queryLemmaLocked(form: key) != nil {
+            lock.unlock()
+            return (true, true, 1, 8)
+        }
         lock.unlock()
-        return hit
+        return (false, false, 0, 0)
     }
 
     public func searchEntries(keyword rawQuery: String, pack: DictionaryPackKind = .general, limit: Int = 50) -> [(word: String, translation: String)] {

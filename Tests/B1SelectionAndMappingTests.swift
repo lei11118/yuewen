@@ -358,4 +358,54 @@ final class B1SelectionAndMappingTests: XCTestCase {
         XCTAssertLessThanOrEqual(sel.contextSentence.count, 240, "无句号长表格页不得把半页文本全部灌入上下文")
         XCTAssertTrue(sel.contextSentence.contains("Vocabulary"))
     }
+
+    func testOpenStaxGluedNativeClauseWithPunctuationAndHoverNoGibberish() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("yuewen_v87_glue_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+
+        func process(_ s: String) -> String {
+            let frag = RawTextFragment(pageIndex: 0, text: s, bounds: PDFPageRect(x: 50, y: 500, width: 320, height: 12))
+            return DocumentTextExtractor.postProcessExtractedFragments([frag], dictionaryService: dict)
+                .map(\.text)
+                .joined(separator: " ")
+        }
+
+        // OpenStax Calculus Vol 1 p.534 实测故障样本：冒号与超长粘连词句
+        XCTAssertEqual(
+            process("Thefunctionproducesastraightlinethatformstwotriangles:onefrom"),
+            "The function produces a straight line that forms two triangles : one from"
+        )
+        XCTAssertEqual(process("Usingthegeometricformula"), "Using the geometric formula")
+        XCTAssertEqual(process("fortheareaofatriangle,"), "for the area of a triangle ,")
+        XCTAssertEqual(process("(Figure5.19)."), "( Figure 5.19 ) .")
+        XCTAssertEqual(process("Findthenetsignedareabetweenthefunction"), "Find the net signed area between the function")
+        XCTAssertEqual(process("overtheinterval"), "over the interval")
+        XCTAssertEqual(process("holidayapartment"), "holiday apartment")
+        XCTAssertEqual(process("TableOfContentsListeningPractice"), "Table Of Contents Listening Practice")
+        XCTAssertEqual(process("line.Using"), "line . Using")
+        XCTAssertEqual(process("OpenStax"), "OpenStax")
+        XCTAssertEqual(process("PDFKit"), "PDFKit")
+        XCTAssertEqual(process("we're"), "we're")
+        XCTAssertEqual(process("x-axis"), "x-axis")
+        XCTAssertEqual(process("5.19"), "5.19")
+
+        // 验证 TextNormalizer 重建后的标准空格排版与原 PDF 印刷一致
+        let frags = DocumentTextExtractor.postProcessExtractedFragments(
+            [RawTextFragment(pageIndex: 0, text: "Thefunctionproducesastraightlinethatformstwotriangles:onefrom", bounds: PDFPageRect(x: 50, y: 500, width: 360, height: 12))],
+            dictionaryService: dict
+        )
+        let layer = TextNormalizer.buildPageTextLayer(pageIndex: 0, sourceKind: .nativePDF, fragments: frags, pageWidth: 612)
+        XCTAssertTrue(layer.normalizedText.contains("The function produces a straight line that forms two triangles: one from"), "Actual: \(layer.normalizedText)")
+
+        // 验证 HoverLookupEngine 绝不把未拆粘连长串音译成「斯埃弗尤恩克」垃圾字符
+        let hoverGloss = HoverLookupEngine.dualMeanings(
+            for: "Thefunctionproducesastraightlinethatformstwotriangles",
+            contextSentence: "",
+            dictionaryPack: .general,
+            dictionaryService: dict
+        )
+        XCTAssertFalse(hoverGloss.contextMeaning.contains("斯埃弗"), "不得输出伪音译乱码：\(hoverGloss.contextMeaning)")
+        XCTAssertFalse(hoverGloss.dictionarySummary.contains("斯埃弗"), "不得输出伪音译乱码：\(hoverGloss.dictionarySummary)")
+    }
 }

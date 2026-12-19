@@ -73,7 +73,10 @@ public enum BuiltInDictionaryCatalog {
     /// 无词库命中时的纯净译文兜底：仅做音译或有效直译输出，绝不输出语法标签或提示词。
     public static func fallbackProperOrMorphProfile(rawWord: String, contextSentence _: String) -> HoverLookupEngine.GlossProfile {
         let clean = rawWord.trimmingCharacters(in: .whitespacesAndNewlines)
-        let transliterated = TranslationSanitizer.transliterateEnglishToken(clean)
+        let isShortASCII = clean.count <= 14 && clean.unicodeScalars.allSatisfy {
+            (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value)
+        }
+        let transliterated = isShortASCII ? TranslationSanitizer.transliterateEnglishToken(clean) : clean
         return HoverLookupEngine.GlossProfile(
             contextMeaning: transliterated,
             dictionarySummary: transliterated,

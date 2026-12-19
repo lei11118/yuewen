@@ -111,6 +111,10 @@ final class YuewenUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.45)
             attachScreenshot(named: "03c_epub_bound_hardcover_reader")
             capsuleEPUB.tap()
+            XCTAssertTrue(app.buttons["reader.bookmarkBtn"].waitForExistence(timeout: 3.0), "EPUB must expose bookmark toggle identical to PDF")
+            XCTAssertTrue(app.buttons["reader.tocBtn"].exists, "EPUB must expose chapter TOC toggle")
+            XCTAssertTrue(app.buttons["epub.typographyToggle"].exists, "EPUB must expose typography controls")
+            XCTAssertTrue(app.buttons["capsule.petal.ink"].exists, "EPUB must expose full ink & eraser drawer identical to PDF")
             let returnHome = app.buttons["capsule.petal.home"]
             XCTAssertTrue(returnHome.waitForExistence(timeout: 3.0))
             returnHome.tap()

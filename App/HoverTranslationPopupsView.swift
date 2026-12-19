@@ -47,8 +47,8 @@ public struct HoverTranslationPopupsView: View {
 
     @ViewBuilder
     private func singleWordLayout(safeW: CGFloat, safeH: CGFloat) -> some View {
-        let contextWidth = adaptiveWidth(for: lookup.contextualTranslation, minW: 144, maxW: 288)
-        let dictWidth = adaptiveWidth(for: lookup.dictionaryTranslation, minW: 158, maxW: 304)
+        let contextWidth = adaptiveWidth(for: lookup.contextualTranslation, minW: 184, maxW: 300)
+        let dictWidth = adaptiveWidth(for: lookup.dictionaryTranslation, minW: 184, maxW: 312)
         let stackWidth = min(safeW - 24, max(contextWidth, dictWidth))
 
         let leftX = alignedAnchorLeft(
@@ -156,6 +156,8 @@ public struct HoverTranslationPopupsView: View {
                     Text("语境翻译")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text(TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
@@ -212,6 +214,8 @@ public struct HoverTranslationPopupsView: View {
                 Text("语境翻译")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(YuewenTheme.Colors.swissCobalt)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
                 speakButtonPill
             }
@@ -244,10 +248,14 @@ public struct HoverTranslationPopupsView: View {
                 Text("词典翻译")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(YuewenTheme.Colors.swissOchre)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if let badge = lookup.dictionaryPackBadge, !badge.isEmpty {
                     Text(badge)
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(

@@ -35,7 +35,10 @@ public enum ContextualWordAligner {
         let lowerSentence = sentence.lowercased()
 
         guard let match = dictionaryMatch else {
-            return TranslationSanitizer.transliterateEnglishToken(rawWord)
+            let isShortASCII = rawWord.count <= 14 && rawWord.unicodeScalars.allSatisfy {
+                (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value)
+            }
+            return isShortASCII ? TranslationSanitizer.transliterateEnglishToken(rawWord) : rawWord
         }
 
         let candidates = match.candidateSenses

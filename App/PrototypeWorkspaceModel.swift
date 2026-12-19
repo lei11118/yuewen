@@ -154,6 +154,8 @@ public final class PrototypeWorkspaceModel {
     public var isDetailTranslationWindowOpen: Bool = false
     public var isSelectionEditSheetOpen: Bool = false
     public var isShareSheetOpen: Bool = false
+    public var isTOCWindowOpen: Bool = false
+    public var isEPUBTypographyOpen: Bool = false
     public var selectionEditTranslationDraft: String = ""
     public var selectionEditNoteDraft: String = ""
     public var shareSheetItems: [String] = []
@@ -162,8 +164,10 @@ public final class PrototypeWorkspaceModel {
     // 文档与资料库状态
     public var libraryAssets: [LibraryAssetRecord] = []
     public var currentPDFURL: URL?
+    public var currentSourceEPUBURL: URL?
     public var currentMediaFormat: DocumentMediaFormat = .pdf
     public var currentEPUBBook: EPUBBookContent?
+    public var epubChapterStartPages: [Int] = []
     public var currentDocumentTitle: String = "内置样本：单栏英文"
     public var currentDocumentFingerprint: String = ""
     public var currentDocumentPageCount: Int = 1
@@ -393,6 +397,8 @@ public final class PrototypeWorkspaceModel {
         isInkDrawerOpen = false
         isDetailTranslationWindowOpen = false
         isSelectionEditSheetOpen = false
+        isTOCWindowOpen = false
+        isEPUBTypographyOpen = false
         isReaderActive = false
     }
 
@@ -684,6 +690,7 @@ public final class PrototypeWorkspaceModel {
                 title: asset.displayName,
                 precomputedFingerprint: asset.sha256,
                 restoreChapter: asset.lastReadPage,
+                restoreZoom: asset.lastZoomScale > 0.1 ? asset.lastZoomScale : nil,
                 bookmarks: Set(asset.bookmarks)
             )
         } else {
@@ -706,6 +713,7 @@ public final class PrototypeWorkspaceModel {
         title: String,
         precomputedFingerprint: String? = nil,
         restoreChapter: Int = 0,
+        restoreZoom: Double? = nil,
         bookmarks: Set<Int> = []
     ) {
         annotationSaveTask?.cancel()
@@ -713,36 +721,58 @@ public final class PrototypeWorkspaceModel {
         do {
             let book = try EPUBDocumentService.parseBook(at: url)
             let fingerprint = precomputedFingerprint ?? LocalPDFImporter.sha256Hex(for: url)
-            currentPDFURL = url
+            let rendered = try EPUBToPDFRenderer.renderPDF(
+                for: book,
+                fingerprint: fingerprint,
+                fontSize: epubFontSize,
+                useSerif: epubUseSerifFont
+            )
+            let pdfDoc = PDFDocument(url: rendered.pdfURL)
+            currentSourceEPUBURL = url
+            currentPDFURL = rendered.pdfURL
             currentMediaFormat = .epub
             currentEPUBBook = book
-            cachedPDFDocument = nil
+            epubChapterStartPages = rendered.chapterStartPages
+            cachedPDFDocument = pdfDoc
             currentDocumentTitle = book.title.isEmpty ? title : book.title
             currentDocumentFingerprint = fingerprint
-            currentDocumentPageCount = max(1, book.chapters.count)
+            currentDocumentPageCount = max(1, pdfDoc?.pageCount ?? rendered.pageCount)
+            pdfOutlineItems = book.chapters.enumerated().map { idx, ch in
+                let startPage = rendered.chapterStartPages.indices.contains(idx) ? rendered.chapterStartPages[idx] : 0
+                return PDFOutlineNode(id: "epub_\(idx)_\(ch.id)", title: ch.title, pageIndex: startPage, level: 0)
+            }
             currentBookmarks = bookmarks
-            activePageIndex = max(0, min(book.chapters.count - 1, restoreChapter))
-            restorePageIndex = activePageIndex
-            restoreZoomScale = nil
+            let clampedPage = max(0, min(currentDocumentPageCount - 1, restoreChapter))
+            activePageIndex = clampedPage
+            restorePageIndex = clampedPage
+            restoreZoomScale = restoreZoom
+            currentPageLayer = nil
             activeSelection = nil
             hoverLookupTarget = nil
             translationResult = nil
             translationErrorMessage = nil
             savedHighlights = []
             ocrCorrectionsByPage = [:]
+            isTOCWindowOpen = false
+            isEPUBTypographyOpen = false
             strokeEditor.replaceAllStrokes([])
             diagnostics.updateStrokeStats(strokes: 0, samples: 0)
             syncArcControllerUndoFlags()
+            canvasRevisionToken += 1
             registerOrActivateTab(
                 url: url,
                 title: currentDocumentTitle,
                 format: .epub,
                 fingerprint: fingerprint,
                 pageIndex: activePageIndex,
-                zoomScale: 1.0,
+                zoomScale: restoreZoom ?? 1.0,
                 bookmarks: bookmarks
             )
-            updateEPUBChapterLayer(chapterIndex: activePageIndex)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.loadAnnotationsAndCorrections(forDocumentID: fingerprint)
+                await self.loadPageLayer(pageIndex: self.activePageIndex)
+            }
         } catch {
             importErrorMessage = error.localizedDescription
         }
@@ -750,6 +780,10 @@ public final class PrototypeWorkspaceModel {
 
     public func updateEPUBChapterLayer(chapterIndex: Int) {
         guard let book = currentEPUBBook, book.chapters.indices.contains(chapterIndex) else { return }
+        if epubChapterStartPages.indices.contains(chapterIndex), currentPDFURL != nil {
+            jumpToPage(epubChapterStartPages[chapterIndex])
+            return
+        }
         activePageIndex = chapterIndex
         currentPageLayer = EPUBDocumentService.makePageTextLayer(
             for: book.chapters[chapterIndex],
@@ -759,6 +793,50 @@ public final class PrototypeWorkspaceModel {
             openTabs[tabIdx].pageIndex = chapterIndex
         }
         updateReadingPosition(pageIndex: chapterIndex, zoomScale: 1.0)
+    }
+
+    public func updateEPUBTypography(fontSize: CGFloat? = nil, useSerif: Bool? = nil) {
+        if let fontSize { epubFontSize = max(12.0, min(26.0, fontSize)) }
+        if let useSerif { epubUseSerifFont = useSerif }
+        guard currentMediaFormat == .epub, let book = currentEPUBBook else { return }
+        let currentChapterIdx = epubChapterStartPages.lastIndex(where: { $0 <= activePageIndex }) ?? 0
+        let hadStrokes = !strokeEditor.strokes.isEmpty
+        do {
+            let rendered = try EPUBToPDFRenderer.renderPDF(
+                for: book,
+                fingerprint: currentDocumentFingerprint,
+                fontSize: epubFontSize,
+                useSerif: epubUseSerifFont
+            )
+            let pdfDoc = PDFDocument(url: rendered.pdfURL)
+            currentPDFURL = rendered.pdfURL
+            cachedPDFDocument = pdfDoc
+            epubChapterStartPages = rendered.chapterStartPages
+            currentDocumentPageCount = max(1, pdfDoc?.pageCount ?? rendered.pageCount)
+            pdfOutlineItems = book.chapters.enumerated().map { idx, ch in
+                let startPage = rendered.chapterStartPages.indices.contains(idx) ? rendered.chapterStartPages[idx] : 0
+                return PDFOutlineNode(id: "epub_\(idx)_\(ch.id)", title: ch.title, pageIndex: startPage, level: 0)
+            }
+            let targetPage = rendered.chapterStartPages.indices.contains(currentChapterIdx)
+                ? rendered.chapterStartPages[currentChapterIdx]
+                : 0
+            activePageIndex = targetPage
+            restorePageIndex = targetPage
+            restoreZoomScale = Double(currentZoomScale > 0.15 ? currentZoomScale : 1.0)
+            currentPageLayer = nil
+            activeSelection = nil
+            hoverLookupTarget = nil
+            canvasRevisionToken += 1
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.loadPageLayer(pageIndex: targetPage)
+            }
+            if hadStrokes {
+                showSelectionBanner("字号已调整（已有批注位置请核对）")
+            }
+        } catch {
+            importErrorMessage = error.localizedDescription
+        }
     }
 
     public func selectWordInEPUB(word: String, contextSentence: String, chapterIndex: Int) {
@@ -835,9 +913,11 @@ public final class PrototypeWorkspaceModel {
 
         let doc = PDFDocument(url: url)
         let fingerprint = precomputedFingerprint ?? DocumentTextExtractor.fingerprint(for: url)
+        currentSourceEPUBURL = nil
         currentPDFURL = url
         currentMediaFormat = .pdf
         currentEPUBBook = nil
+        epubChapterStartPages = []
         currentDocumentTitle = title
         currentDocumentFingerprint = fingerprint
         cachedPDFDocument = doc
@@ -883,6 +963,7 @@ public final class PrototypeWorkspaceModel {
                 title: tab.title,
                 precomputedFingerprint: tab.fingerprint,
                 restoreChapter: tab.pageIndex,
+                restoreZoom: tab.zoomScale > 0.1 ? tab.zoomScale : nil,
                 bookmarks: tab.bookmarks
             )
         } else {
@@ -989,7 +1070,7 @@ public final class PrototypeWorkspaceModel {
         let pageChanged = clampedPage != activePageIndex
         activePageIndex = clampedPage
         currentZoomScale = zoomScale
-        if pageChanged && currentMediaFormat == .pdf {
+        if pageChanged && currentPDFURL != nil {
             Task { await loadPageLayer(pageIndex: clampedPage) }
         }
         if let tabIdx = openTabs.firstIndex(where: { $0.id == activeTabID }) {
@@ -1046,8 +1127,11 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func rerunOCRForCurrentPage() async {
-        guard currentMediaFormat == .pdf,
-              let doc = cachedPDFDocument ?? currentPDFURL.flatMap({ PDFDocument(url: $0) }) else {
+        guard currentMediaFormat == .pdf else {
+            showSelectionBanner("EPUB 为原生矢量文字，无需 OCR")
+            return
+        }
+        guard let doc = cachedPDFDocument ?? currentPDFURL.flatMap({ PDFDocument(url: $0) }) else {
             return
         }
         cachedPDFDocument = doc
@@ -1170,7 +1254,7 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func updateVisibleViewport(clipsByPage: [Int: PDFPageRect]) {
-        guard currentMediaFormat == .pdf, !currentDocumentFingerprint.isEmpty, !clipsByPage.isEmpty else { return }
+        guard currentPDFURL != nil, !currentDocumentFingerprint.isEmpty, !clipsByPage.isEmpty else { return }
         let docID = currentDocumentFingerprint
         let targetLang = targetLanguage
         let pageIndices = Array(clipsByPage.keys)
@@ -1255,6 +1339,7 @@ public final class PrototypeWorkspaceModel {
 
             if self.hoverLookupTarget?.spokenText != immediateHit.spokenText
                 || self.hoverLookupTarget?.pageIndex != immediateHit.pageIndex
+                || self.hoverLookupTarget?.primaryPageRect != immediateHit.primaryPageRect
                 || self.hoverLookupTarget?.contextualTranslation != immediateHit.contextualTranslation
                 || self.hoverLookupTarget?.dictionaryTranslation != immediateHit.dictionaryTranslation {
                 self.hoverLookupTarget = immediateHit

@@ -425,7 +425,7 @@ public enum HoverLookupEngine {
                     continue
                 }
                 let rawSpan = String(layer.normalizedText[range])
-                if rawSpan.contains("\n\n") || rawSpan.contains(".") || rawSpan.contains(";") || rawSpan.contains("•") || rawSpan.contains("|") || rawSpan.contains("▪") {
+                if rawSpan.contains("\n\n") || rawSpan.contains(".") || rawSpan.contains(";") || rawSpan.contains(":") || rawSpan.contains(",") || rawSpan.contains("?") || rawSpan.contains("!") || rawSpan.contains("•") || rawSpan.contains("|") || rawSpan.contains("▪") {
                     continue
                 }
                 let candidate = wordRanges[startIdx...endIdx]
@@ -638,8 +638,38 @@ public enum HoverLookupEngine {
             }
         }
 
-        // 7. 兜底音译或数字直出，绝不返回非翻译提示语
-        let fallbackClean = TranslationSanitizer.transliterateEnglishToken(clean)
+        // 7. 若意外遇到未拆开的粘连英文串，尝试二次 DP 拆分并汇总真实词义（彻底杜绝「斯埃弗尤恩克」式伪音译！）
+        let dummyFrag = RawTextFragment(pageIndex: 0, text: clean, bounds: PDFPageRect(x: 0, y: 0, width: 100, height: 12))
+        let resplit = DocumentTextExtractor.postProcessExtractedFragments([dummyFrag], dictionaryService: dictionaryService)
+        if resplit.count >= 2 {
+            let glosses = resplit.compactMap { part -> String? in
+                let w = part.text.trimmingCharacters(in: .punctuationCharacters)
+                guard !w.isEmpty else { return nil }
+                guard let hit = dictionaryService.lookup(wordOrPhrase: w, pack: dictionaryPack)
+                    ?? dictionaryService.lookup(wordOrPhrase: w, pack: .general) else {
+                    return nil
+                }
+                let g = TranslationSanitizer.firstPrimarySense(from: hit.packPrimaryMeaning)
+                return g.isEmpty ? nil : g
+            }
+            if !glosses.isEmpty {
+                let joined = glosses.prefix(8).joined(separator: " ")
+                let summary = glosses.prefix(8).joined(separator: "；")
+                return GlossProfile(
+                    contextMeaning: joined,
+                    dictionarySummary: summary,
+                    shortWordGloss: glosses.first ?? clean,
+                    pos: "",
+                    phonetic: ""
+                )
+            }
+        }
+
+        // 8. 仅对短单词专名（<= 14 纯字母）启用轻度音译；长串/未知组合原样保留，绝不伪造乱码音译
+        let isShortSingleASCII = clean.count <= 14 && clean.unicodeScalars.allSatisfy {
+            (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value)
+        }
+        let fallbackClean = isShortSingleASCII ? TranslationSanitizer.transliterateEnglishToken(clean) : clean
         return GlossProfile(
             contextMeaning: fallbackClean,
             dictionarySummary: fallbackClean,
