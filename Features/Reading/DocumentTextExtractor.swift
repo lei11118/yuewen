@@ -441,22 +441,18 @@ public final class DocumentTextExtractor {
             guard let selection = page.selection(for: range) else { return }
             let lineSelections = selection.selectionsByLine()
 
+            let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
+                || fragments.last?.text.hasSuffix("\u{00AD}") == true
             if perCharQueryBudget > 0, let visualSplit = splitTokenByVisualGlyphGaps(
                 page: page,
                 nsText: nsText,
                 range: range,
                 pageIndex: pageIndex,
                 followedBySpaceAtEnd: followedBySpace,
-                budget: &perCharQueryBudget
+                budget: &perCharQueryBudget,
+                allowDPWordSplitOnFirstSegment: !prevEndedHyphen
             ), !visualSplit.isEmpty {
-                let prevEndedHyphen = fragments.last?.text.hasSuffix("-") == true
-                    || fragments.last?.text.hasSuffix("\u{00AD}") == true
-                if prevEndedHyphen, let first = visualSplit.first {
-                    fragments.append(first)
-                    fragments.append(contentsOf: visualSplit.dropFirst())
-                } else {
-                    fragments.append(contentsOf: visualSplit)
-                }
+                fragments.append(contentsOf: visualSplit)
                 return
             }
 
@@ -510,7 +506,8 @@ public final class DocumentTextExtractor {
         range: NSRange,
         pageIndex: Int,
         followedBySpaceAtEnd: Bool,
-        budget: inout Int
+        budget: inout Int,
+        allowDPWordSplitOnFirstSegment: Bool = true
     ) -> [RawTextFragment]? {
         var clusters: [(text: String, rect: CGRect)] = []
         var cursor = range.location
@@ -596,11 +593,12 @@ public final class DocumentTextExtractor {
         // 对每一个视觉分段再用精确字簇包围盒做标点/CamelCase/词典频次 DP 拆词（即使 PDFKit 把整句合并为 0pt 间距也能像素级对齐每个词框！）
         var out: [RawTextFragment] = []
         out.reserveCapacity(visualSegments.count)
-        for seg in visualSegments {
+        for (segIdx, seg) in visualSegments.enumerated() {
             out.append(contentsOf: Self.splitClusterSegmentWithExactBounds(
                 seg.clusters,
                 pageIndex: pageIndex,
-                followedBySpaceAtEnd: seg.followedBySpace
+                followedBySpaceAtEnd: seg.followedBySpace,
+                allowDPWordSplit: segIdx == 0 ? allowDPWordSplitOnFirstSegment : true
             ))
         }
         return out
@@ -611,6 +609,7 @@ public final class DocumentTextExtractor {
         _ segClusters: [(text: String, rect: CGRect)],
         pageIndex: Int,
         followedBySpaceAtEnd: Bool,
+        allowDPWordSplit: Bool = true,
         dictionaryService: DictionaryDatabaseService = .shared
     ) -> [RawTextFragment] {
         guard !segClusters.isEmpty else { return [] }
@@ -642,7 +641,8 @@ public final class DocumentTextExtractor {
             let isLastGroup = (gIdx == groups.count - 1)
             let gTrail = isLastGroup ? followedBySpaceAtEnd : g.trailedBySpace
 
-            if let dpRanges = splitASCIIWordRangesIfGlued(g.text, dictionaryService: dictionaryService) {
+            let shouldRunDP = allowDPWordSplit || gIdx > 0
+            if shouldRunDP, let dpRanges = splitASCIIWordRangesIfGlued(g.text, dictionaryService: dictionaryService) {
                 for (rIdx, r) in dpRanges.enumerated() {
                     let word = String(Array(g.text)[r])
                     let rect = unionRect(charStart: cursor + r.lowerBound, charEnd: cursor + r.upperBound)

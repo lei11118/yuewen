@@ -325,7 +325,7 @@ public struct FluidReaderStageView: View {
     private func movableCapsuleAndRadialPetals(in viewport: CGSize) -> some View {
         let defaultPos = CGPoint(x: viewport.width - 42, y: viewport.height - 44)
         let saved = capsulePosition ?? defaultPos
-        let minEdgeX: CGFloat = model.isCapsuleExpanded ? 172 : 34
+        let minEdgeX: CGFloat = model.isCapsuleExpanded ? 188 : 34
         let minEdgeY: CGFloat = model.isCapsuleExpanded ? 46 : 36
         let livePos = CGPoint(
             x: max(minEdgeX, min(viewport.width - minEdgeX, saved.x + capsuleDragTranslation.width)),
@@ -423,7 +423,7 @@ public struct FluidReaderStageView: View {
                                 state = val.translation
                             }
                             .onEnded { val in
-                                let clampX: CGFloat = model.isCapsuleExpanded ? 172 : 34
+                                let clampX: CGFloat = model.isCapsuleExpanded ? 188 : 34
                                 let clampY: CGFloat = model.isCapsuleExpanded ? 46 : 36
                                 let nx = max(clampX, min(viewport.width - clampX, saved.x + val.translation.width))
                                 let ny = max(clampY, min(viewport.height - clampY, saved.y + val.translation.height))
@@ -503,85 +503,114 @@ public struct FluidReaderStageView: View {
         }
     }
 
+    @ViewBuilder
     private var capsulePillBody: some View {
-        Button {
-            capsuleRippleDate = Date()
-            withAnimation(YuewenMotion.fluidMorph) {
-                model.isCapsuleExpanded.toggle()
-            }
-        } label: {
-            if model.isCapsuleExpanded {
-                HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                        .fill(inkSwiftColor(hex: model.brushHexColor))
-                        .frame(width: 11, height: 11)
-                        .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(Color.white, lineWidth: 1.4))
+        if model.isCapsuleExpanded {
+            // 将展开态内部按钮拆为同级兄弟节点，避免 SwiftUI 嵌套 Button 吞点击或合并无障碍标识
+            HStack(spacing: 6) {
+                Button {
+                    capsuleRippleDate = Date()
+                    withAnimation(YuewenMotion.fluidMorph) {
+                        model.isCapsuleExpanded = false
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                            .fill(inkSwiftColor(hex: model.brushHexColor))
+                            .frame(width: 11, height: 11)
+                            .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(Color.white, lineWidth: 1.4))
 
-                    Text(shortDocumentName)
-                        .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        .lineLimit(1)
+                        Text(shortDocumentName)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .lineLimit(1)
 
-                    Text("\(model.activePageIndex + 1)/\(max(1, model.currentDocumentPageCount))")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                        Text("\(model.activePageIndex + 1)/\(max(1, model.currentDocumentPageCount))")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起阅读工具")
 
+                Button {
+                    model.toggleCurrentPageBookmark()
+                } label: {
+                    Image(systemName: model.currentBookmarks.contains(model.activePageIndex) ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(model.currentBookmarks.contains(model.activePageIndex) ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.secondaryText)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("书签")
+                .accessibilityIdentifier("reader.bookmarkBtn")
+
+                if !model.pdfOutlineItems.isEmpty {
                     Button {
-                        model.toggleCurrentPageBookmark()
+                        model.isCapsuleExpanded = false
+                        model.isTOCWindowOpen.toggle()
                     } label: {
-                        Image(systemName: model.currentBookmarks.contains(model.activePageIndex) ? "bookmark.fill" : "bookmark")
+                        Image(systemName: "list.bullet.indent")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(model.currentBookmarks.contains(model.activePageIndex) ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.secondaryText)
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
                             .frame(minWidth: 28, minHeight: 28)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("reader.bookmarkBtn")
-
-                    if !model.pdfOutlineItems.isEmpty {
-                        Button {
-                            model.isCapsuleExpanded = false
-                            model.isTOCWindowOpen.toggle()
-                        } label: {
-                            Image(systemName: "list.bullet.indent")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                .frame(minWidth: 28, minHeight: 28)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("目录")
-                        .accessibilityIdentifier("reader.tocBtn")
-                    }
-
-                    if model.currentMediaFormat == .epub {
-                        Button {
-                            model.isCapsuleExpanded = false
-                            model.isEPUBTypographyOpen.toggle()
-                        } label: {
-                            Image(systemName: "textformat.size")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                                .frame(minWidth: 28, minHeight: 28)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("字号与字体")
-                        .accessibilityIdentifier("epub.typographyToggle")
-                    }
-
-                    Image(systemName: model.workspaceTool.iconName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    .accessibilityLabel("目录")
+                    .accessibilityIdentifier("reader.tocBtn")
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            } else {
+
+                if model.currentMediaFormat == .epub {
+                    Button {
+                        model.isCapsuleExpanded = false
+                        model.isEPUBTypographyOpen.toggle()
+                    } label: {
+                        Image(systemName: "textformat.size")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("字号与字体")
+                    .accessibilityIdentifier("epub.typographyToggle")
+                }
+
+                Button {
+                    capsuleRippleDate = Date()
+                    withAnimation(YuewenMotion.fluidMorph) {
+                        model.isCapsuleExpanded = false
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.workspaceTool.iconName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    }
+                    .frame(minWidth: 28, minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭工具胶囊")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else {
+            Button {
+                capsuleRippleDate = Date()
+                withAnimation(YuewenMotion.fluidMorph) {
+                    model.isCapsuleExpanded = true
+                }
+            } label: {
                 // 超净书页角标：无文字标题/页码遮挡，保持真书阅读纯粹感
                 Image(systemName: "leaf")
                     .font(.system(size: 15, weight: .semibold))
@@ -589,9 +618,9 @@ public struct FluidReaderStageView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("展开阅读工具")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(model.isCapsuleExpanded ? "收起阅读工具" : "展开阅读工具")
     }
 
     private var shortDocumentName: String {

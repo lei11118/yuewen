@@ -1110,7 +1110,8 @@ public final class PrototypeWorkspaceModel {
 
     public func jumpToPage(_ pageIndex: Int) {
         let clamped = max(0, min(currentDocumentPageCount - 1, pageIndex))
-        if currentMediaFormat == .epub {
+        // EPUB 现已统一渲染为原生矢量 PDF；仅在无 PDF 回退路径下调用旧章节切换，防止与 updateEPUBChapterLayer 相互递归
+        if currentMediaFormat == .epub && currentPDFURL == nil {
             updateEPUBChapterLayer(chapterIndex: clamped)
             return
         }

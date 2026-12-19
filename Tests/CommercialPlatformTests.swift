@@ -553,6 +553,13 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertEqual(model.pdfOutlineItems.count, 2)
         XCTAssertEqual(model.epubChapterStartPages.count, 2)
 
+        // 回归护栏：验证 EPUB 跳转页面与章节切换绝不发生相互递归栈溢出
+        let ch2Page = model.epubChapterStartPages[1]
+        model.jumpToPage(ch2Page)
+        XCTAssertEqual(model.requestedPageIndex, ch2Page)
+        model.updateEPUBChapterLayer(chapterIndex: 0)
+        XCTAssertEqual(model.requestedPageIndex, 0)
+
         model.updateEPUBTypography(fontSize: 20.0, useSerif: false)
         XCTAssertEqual(model.epubFontSize, 20.0)
         XCTAssertFalse(model.epubUseSerifFont)
