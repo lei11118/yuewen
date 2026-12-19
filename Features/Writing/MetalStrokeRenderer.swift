@@ -710,17 +710,22 @@ public final class ViewportVectorInkView: MTKView, MTKViewDelegate {
             guard !stroke.samples.isEmpty else { continue }
 
             // 视口快速裁剪：完全在屏幕外的笔迹直接跳过三角剖分
-            let bb = stroke.boundingRect
+            let bb = stroke.boundingRect.cgRect
             let p0 = entry.pageToView(PDFPagePoint(x: bb.minX, y: bb.minY))
             let p1 = entry.pageToView(PDFPagePoint(x: bb.maxX, y: bb.minY))
             let p2 = entry.pageToView(PDFPagePoint(x: bb.minX, y: bb.maxY))
             let p3 = entry.pageToView(PDFPagePoint(x: bb.maxX, y: bb.maxY))
-            let minX = min(min(p0.x, p1.x), min(p2.x, p3.x))
-            let maxX = max(max(p0.x, p1.x), max(p2.x, p3.x))
-            let minY = min(min(p0.y, p1.y), min(p2.y, p3.y))
-            let maxY = max(max(p0.y, p1.y), max(p2.y, p3.y))
-            let pad = max(8.0, stroke.baseWidth * entry.widthScale * 4.5)
-            let screenRect = CGRect(x: minX - pad, y: minY - pad, width: (maxX - minX) + pad * 2, height: (maxY - minY) + pad * 2)
+            let minX: CGFloat = min(min(p0.x, p1.x), min(p2.x, p3.x))
+            let maxX: CGFloat = max(max(p0.x, p1.x), max(p2.x, p3.x))
+            let minY: CGFloat = min(min(p0.y, p1.y), min(p2.y, p3.y))
+            let maxY: CGFloat = max(max(p0.y, p1.y), max(p2.y, p3.y))
+            let pad: CGFloat = max(8.0, stroke.baseWidth * entry.widthScale * 4.5)
+            let screenRect = CGRect(
+                x: minX - pad,
+                y: minY - pad,
+                width: (maxX - minX) + pad * 2.0,
+                height: (maxY - minY) + pad * 2.0
+            )
             guard screenRect.intersects(safeCullRect) else { continue }
 
             let baseColor = StrokeGeometryBuilder.simdColor(hex: stroke.hexColor, alpha: stroke.alpha)
