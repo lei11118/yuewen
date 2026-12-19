@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import PDFKit
 import XCTest
 @testable import YuewenPrototype
@@ -41,9 +42,8 @@ final class R1DocumentEnginesTests: XCTestCase {
         let diag = DiagnosticsTracker()
 
         // Page 0：非零原点 /MediaBox [10 20 622 812] + TT0(/Differences) + TT1(无0x20空格全靠-320 TJ + -40微调 + bfrange数组连字) + C0_0(Identity-H) + Form XObject(/Fm1)
-        let layer0 = try XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-openstax-p0", pageIndex: 0, diagnostics: diag)
-        )
+        let rawLayer0 = await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-openstax-p0", pageIndex: 0, diagnostics: diag)
+        let layer0 = try XCTUnwrap(rawLayer0)
         XCTAssertEqual(layer0.sourceKind, .nativePDF)
         XCTAssertEqual(diag.ocrInvocationCount, 0, "原生内容流有效时严禁触发 OCR")
 
@@ -90,9 +90,8 @@ final class R1DocumentEnginesTests: XCTestCase {
         }
 
         // Page 1：/Rotate 90 坐标归一化验证
-        let layer1 = try XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-openstax-p1", pageIndex: 1, diagnostics: diag)
-        )
+        let rawLayer1 = await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-openstax-p1", pageIndex: 1, diagnostics: diag)
+        let layer1 = try XCTUnwrap(rawLayer1)
         XCTAssertEqual(layer1.sourceKind, .nativePDF)
         XCTAssertTrue(layer1.normalizedText.contains("Rotated"), "Rotate 90 页面应正确提取文本，实际=[\(layer1.normalizedText)]")
         XCTAssertTrue(layer1.normalizedText.contains("check"), "Rotate 90 页面应正确提取文本，实际=[\(layer1.normalizedText)]")
@@ -106,9 +105,8 @@ final class R1DocumentEnginesTests: XCTestCase {
         let extractor = DocumentTextExtractor()
         let diag = DiagnosticsTracker()
 
-        let layer = try XCTUnwrap(
-            await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-scanned-table", pageIndex: 0, diagnostics: diag)
-        )
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-scanned-table", pageIndex: 0, diagnostics: diag)
+        let layer = try XCTUnwrap(rawLayer)
         XCTAssertEqual(layer.sourceKind, .visionOCR)
         XCTAssertEqual(diag.ocrInvocationCount, 1)
 
@@ -219,7 +217,7 @@ final class R1DocumentEnginesTests: XCTestCase {
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("r1_epub_cache_\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: cacheDir) }
 
-        var progressValues: [Double] = []
+        let progressLock = OSAllocatedUnfairLock(initialState: [Double]())
         let rendered = try await EPUBToPDFRenderer.renderPDFAsync(
             for: book,
             fingerprint: "r1-commercial-epub",
@@ -227,11 +225,11 @@ final class R1DocumentEnginesTests: XCTestCase {
             useSerif: true,
             cacheDirectory: cacheDir,
             imageProvider: { archivePath in book.loadResourceData(archivePath: archivePath) },
-            onProgress: { p in progressValues.append(p) }
+            onProgress: { p in progressLock.withLock { $0.append(p) } }
         )
         XCTAssertEqual(rendered.chapterStartPages.first, 1, "存在 coverImageData 时封面占第 0 页，正文首章从第 1 页开始")
         XCTAssertGreaterThan(rendered.pageCount, 8)
-        XCTAssertFalse(progressValues.isEmpty)
+        XCTAssertFalse(progressLock.withLock { $0.isEmpty })
         let renderedPDF = try XCTUnwrap(PDFDocument(url: rendered.pdfURL))
         XCTAssertEqual(renderedPDF.pageCount, rendered.pageCount)
 

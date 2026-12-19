@@ -95,7 +95,7 @@ jobs:
                   assert sample in names, f"Missing bundled test sample in IPA: {sample}"
                   assert len(zf.read(sample)) > 0, f"Empty test sample in IPA: {sample}"
 
-          raw_sqlite = zlib.decompress(raw_zlib)
+          raw_sqlite = zlib.decompress(raw_zlib, -zlib.MAX_WBITS)
           with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:
               tf.write(raw_sqlite)
               db_path = tf.name

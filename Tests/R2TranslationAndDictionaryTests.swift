@@ -135,13 +135,12 @@ final class R2TranslationAndDictionaryTests: XCTestCase {
             targetLanguage: "zh-Hans",
             granularity: .word
         )
-        let result = try XCTUnwrap(
-            await engine.translate(
-                request: req,
-                engineKind: .systemAppleTranslation,
-                openAIConfig: OpenAIAPIConfiguration()
-            )
+        let rawResult = try await engine.translate(
+            request: req,
+            engineKind: .systemAppleTranslation,
+            openAIConfig: OpenAIAPIConfiguration()
         )
+        let result = try XCTUnwrap(rawResult)
         XCTAssertNil(result.senseNote, "systemAppleTranslation 路径 senseNote 必须为 nil")
         XCTAssertFalse(result.primaryTranslation.contains("基础直译模式未注入上下文"))
         XCTAssertFalse(result.primaryTranslation.contains("DirectTranslation"))
