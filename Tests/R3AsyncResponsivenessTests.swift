@@ -229,6 +229,208 @@ final class R3AsyncResponsivenessTests: XCTestCase {
         model.updateEPUBTypography(fontSize: 17.5, useSerif: true)
         XCTAssertEqual(model.epubFontSize, 17.5, accuracy: 0.01)
         XCTAssertTrue(model.epubUseSerifFont)
+
+        await model.shutdownForTeardown()
+    }
+
+    // MARK: - 3b. R3 回归补充：openLibraryAsset / switchTab 主链路异步加载与 navigateToSourceCitation 跨文档跳页
+
+    private func makeTextPDFURL(named fileName: String, pageCount: Int, in dir: URL) throws -> URL {
+        let pdfURL = dir.appendingPathComponent(fileName)
+        let pageRect = CGRect(x: 0, y: 0, width: 420, height: 560)
+        let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 14),
+            .foregroundColor: UIColor.black
+        ]
+        let data = renderer.pdfData { ctx in
+            for i in 0..<pageCount {
+                ctx.beginPage()
+                "Synthetic PDF \(fileName) Page \(i) readable academic text for layer extraction.".draw(
+                    in: CGRect(x: 32, y: 60, width: 356, height: 120),
+                    withAttributes: attrs
+                )
+            }
+        }
+        try data.write(to: pdfURL)
+        return pdfURL
+    }
+
+    private func waitUntil(timeout: TimeInterval = 8.0, condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        return condition()
+    }
+
+    func testOpenLibraryAssetAndSwitchTabAsyncPDFAndEPUBDoNotSelfCancel() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetsDir = dir.appendingPathComponent("assets", isDirectory: true)
+        let srcPDF = try makeTextPDFURL(named: "r3_asset_multi.pdf", pageCount: 3, in: dir)
+        let epubData = EPUBDocumentService.buildSampleEPUBData(
+            title: "R3 Tab Switch EPUB",
+            author: "Tester",
+            chapters: [
+                (title: "Ch1", bodyHTML: "<p>First chapter body for async tab switching verification.</p>"),
+                (title: "Ch2", bodyHTML: "<p>Second chapter body for async tab switching verification.</p>")
+            ]
+        )
+        let srcEPUB = dir.appendingPathComponent("r3_asset_book.epub")
+        try epubData.write(to: srcEPUB)
+
+        let importedPDF = try LocalPDFImporter.importDocument(from: srcPDF, destinationDirectory: assetsDir)
+        let importedEPUB = try LocalPDFImporter.importDocument(from: srcEPUB, destinationDirectory: assetsDir)
+        let pdfAsset = LocalPDFImporter.makeLibraryAsset(from: importedPDF, folderName: "R3")
+        let epubAsset = LocalPDFImporter.makeLibraryAsset(from: importedEPUB, folderName: "R3")
+
+        let db = UserDatabaseStore(databaseURL: dir.appendingPathComponent("r3_tabs.sqlite"))
+        await db.upsertAsset(pdfAsset)
+        await db.upsertAsset(epubAsset)
+
+        let model = PrototypeWorkspaceModel(
+            databaseStore: db,
+            assetsDirectory: assetsDir,
+            shouldLoadDefaults: false,
+            techTreeStore: TechTreeStore(storageURL: dir.appendingPathComponent("tree.json"))
+        )
+        model.libraryAssets = [pdfAsset, epubAsset]
+
+        // 1) openLibraryAsset 打开 PDF（覆写恢复第 1 页），验证 documentLoadTask 绝不自取消
+        model.openLibraryAsset(pdfAsset, activateReader: true, overrideRestorePage: 1)
+        let pdfLoaded = await waitUntil(timeout: 8.0) {
+            model.currentDocumentFingerprint == pdfAsset.assetID
+                && !model.isLoadingDocument
+                && model.currentPageLayer != nil
+        }
+        XCTAssertTrue(pdfLoaded, "openLibraryAsset 异步打开 PDF 必须顺利完成，不得因 documentLoadTask 自取消中断")
+        XCTAssertEqual(model.currentMediaFormat, .pdf)
+        XCTAssertEqual(model.activePageIndex, 1)
+        XCTAssertEqual(model.currentPageLayer?.pageIndex, 1)
+        XCTAssertTrue(model.isReaderActive)
+        XCTAssertNil(model.importErrorMessage)
+
+        // 2) openLibraryAsset 打开 EPUB
+        model.openLibraryAsset(epubAsset, activateReader: true)
+        let epubLoaded = await waitUntil(timeout: 10.0) {
+            model.currentDocumentFingerprint == epubAsset.assetID
+                && !model.isLoadingDocument
+                && model.currentEPUBBook != nil
+        }
+        XCTAssertTrue(epubLoaded, "openLibraryAsset 异步打开 EPUB 必须顺利完成")
+        XCTAssertEqual(model.currentMediaFormat, .epub)
+        XCTAssertNotNil(model.currentPDFURL)
+        XCTAssertEqual(model.currentEPUBBook?.chapters.count, 2)
+        XCTAssertNil(model.importErrorMessage)
+
+        let pdfTab = try XCTUnwrap(model.openTabs.first { $0.fingerprint == pdfAsset.assetID })
+        let epubTab = try XCTUnwrap(model.openTabs.first { $0.fingerprint == epubAsset.assetID })
+
+        // 3) switchTab 切回 PDF 与切回 EPUB 均异步完成且不自取消
+        model.switchTab(to: pdfTab.id)
+        let switchedBackToPDF = await waitUntil(timeout: 8.0) {
+            model.currentDocumentFingerprint == pdfAsset.assetID
+                && !model.isLoadingDocument
+                && model.currentPageLayer != nil
+        }
+        XCTAssertTrue(switchedBackToPDF, "switchTab 切回 PDF 必须正常加载完成")
+        XCTAssertEqual(model.activeTabID, pdfTab.id)
+        XCTAssertEqual(model.currentMediaFormat, .pdf)
+        XCTAssertEqual(model.activePageIndex, 1)
+
+        model.switchTab(to: epubTab.id)
+        let switchedBackToEPUB = await waitUntil(timeout: 10.0) {
+            model.currentDocumentFingerprint == epubAsset.assetID
+                && !model.isLoadingDocument
+                && model.currentEPUBBook != nil
+        }
+        XCTAssertTrue(switchedBackToEPUB, "switchTab 切回 EPUB 必须正常加载完成")
+        XCTAssertEqual(model.activeTabID, epubTab.id)
+        XCTAssertEqual(model.currentMediaFormat, .epub)
+
+        await model.shutdownForTeardown()
+    }
+
+    func testNavigateToSourceCitationCrossDocumentExactPageJump() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetsDir = dir.appendingPathComponent("assets", isDirectory: true)
+        let pdfAURL = try makeTextPDFURL(named: "cite_a.pdf", pageCount: 4, in: dir)
+        let pdfBURL = try makeTextPDFURL(named: "cite_b.pdf", pageCount: 5, in: dir)
+        let epubData = EPUBDocumentService.buildSampleEPUBData(
+            title: "Citation Target EPUB",
+            author: "Tester",
+            chapters: [
+                (title: "Part 1", bodyHTML: "<p>First chapter paragraph for citation jump.</p>"),
+                (title: "Part 2", bodyHTML: "<p>Second chapter paragraph for citation jump.</p>")
+            ]
+        )
+        let epubCURL = dir.appendingPathComponent("cite_c.epub")
+        try epubData.write(to: epubCURL)
+
+        let recA = try LocalPDFImporter.importDocument(from: pdfAURL, destinationDirectory: assetsDir)
+        let recB = try LocalPDFImporter.importDocument(from: pdfBURL, destinationDirectory: assetsDir)
+        let recC = try LocalPDFImporter.importDocument(from: epubCURL, destinationDirectory: assetsDir)
+        let assetA = LocalPDFImporter.makeLibraryAsset(from: recA, folderName: "Cite")
+        let assetB = LocalPDFImporter.makeLibraryAsset(from: recB, folderName: "Cite")
+        let assetC = LocalPDFImporter.makeLibraryAsset(from: recC, folderName: "Cite")
+
+        let db = UserDatabaseStore(databaseURL: dir.appendingPathComponent("r3_cite.sqlite"))
+        await db.upsertAsset(assetA)
+        await db.upsertAsset(assetB)
+        await db.upsertAsset(assetC)
+
+        let model = PrototypeWorkspaceModel(
+            databaseStore: db,
+            assetsDirectory: assetsDir,
+            shouldLoadDefaults: false,
+            techTreeStore: TechTreeStore(storageURL: dir.appendingPathComponent("tree.json"))
+        )
+        model.libraryAssets = [assetA, assetB, assetC]
+
+        // 先打开文档 A 第 0 页
+        model.openLibraryAsset(assetA, activateReader: true, overrideRestorePage: 0)
+        let loadedA = await waitUntil(timeout: 8.0) {
+            model.currentDocumentFingerprint == assetA.assetID && !model.isLoadingDocument
+        }
+        XCTAssertTrue(loadedA)
+
+        // 同文档跳页至第 2 页
+        model.navigateToSourceCitation(documentFingerprint: assetA.assetID, pageIndex: 2)
+        XCTAssertEqual(model.requestedPageIndex, 2)
+        XCTAssertTrue(model.isReaderActive)
+
+        // 跨文档精确跳页至文档 B 第 3 页
+        model.navigateToSourceCitation(documentFingerprint: assetB.assetID, pageIndex: 3)
+        let jumpedB = await waitUntil(timeout: 8.0) {
+            model.currentDocumentFingerprint == assetB.assetID
+                && !model.isLoadingDocument
+                && model.currentPageLayer != nil
+        }
+        XCTAssertTrue(jumpedB, "navigateToSourceCitation 跨文档跳页至 PDF B 必须加载完成")
+        XCTAssertEqual(model.activePageIndex, 3)
+        XCTAssertEqual(model.restorePageIndex, 3)
+        XCTAssertEqual(model.currentPageLayer?.pageIndex, 3)
+
+        // 跨文档精确跳页至 EPUB C 第 1 页
+        model.navigateToSourceCitation(documentFingerprint: assetC.assetID, pageIndex: 1)
+        let jumpedC = await waitUntil(timeout: 10.0) {
+            model.currentDocumentFingerprint == assetC.assetID
+                && !model.isLoadingDocument
+                && model.currentEPUBBook != nil
+        }
+        XCTAssertTrue(jumpedC, "navigateToSourceCitation 跨文档跳页至 EPUB C 必须加载完成")
+        XCTAssertEqual(model.currentMediaFormat, .epub)
+        XCTAssertEqual(model.activePageIndex, 1)
+        XCTAssertEqual(model.restorePageIndex, 1)
+
+        await model.shutdownForTeardown()
     }
 
     // MARK: - 4. TechTreeLayoutEngine 缓存与 DictionaryDatabaseService 并发 prewarmAsync 幂等

@@ -246,6 +246,13 @@ public actor UserDatabaseStore: DictionaryPersisting {
         return Self.queryUserVersion(db: db)
     }
 
+    public func close() {
+        guard let pointer = handleBox.pointer else { return }
+        sqlite3_wal_checkpoint_v2(pointer, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+        sqlite3_close(pointer)
+        handleBox.pointer = nil
+    }
+
     // MARK: - Library Assets (资料库 + 阅读位置)
 
     public func listAssets() -> [LibraryAssetRecord] {

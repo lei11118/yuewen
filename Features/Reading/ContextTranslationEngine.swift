@@ -504,7 +504,17 @@ public final class ContextTranslationEngine {
         for entry in savedEntries {
             let term = entry.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !term.isEmpty else { continue }
-            if haystack.contains(term.lowercased()) {
+            let lowerTerm = term.lowercased()
+            let matched: Bool = {
+                let isASCII = lowerTerm.unicodeScalars.allSatisfy { $0.isASCII }
+                guard isASCII else {
+                    return haystack.contains(lowerTerm)
+                }
+                let escaped = NSRegularExpression.escapedPattern(for: lowerTerm)
+                let pattern = "(?<![a-z0-9])\(escaped)(?![a-z0-9])"
+                return haystack.range(of: pattern, options: .regularExpression) != nil
+            }()
+            if matched {
                 hints.append("\(term) => \(entry.translation)")
                 if hints.count >= limit { break }
             }

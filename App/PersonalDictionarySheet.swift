@@ -208,11 +208,15 @@ struct PersonalDictionarySheet: View {
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
+                let service = model.dictionaryService
+                Task { @MainActor in
                     do {
-                        let count = try model.dictionaryService.importCustomGlossary(data: data)
+                        let count = try await Task.detached(priority: .userInitiated) { () -> Int in
+                            let accessed = url.startAccessingSecurityScopedResource()
+                            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                            let data = try Data(contentsOf: url)
+                            return try service.importCustomGlossary(data: data)
+                        }.value
                         statsCustom = model.dictionaryService.customEntryCount
                         model.notifyDictionaryLibraryMutated()
                         importFeedback = "已导入自定义词条 \(count) 条（优先于通用词典生效）"
@@ -361,8 +365,13 @@ struct PersonalDictionarySheet: View {
 
     private func liveHitIndexCard(_ item: LiveDictionaryHit, index: Int) -> some View {
         let isExpanded = expandedHitWords.contains(item.word)
+        let isAlreadySaved = model.translationEngine.savedEntries.contains {
+            $0.wordOrPhrase.caseInsensitiveCompare(item.word) == .orderedSame
+        }
+        let saveBtnShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 4, bottomTrailing: 1, bottomLeading: 3)
+
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(item.word)
                     .font(YuewenFonts.displaySerif(size: 15, bold: true))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
@@ -389,10 +398,25 @@ struct PersonalDictionarySheet: View {
                     )
                     model.translationEngine.upsertEntry(saved)
                 } label: {
-                    Image(systemName: "bookmark.badge.plus")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                        .frame(width: 28, height: 28)
+                    HStack(spacing: 3) {
+                        Image(systemName: isAlreadySaved ? "checkmark.seal.fill" : "bookmark.badge.plus")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text(isAlreadySaved ? "已收录" : "收入生词")
+                            .font(YuewenFonts.humanistUI(size: 10.5, weight: .bold))
+                    }
+                    .foregroundStyle(isAlreadySaved ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.vermilionAmber)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        saveBtnShape
+                            .fill(isAlreadySaved ? YuewenTheme.Colors.botanicalEmerald : YuewenAtelierTokens.vermilionAmber.opacity(0.14))
+                            .overlay(
+                                saveBtnShape.strokeBorder(
+                                    isAlreadySaved ? YuewenTheme.Colors.botanicalEmerald : YuewenAtelierTokens.vermilionAmber.opacity(0.55),
+                                    lineWidth: 0.75
+                                )
+                            )
+                    )
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("dict.hit.save.\(index)")

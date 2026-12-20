@@ -289,5 +289,10 @@ final class WorkspaceResponsivenessTests: XCTestCase {
             teardownWindow(sheetWin)
             XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - t0, 1.2, "\(name) 视图挂载耗时异常")
         }
+
+        // 先释放主窗口与事件循环，再彻底关闭模型后台任务和 SQLite 连接，避免删除 tempDir 时产生 vnode unlinked while in use 警告
+        teardownWindow(window)
+        pumpMainRunLoop(seconds: 0.05)
+        await model.shutdownForTeardown()
     }
 }

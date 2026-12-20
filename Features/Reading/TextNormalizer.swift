@@ -64,8 +64,31 @@ public enum TextNormalizer {
         // 2. 先聚类成物理视觉行
         let physicalLines = groupIntoLines(mainFrags)
 
-        // 3. 全局预探测强垂直槽道候选（仅用含 >= 2 独立块的多栏行投影，避免居中跨栏分隔条遮挡垂直槽道）
-        let wordSpanGapThreshold = max(12.0, medianH * 1.45)
+        // 3. 结合同页正词距分布与字体高度自适应计算 span 合并阈值：
+        //    使紧凑扫描表格中 12pt 级列间白隙稳定切分为独立 span，同时不误切普通词间微隙或齐行宽空格
+        var intraWordGaps: [CGFloat] = []
+        for line in physicalLines where line.count >= 2 {
+            for idx in 1..<line.count {
+                let prev = line[idx - 1]
+                let curr = line[idx]
+                let gap = curr.bounds.x - (prev.bounds.x + prev.bounds.width)
+                if gap > 0.5 && gap <= max(8.5, medianH * 0.85) {
+                    intraWordGaps.append(gap)
+                }
+            }
+        }
+        let wordSpanGapThreshold: CGFloat = {
+            if !intraWordGaps.isEmpty {
+                let sortedGaps = intraWordGaps.sorted()
+                let p75 = sortedGaps[min(sortedGaps.count - 1, (sortedGaps.count * 3) / 4)]
+                let adaptive = max(p75 * 2.05, medianH * 0.98)
+                return max(9.0, min(max(11.5, medianH * 1.35), adaptive))
+            } else {
+                return max(9.5, min(13.5, medianH * 1.15))
+            }
+        }()
+
+        // 4. 全局预探测强垂直槽道候选（仅用含 >= 2 独立块的多栏行投影，避免居中跨栏分隔条遮挡垂直槽道）
         let globalSplitCandidates = detectColumnSplitXs(
             in: mainFrags,
             physicalLines: physicalLines,
@@ -77,35 +100,75 @@ public enum TextNormalizer {
             useMultiSpanProjectionOnly: true
         )
 
-        // 4. Step A：检测宽幅通栏分隔带（宽度 > 70% 版心，或单连续块横跨强垂直槽道）
+        // 5. Step A：检测宽幅通栏分隔带（单块 > 70% 版心、横跨强垂直槽道、或顶部/底部双端页眉页脚）
+        let contentMinY = mainFrags.map(\.bounds.y).min() ?? 0
+        let contentMaxY = mainFrags.map { $0.bounds.y + $0.bounds.height }.max() ?? 1
+        let contentHeight = max(1.0, contentMaxY - contentMinY)
         var lineIsBanner = [Bool](repeating: false, count: physicalLines.count)
 
         for (lineIdx, line) in physicalLines.enumerated() {
             let spans = mergeCohesiveSpans(in: line, maxWordGap: wordSpanGapThreshold)
             guard !spans.isEmpty else { continue }
 
-            // 若整行连成一个或极少块，且主连续块宽度超过版心 70%
+            // 5a. 若整行连成一个块且宽度超过版心 70%
             let maxSpanWidth = spans.map { $0.maxX - $0.minX }.max() ?? 0
             if spans.count == 1 && maxSpanWidth > contentWidth * 0.70 {
                 lineIsBanner[lineIdx] = true
                 continue
             }
 
-            // 若整行只有一个连贯文本块，且横跨了至少一个全局主栏沟槽，同时其上下邻近行呈分栏排列
-            if spans.count == 1, let single = spans.first, !globalSplitCandidates.isEmpty {
-                let crossesGlobalSplit = globalSplitCandidates.contains { sx in
-                    single.minX < sx - 6.0 && single.maxX > sx + 6.0
+            // 5b. 若行内存在横跨全局主栏沟槽的连续块（单块或页眉右侧长标题横跨多栏槽道），且邻近行呈分栏排列
+            if !globalSplitCandidates.isEmpty {
+                let crossesGlobalSplit = spans.contains { span in
+                    globalSplitCandidates.contains { sx in
+                        span.minX < sx - 6.0 && span.maxX > sx + 6.0
+                    }
                 }
                 if crossesGlobalSplit {
                     let windowStart = max(0, lineIdx - 4)
                     let windowEnd = min(physicalLines.count - 1, lineIdx + 4)
-                    let nearbyHasMultiSpan = (windowStart...windowEnd).contains { idx in
+                    let nearbyHasColumnarLines = (windowStart...windowEnd).contains { idx in
                         guard idx != lineIdx else { return false }
-                        let s = mergeCohesiveSpans(in: physicalLines[idx], maxWordGap: wordSpanGapThreshold)
-                        return s.count >= 2
+                        let neighborSpans = mergeCohesiveSpans(in: physicalLines[idx], maxWordGap: wordSpanGapThreshold)
+                        guard neighborSpans.count >= 2 else { return false }
+                        return !neighborSpans.contains { ns in
+                            globalSplitCandidates.contains { sx in ns.minX < sx - 6.0 && ns.maxX > sx + 6.0 }
+                        }
                     }
-                    if nearbyHasMultiSpan {
+                    if nearbyHasColumnarLines {
                         lineIsBanner[lineIdx] = true
+                        continue
+                    }
+                }
+            }
+
+            // 5c. 顶部/底部双端页眉页脚（如左侧页码 + 右侧章名）：位于页面边缘且左右分布在版心两侧，且不与相邻行构成对齐同宽窄栏
+            if let firstSpan = spans.first, let lastSpan = spans.last, spans.count >= 2 {
+                let lineMinX = firstSpan.minX
+                let lineMaxX = lastSpan.maxX
+                let lineSpanWidth = lineMaxX - lineMinX
+                let lineMidY = line.map(\.bounds.cgRect.midY).reduce(0, +) / CGFloat(line.count)
+                let isTopEdge = lineMidY >= contentMaxY - contentHeight * 0.10
+                    || (lineIdx == 0 && lineMidY >= contentMaxY - contentHeight * 0.14)
+                let isBottomEdge = lineMidY <= contentMinY + contentHeight * 0.10
+                    || (lineIdx == physicalLines.count - 1 && lineMidY <= contentMinY + contentHeight * 0.14)
+                let spansBothSides = lineSpanWidth > contentWidth * 0.65
+                    && lineMinX <= contentMinX + contentWidth * 0.20
+                    && lineMaxX >= contentMaxX - contentWidth * 0.20
+
+                if (isTopEdge || isBottomEdge) && spansBothSides {
+                    let neighborIndices: [Int] = {
+                        if isTopEdge && lineIdx + 1 < physicalLines.count { return [lineIdx + 1] }
+                        if isBottomEdge && lineIdx - 1 >= 0 { return [lineIdx - 1] }
+                        return []
+                    }()
+                    let hasAlignedNeighborColumns = neighborIndices.contains { nIdx in
+                        let nSpans = mergeCohesiveSpans(in: physicalLines[nIdx], maxWordGap: wordSpanGapThreshold)
+                        return spansMatchColumnStructure(spans, nSpans, contentWidth: contentWidth)
+                    }
+                    if !hasAlignedNeighborColumns {
+                        lineIsBanner[lineIdx] = true
+                        continue
                     }
                 }
             }
@@ -243,7 +306,7 @@ public enum TextNormalizer {
         let spanWidth = max(1.0, maxX - minX)
         guard spanWidth > 120.0, physicalLines.count >= 2 else { return [] }
 
-        let bucketCount = 120
+        let bucketCount = 240
         let bucketWidth = spanWidth / CGFloat(bucketCount)
         var histogram = [Int](repeating: 0, count: bucketCount)
 
@@ -274,7 +337,7 @@ public enum TextNormalizer {
             evaluationLines = physicalLines
         }
 
-        let minGapWidth = max(10.0, max(1.3 * estimatedSpaceWidth, min(pageWidth, spanWidth) * 0.015))
+        let minGapWidth = max(8.5, max(1.3 * estimatedSpaceWidth, min(pageWidth, spanWidth) * 0.012))
         var candidates: [CGFloat] = []
         var curStart: Int?
         for b in 0..<bucketCount {
@@ -295,7 +358,7 @@ public enum TextNormalizer {
 
         guard !candidates.isEmpty else { return [] }
         let totalRows = evaluationLines.count
-        let verified = candidates.filter { sx in
+        var verified = candidates.filter { sx in
             // 1. 贯穿率要求：该槽道必须贯穿带内 >= 65% 的文本行（即这些行不横跨 sx）
             let clearRows = evaluationLines.filter { row in
                 !row.contains { frag in
@@ -312,7 +375,140 @@ public enum TextNormalizer {
             }.count
             return parallelRows >= 2
         }
+
+        // 3. 过滤右对齐公式号 / 左侧边注编号导致的伪分栏（例如单栏公式右侧的 (1.4)、(1.5)、[12]）
+        while let rightmostSplit = verified.last,
+              isEdgeMarginLabelColumn(
+                  splitX: rightmostSplit,
+                  isRightSide: true,
+                  rows: evaluationLines,
+                  spanWidth: spanWidth,
+                  pageWidth: pageWidth,
+                  maxWordGap: maxWordGap
+              ) {
+            verified.removeLast()
+        }
+        while let leftmostSplit = verified.first,
+              isEdgeMarginLabelColumn(
+                  splitX: leftmostSplit,
+                  isRightSide: false,
+                  rows: evaluationLines,
+                  spanWidth: spanWidth,
+                  pageWidth: pageWidth,
+                  maxWordGap: maxWordGap
+              ) {
+            verified.removeFirst()
+        }
+
         return Array(verified.prefix(4))
+    }
+
+    private static func spansMatchColumnStructure(
+        _ a: [CohesiveSpan],
+        _ b: [CohesiveSpan],
+        contentWidth: CGFloat
+    ) -> Bool {
+        guard a.count == b.count, !a.isEmpty else { return false }
+        let edgeTol = max(22.0, contentWidth * 0.05)
+        for (sa, sb) in zip(a, b) {
+            let wa = sa.maxX - sa.minX
+            let wb = sb.maxX - sb.minX
+            let similarWidth = max(wa, wb) <= min(wa, wb) * 2.2 + 20.0
+            let alignedEdge = abs(sa.minX - sb.minX) <= edgeTol || abs(sa.maxX - sb.maxX) <= edgeTol
+            let overlap = max(0.0, min(sa.maxX, sb.maxX) - max(sa.minX, sb.minX))
+            let hasOverlap = min(wa, wb) > 0 && overlap >= min(wa, wb) * 0.45
+            if !similarWidth || (!alignedEdge && !hasOverlap) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isEdgeMarginLabelColumn(
+        splitX: CGFloat,
+        isRightSide: Bool,
+        rows: [[RawTextFragment]],
+        spanWidth: CGFloat,
+        pageWidth: CGFloat,
+        maxWordGap: CGFloat
+    ) -> Bool {
+        var sideRows: [(side: [RawTextFragment], hasMain: Bool)] = []
+        for row in rows {
+            let side = row.filter { isRightSide ? ($0.bounds.cgRect.midX >= splitX) : ($0.bounds.cgRect.midX < splitX) }
+            guard !side.isEmpty else { continue }
+            let main = row.filter { isRightSide ? ($0.bounds.cgRect.midX < splitX) : ($0.bounds.cgRect.midX >= splitX) }
+            sideRows.append((side.sorted { $0.bounds.x < $1.bounds.x }, !main.isEmpty))
+        }
+        guard sideRows.count >= 2 else { return false }
+
+        let alignedCount = sideRows.filter(\.hasMain).count
+        guard alignedCount >= 2, Double(alignedCount) / Double(sideRows.count) >= 0.65 else {
+            return false
+        }
+
+        let refWidth = max(spanWidth, pageWidth * 0.72)
+        var totalSideWidth: CGFloat = 0
+        var matchedCount = 0
+        for entry in sideRows {
+            let minX = entry.side.map(\.bounds.x).min() ?? 0
+            let maxX = entry.side.map { $0.bounds.x + $0.bounds.width }.max() ?? 0
+            let rowWidth = max(0, maxX - minX)
+            if rowWidth > refWidth * 0.18 {
+                return false
+            }
+            totalSideWidth += rowWidth
+
+            let spans = mergeCohesiveSpans(in: entry.side, maxWordGap: maxWordGap)
+            guard spans.count == 1 else { return false }
+            let compact = entry.side.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined()
+            guard compact.count <= 18 else { return false }
+            if isShortMarginOrEquationLabel(compact) {
+                matchedCount += 1
+            }
+        }
+
+        let avgSideWidth = totalSideWidth / CGFloat(sideRows.count)
+        guard avgSideWidth < refWidth * 0.12 else { return false }
+
+        if sideRows.count <= 3 {
+            return matchedCount == sideRows.count
+        }
+        return Double(matchedCount) / Double(sideRows.count) >= 0.85
+    }
+
+    private static func isShortMarginOrEquationLabel(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 16 else { return false }
+
+        let pairs: [(Character, Character)] = [("(", ")"), ("[", "]"), ("{", "}"), ("（", "）"), ("【", "】")]
+        for (openCh, closeCh) in pairs {
+            if trimmed.first == openCh && trimmed.last == closeCh && trimmed.count >= 3 {
+                let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                guard !inner.isEmpty, inner.count <= 12 else { return false }
+                let allowedInner = inner.unicodeScalars.allSatisfy { scalar in
+                    let v = scalar.value
+                    return (0x0030...0x0039).contains(v)
+                        || (0x0041...0x005A).contains(v)
+                        || (0x0061...0x007A).contains(v)
+                        || v == 0x002E || v == 0x002D || v == 0x003A || v == 0x002C || v == 0x0020
+                }
+                guard allowedInner else { return false }
+                if inner.contains(where: \.isNumber) {
+                    return inner.filter(\.isLetter).count <= 3
+                }
+                return inner.count <= 3 && inner.allSatisfy(\.isLetter)
+            }
+        }
+
+        guard trimmed.contains(where: \.isNumber), trimmed.count <= 10 else { return false }
+        guard trimmed.filter(\.isLetter).count <= 2 else { return false }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (0x0030...0x0039).contains(v)
+                || (0x0041...0x005A).contains(v)
+                || (0x0061...0x007A).contains(v)
+                || v == 0x002E || v == 0x002D || v == 0x0029 || v == 0x005D
+        }
     }
 
     /// 构造完整的三层文本映射快照（Original / Reading / Normalized）。
@@ -552,10 +748,27 @@ public enum TextNormalizer {
                 let minH = min(lastLine[0].bounds.height, frag.bounds.height)
                 let tolerance = max(5.0, min(14.0, minH * 0.65))
                 if abs(frag.bounds.cgRect.midY - avgMidY) <= tolerance {
-                    lastLine.append(frag)
-                    lines[lines.count - 1] = lastLine
-                    lineMidSums[lines.count - 1] += frag.bounds.cgRect.midY
-                    continue
+                    // 垂直紧凑分式/上下堆叠保护：若两碎片横向存在重叠（非左右紧邻的上下标 x^2 / A_1）
+                    // 且垂直几乎无重叠、中心 Y 差超过紧凑阈值，严禁强行合并为同一行
+                    let fragRect = frag.bounds.cgRect
+                    let hasStackedVerticalConflict = lastLine.contains { existing in
+                        let existingRect = existing.bounds.cgRect
+                        let pairMinH = min(existingRect.height, fragRect.height)
+                        guard pairMinH < 12.0 else { return false }
+                        let pairMinW = min(existingRect.width, fragRect.width)
+                        let hOverlap = max(0.0, min(existingRect.maxX, fragRect.maxX) - max(existingRect.minX, fragRect.minX))
+                        guard pairMinW > 0, hOverlap > max(1.0, pairMinW * 0.25) else { return false }
+                        let vOverlap = max(0.0, min(existingRect.maxY, fragRect.maxY) - max(existingRect.minY, fragRect.minY))
+                        let vOverlapRatio = pairMinH > 0 ? (vOverlap / pairMinH) : 0.0
+                        let midYDiff = abs(fragRect.midY - existingRect.midY)
+                        return vOverlapRatio < 0.20 && midYDiff > max(2.5, pairMinH * 0.45)
+                    }
+                    if !hasStackedVerticalConflict {
+                        lastLine.append(frag)
+                        lines[lines.count - 1] = lastLine
+                        lineMidSums[lines.count - 1] += frag.bounds.cgRect.midY
+                        continue
+                    }
                 }
             }
             lines.append([frag])

@@ -588,7 +588,10 @@ public struct HomeLibraryView: View {
                     coverImage: loadedCovers[req.cacheKey] ?? BookCoverService.shared.cachedCover(for: req)
                 )
             ) {
-                model.loadBuiltInMultiPageSamplePDF(activateReader: false)
+                Task { @MainActor in
+                    let url = await Self.prepareBuiltInMultiPageSamplePDFURL()
+                    await model.openLocalPDFAsync(at: url, title: "学术样章：跨页多义词典")
+                }
             }
         }
     }
@@ -796,13 +799,29 @@ public struct HomeLibraryView: View {
             ) {
                 switch sample.id {
                 case "multiPage":
-                    model.loadBuiltInMultiPageSamplePDF(activateReader: false)
+                    Task { @MainActor in
+                        let url = await Self.prepareBuiltInMultiPageSamplePDFURL()
+                        await model.openLocalPDFAsync(at: url, title: "学术样章：跨页多义词典")
+                    }
                 case "singleColumn":
-                    model.loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文", activateReader: false)
+                    if let url = Bundle.main.url(forResource: "clean_single_column", withExtension: "pdf", subdirectory: "Fixtures")
+                        ?? Bundle.main.url(forResource: "clean_single_column", withExtension: "pdf") {
+                        Task { @MainActor in
+                            await model.openLocalPDFAsync(at: url, title: "内置样本：单栏英文")
+                        }
+                    }
                 case "twoColumn":
-                    model.loadFixturePDF(named: "two_column_academic", title: "内置样本：双栏排版", activateReader: false)
+                    if let url = Bundle.main.url(forResource: "two_column_academic", withExtension: "pdf", subdirectory: "Fixtures")
+                        ?? Bundle.main.url(forResource: "two_column_academic", withExtension: "pdf") {
+                        Task { @MainActor in
+                            await model.openLocalPDFAsync(at: url, title: "内置样本：双栏排版")
+                        }
+                    }
                 default:
-                    model.loadBuiltInDemoEPUB(activateReader: false)
+                    Task { @MainActor in
+                        let url = await Self.prepareBuiltInDemoEPUBURL()
+                        await model.openLocalEPUBAsync(at: url, title: "On Retrieval Practice (EPUB 示例)")
+                    }
                 }
             }
         }
@@ -1118,12 +1137,13 @@ public struct HomeLibraryView: View {
                     .scaleEffect(x: quoteUnderlineTrim, anchor: .leading)
 
                 if quoteCopiedToastVisible {
+                    let toastShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 4, bottomTrailing: 0, bottomLeading: 3)
                     Text("✓ 已拓印金句")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(tokens.groundColor)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(tokens.sparkColor))
+                        .background(toastShape.fill(tokens.sparkColor))
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         .accessibilityIdentifier("home.quoteCopiedToast")
                 }
@@ -1136,6 +1156,7 @@ public struct HomeLibraryView: View {
                 Button {
                     triggerFlowerAndSpiralPulse()
                 } label: {
+                    let refreshShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 4)
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.trianglehead.2.clockwise")
                             .font(.system(size: 9.5, weight: .semibold))
@@ -1146,9 +1167,9 @@ public struct HomeLibraryView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3.5)
                     .background(
-                        Capsule()
+                        refreshShape
                             .fill(tokens.elevatedColor.opacity(0.55))
-                            .overlay(Capsule().strokeBorder(tokens.hairlineColor.opacity(0.85), lineWidth: 0.75))
+                            .overlay(refreshShape.strokeBorder(tokens.hairlineColor.opacity(0.85), lineWidth: 0.75))
                     )
                 }
                 .buttonStyle(.plain)
@@ -1265,6 +1286,81 @@ public struct HomeLibraryView: View {
     }
 
     // MARK: - 统一书卷打开动画协调
+
+    private static func prepareBuiltInMultiPageSamplePDFURL() async -> URL {
+        await Task.detached(priority: .userInitiated) {
+            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("YuewenMultiPageAcademicSample.pdf")
+            let pageRect = CGRect(x: 0, y: 0, width: 612, height: 792)
+            let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
+            let data = renderer.pdfData { ctx in
+                let titleAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 20, weight: .bold),
+                    .foregroundColor: UIColor(red: 0.10, green: 0.13, blue: 0.18, alpha: 1.0)
+                ]
+                let bodyAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont(name: "Georgia", size: 15) ?? UIFont.systemFont(ofSize: 15),
+                    .foregroundColor: UIColor(red: 0.14, green: 0.17, blue: 0.22, alpha: 1.0)
+                ]
+                let metaAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+                    .foregroundColor: UIColor(red: 0.35, green: 0.42, blue: 0.50, alpha: 1.0)
+                ]
+
+                ctx.beginPage()
+                "Yuewen Multi-Page Academic Reader · Page 1".draw(in: CGRect(x: 56, y: 54, width: 500, height: 34), withAttributes: titleAttrs)
+                "1. Polysemy & Contextual Disambiguation".draw(in: CGRect(x: 56, y: 98, width: 500, height: 24), withAttributes: metaAttrs)
+                let p1 = """
+                The engineer walked along the river bank before dusk while observing spring currents. \
+                By contrast, a central bank adjusts monetary reserves and credit stability across global markets.
+
+                When electrical charge is conserved inside an isolated physical system, coil spring calibration ensures reliable experimental baselines.
+                """
+                p1.draw(in: CGRect(x: 56, y: 136, width: 500, height: 320), withAttributes: bodyAttrs)
+
+                let footerP1 = "Cross-page ink annotations may start near this bottom margin and continue cleanly onto Page 2."
+                footerP1.draw(in: CGRect(x: 56, y: 690, width: 500, height: 60), withAttributes: metaAttrs)
+
+                ctx.beginPage()
+                "2. Active Retrieval & Cognitive Load · Page 2".draw(in: CGRect(x: 56, y: 54, width: 500, height: 34), withAttributes: titleAttrs)
+                let p2 = """
+                Learners practicing active retrieval strengthen durable synaptic pathways over spaced intervals, \
+                significantly outperforming passive re-reading under comparable cognitive load.
+
+                Precise cross-language reading connects contextual inference directly with personal dictionary consolidation.
+                """
+                p2.draw(in: CGRect(x: 56, y: 110, width: 500, height: 320), withAttributes: bodyAttrs)
+            }
+            try? data.write(to: outURL, options: .atomic)
+            return outURL
+        }.value
+    }
+
+    private static func prepareBuiltInDemoEPUBURL() async -> URL {
+        await Task.detached(priority: .userInitiated) {
+            let epubData = EPUBDocumentService.buildSampleEPUBData(
+                title: "On Retrieval Practice & Spacing (Yuewen EPUB Sample)",
+                author: "Yuewen Editorial Press",
+                chapters: [
+                    (
+                        title: "Chapter 1 · Why Active Retrieval Strengthens Memory",
+                        bodyHTML: """
+                        <p>When learners engage in active retrieval practice rather than passive re-reading, durable synaptic pathways consolidate more reliably across spaced intervals.</p>
+                        <p>In multilingual academic study, encountering polysemous words like bank or pitch demands immediate contextual inference rather than isolated dictionary glosses.</p>
+                        """
+                    ),
+                    (
+                        title: "Chapter 2 · Contextual Inference in Cross-Language Study",
+                        bodyHTML: """
+                        <p>Readable fluid glass annotations keep attention focused on primary texts while preserving vector precision and bilingual comprehension.</p>
+                        """
+                    )
+                ]
+            )
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("YuewenSampleBook.epub")
+            try? epubData.write(to: url, options: .atomic)
+            return url
+        }.value
+    }
 
     private func launchBook(
         descriptor: BookOpeningDescriptor,

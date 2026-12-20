@@ -293,21 +293,22 @@ public actor TechTreeLayoutEngine {
             }
         }
 
-        // 维护全局同层线性序号用于计算跨层 Barycenter 重心
+        // 维护同层线性序号用于计算跨层 Barycenter 重心（按单层原地更新，避免深链 O(N²) 退化）
         var laneIndexByID: [String: Double] = [:]
-        func refreshLaneIndices() {
-            for layer in layerIndices {
-                var runningLane = 0
-                for domain in domainList {
-                    let bucket = layerDomainBuckets[layer]?[domain] ?? []
-                    for node in bucket {
-                        laneIndexByID[node.id] = Double(runningLane)
-                        runningLane += 1
-                    }
+        laneIndexByID.reserveCapacity(orderedNodes.count)
+        func refreshLaneIndices(for layer: Int) {
+            var runningLane = 0
+            for domain in domainList {
+                let bucket = layerDomainBuckets[layer]?[domain] ?? []
+                for node in bucket {
+                    laneIndexByID[node.id] = Double(runningLane)
+                    runningLane += 1
                 }
             }
         }
-        refreshLaneIndices()
+        for layer in layerIndices {
+            refreshLaneIndices(for: layer)
+        }
 
         // 6 轮双向 Sugiyama Barycenter 扫描（在各领域泳道内重排节点，最小化同域与跨域交叉边）
         let sweepIterations = 6
@@ -336,7 +337,7 @@ public actor TechTreeLayoutEngine {
                     }
                     layerDomainBuckets[layer]?[domain] = sorted
                 }
-                refreshLaneIndices()
+                refreshLaneIndices(for: layer)
             }
 
             // Upward pass: 依据下游后继节点的重心调整上游层排序
@@ -363,7 +364,7 @@ public actor TechTreeLayoutEngine {
                     }
                     layerDomainBuckets[layer]?[domain] = sorted
                 }
-                refreshLaneIndices()
+                refreshLaneIndices(for: layer)
             }
         }
 

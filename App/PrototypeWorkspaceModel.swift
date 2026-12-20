@@ -1,8 +1,35 @@
 import AVFoundation
 import Foundation
 import Observation
+import os
 import PDFKit
 import UIKit
+
+private final class WorkspaceTaskBag: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock<Void>()
+    private var tasks: [String: Task<Void, Never>] = [:]
+
+    func store(_ task: Task<Void, Never>?, forKey key: String) {
+        lock.withLock {
+            if let task {
+                tasks[key] = task
+            } else {
+                tasks.removeValue(forKey: key)
+            }
+        }
+    }
+
+    func cancelAll() {
+        let pending: [Task<Void, Never>] = lock.withLock {
+            let values = Array(tasks.values)
+            tasks.removeAll()
+            return values
+        }
+        for task in pending {
+            task.cancel()
+        }
+    }
+}
 
 /// V5.0 读写工具模式：涵盖所有矢量书写笔型、荧光标记与橡皮/套索/选词阅读。
 public enum WorkspaceTool: String, CaseIterable, Identifiable, Sendable {
@@ -351,13 +378,36 @@ public final class PrototypeWorkspaceModel {
 
     private var cachedPDFDocument: PDFDocument?
     private let speechSynthesizer = AVSpeechSynthesizer()
-    private var annotationSaveTask: Task<Void, Never>?
-    private var readingStateSaveTask: Task<Void, Never>?
-    private var bannerClearTask: Task<Void, Never>?
     @ObservationIgnored
-    private var documentLoadTask: Task<Void, Never>?
+    private var annotationSaveTask: Task<Void, Never>? {
+        didSet { taskBag.store(annotationSaveTask, forKey: "annotationSave") }
+    }
     @ObservationIgnored
-    private var typographyDebounceTask: Task<Void, Never>?
+    private var readingStateSaveTask: Task<Void, Never>? {
+        didSet { taskBag.store(readingStateSaveTask, forKey: "readingStateSave") }
+    }
+    @ObservationIgnored
+    private var bannerClearTask: Task<Void, Never>? {
+        didSet { taskBag.store(bannerClearTask, forKey: "bannerClear") }
+    }
+    @ObservationIgnored
+    private var documentLoadTask: Task<Void, Never>? {
+        didSet { taskBag.store(documentLoadTask, forKey: "documentLoad") }
+    }
+    @ObservationIgnored
+    private var typographyDebounceTask: Task<Void, Never>? {
+        didSet { taskBag.store(typographyDebounceTask, forKey: "typographyDebounce") }
+    }
+    @ObservationIgnored
+    private var bootstrapTask: Task<Void, Never>? {
+        didSet { taskBag.store(bootstrapTask, forKey: "bootstrap") }
+    }
+    @ObservationIgnored
+    private var prewarmTask: Task<Void, Never>? {
+        didSet { taskBag.store(prewarmTask, forKey: "prewarm") }
+    }
+    @ObservationIgnored
+    private nonisolated let taskBag = WorkspaceTaskBag()
     @ObservationIgnored
     private var documentLoadToken: Int = 0
     @ObservationIgnored
@@ -452,20 +502,58 @@ public final class PrototypeWorkspaceModel {
         arcController.currentInkHex = brushHexColor
         loadFixturePDF(named: "clean_single_column", title: "内置样本：单栏英文")
 
-        Task(priority: .utility) {
+        prewarmTask = Task(priority: .utility) {
             await DictionaryDatabaseService.shared.prewarmAsync()
         }
-        Task { @MainActor [weak self] in
+        bootstrapTask = Task { @MainActor [weak self] in
             await self?.bootstrapPersistentState()
         }
     }
 
+    deinit {
+        taskBag.cancelAll()
+    }
+
+    public func shutdownForTeardown() async {
+        documentLoadToken &+= 1
+        typographyToken &+= 1
+        hoverLookupToken &+= 1
+        translationRequestToken &+= 1
+
+        documentLoadTask?.cancel()
+        documentLoadTask = nil
+        typographyDebounceTask?.cancel()
+        typographyDebounceTask = nil
+        annotationSaveTask?.cancel()
+        annotationSaveTask = nil
+        readingStateSaveTask?.cancel()
+        readingStateSaveTask = nil
+        bannerClearTask?.cancel()
+        bannerClearTask = nil
+        bootstrapTask?.cancel()
+        bootstrapTask = nil
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        taskBag.cancelAll()
+
+        isLoadingDocument = false
+        loadingStageDescription = nil
+        loadingProgress = nil
+
+        await databaseStore.close()
+    }
+
     public func bootstrapPersistentState() async {
-        Task(priority: .utility) {
-            await DictionaryDatabaseService.shared.prewarmAsync()
+        if prewarmTask == nil {
+            prewarmTask = Task(priority: .utility) {
+                await DictionaryDatabaseService.shared.prewarmAsync()
+            }
         }
+        guard !Task.isCancelled else { return }
         await translationEngine.loadPersistedDictionary()
+        guard !Task.isCancelled else { return }
         let assets = await databaseStore.listAssets()
+        guard !Task.isCancelled else { return }
         libraryAssets = assets
         syncArcControllerUndoFlags()
         await loadTechTreeStateAsync()
@@ -762,78 +850,120 @@ public final class PrototypeWorkspaceModel {
         }
     }
 
+    private func beginNewDocumentLoadToken() -> Int {
+        documentLoadTask?.cancel()
+        typographyDebounceTask?.cancel()
+        annotationSaveTask?.cancel()
+        readingStateSaveTask?.cancel()
+        documentLoadToken &+= 1
+        return documentLoadToken
+    }
+
     public func importExternalDocumentAsync(from externalURL: URL, folderName: String = "默认资料夹") async {
-        isLoadingDocument = true
-        loadingStageDescription = "正在安全导入文卷…"
-        loadingProgress = 0.08
-        do {
-            let record = try await LocalPDFImporter.importDocumentAsync(from: externalURL, destinationDirectory: assetsDirectory)
-            let asset = LocalPDFImporter.makeLibraryAsset(from: record, folderName: folderName)
-            await databaseStore.upsertAsset(asset)
-            libraryAssets = await databaseStore.listAssets()
-            importErrorMessage = nil
-            isReaderActive = true
-            if record.mediaFormat == .epub {
-                await openLocalEPUBAsync(
-                    url: record.localURL,
-                    title: record.displayName,
-                    assetID: record.fingerprint,
-                    restorePage: 0,
-                    bookmarks: []
-                )
-            } else {
-                await openLocalPDFAsync(
-                    url: record.localURL,
-                    title: record.displayName,
-                    assetID: record.fingerprint,
-                    restorePage: nil,
-                    bookmarks: []
-                )
+        let token = beginNewDocumentLoadToken()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isLoadingDocument = true
+            self.loadingStageDescription = "正在安全导入文卷…"
+            self.loadingProgress = 0.08
+            do {
+                try Task.checkCancellation()
+                guard token == self.documentLoadToken else { return }
+                let record = try await LocalPDFImporter.importDocumentAsync(from: externalURL, destinationDirectory: self.assetsDirectory)
+                try Task.checkCancellation()
+                guard token == self.documentLoadToken else { return }
+                let asset = LocalPDFImporter.makeLibraryAsset(from: record, folderName: folderName)
+                await self.databaseStore.upsertAsset(asset)
+                try Task.checkCancellation()
+                guard token == self.documentLoadToken else { return }
+                self.libraryAssets = await self.databaseStore.listAssets()
+                self.importErrorMessage = nil
+                self.isReaderActive = true
+                if record.mediaFormat == .epub {
+                    await self.performOpenLocalEPUBAsync(
+                        at: record.localURL,
+                        title: record.displayName,
+                        precomputedFingerprint: record.fingerprint,
+                        restoreChapter: 0,
+                        restoreZoom: nil,
+                        bookmarks: [],
+                        token: token
+                    )
+                } else {
+                    await self.performOpenLocalPDFAsync(
+                        at: record.localURL,
+                        title: record.displayName,
+                        precomputedFingerprint: record.fingerprint,
+                        restorePage: nil,
+                        restoreZoom: nil,
+                        bookmarks: [],
+                        token: token
+                    )
+                }
+            } catch is CancellationError {
+                if token == self.documentLoadToken {
+                    self.isLoadingDocument = false
+                    self.loadingStageDescription = nil
+                    self.loadingProgress = nil
+                }
+            } catch {
+                if token == self.documentLoadToken {
+                    self.isLoadingDocument = false
+                    self.loadingStageDescription = nil
+                    self.loadingProgress = nil
+                    self.importErrorMessage = error.localizedDescription
+                }
             }
-        } catch is CancellationError {
-            isLoadingDocument = false
-            loadingStageDescription = nil
-            loadingProgress = nil
-        } catch {
-            isLoadingDocument = false
-            loadingStageDescription = nil
-            loadingProgress = nil
-            importErrorMessage = error.localizedDescription
+        }
+        documentLoadTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
         }
     }
 
-    public func openLibraryAsset(_ asset: LibraryAssetRecord, activateReader: Bool = true) {
+    public func openLibraryAsset(
+        _ asset: LibraryAssetRecord,
+        activateReader: Bool = true,
+        overrideRestorePage: Int? = nil
+    ) {
         let fileURL = assetsDirectory.appendingPathComponent(asset.localFileName)
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             importErrorMessage = "沙盒文件「\(asset.displayName)」缺失，请尝试从备份恢复或重新导入。"
             return
         }
+        persistActiveTabReadingSnapshot()
         let isEPUB = asset.mediaFormat == .epub || fileURL.pathExtension.lowercased() == "epub"
         let zoom: Double? = asset.lastZoomScale > 0.1 ? asset.lastZoomScale : nil
         let marks = Set(asset.bookmarks)
+        let targetPage = max(0, overrideRestorePage ?? asset.lastReadPage)
+        let fingerprint = asset.sha256.isEmpty ? asset.assetID : asset.sha256
         if activateReader {
             isReaderActive = true
         }
-        documentLoadTask?.cancel()
+        let token = beginNewDocumentLoadToken()
         documentLoadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             if isEPUB {
-                await self.openLocalEPUBAsync(
-                    url: fileURL,
+                await self.performOpenLocalEPUBAsync(
+                    at: fileURL,
                     title: asset.displayName,
-                    assetID: asset.sha256,
-                    restorePage: asset.lastReadPage,
+                    precomputedFingerprint: fingerprint,
+                    restoreChapter: targetPage,
                     restoreZoom: zoom,
-                    bookmarks: marks
+                    bookmarks: marks,
+                    token: token
                 )
             } else {
-                await self.openLocalPDFAsync(
-                    url: fileURL,
+                await self.performOpenLocalPDFAsync(
+                    at: fileURL,
                     title: asset.displayName,
-                    assetID: asset.sha256,
-                    restorePage: asset.lastReadPage,
+                    precomputedFingerprint: fingerprint,
+                    restorePage: targetPage,
                     restoreZoom: zoom,
-                    bookmarks: marks
+                    bookmarks: marks,
+                    token: token
                 )
             }
         }
@@ -847,10 +977,7 @@ public final class PrototypeWorkspaceModel {
         restoreZoom: Double? = nil,
         bookmarks: Set<Int> = []
     ) {
-        documentLoadTask?.cancel()
-        typographyDebounceTask?.cancel()
-        annotationSaveTask?.cancel()
-        readingStateSaveTask?.cancel()
+        let token = beginNewDocumentLoadToken()
         do {
             let book = try EPUBDocumentService.parseBook(at: url)
             let fingerprint = precomputedFingerprint ?? LocalPDFImporter.sha256Hex(for: url)
@@ -875,9 +1002,10 @@ public final class PrototypeWorkspaceModel {
                 restoreZoom: restoreZoom,
                 bookmarks: bookmarks
             )
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            documentLoadTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.documentLoadToken == token else { return }
                 await self.loadAnnotationsAndCorrections(forDocumentID: fingerprint)
+                guard !Task.isCancelled, self.documentLoadToken == token else { return }
                 await self.loadPageLayer(pageIndex: self.activePageIndex)
             }
         } catch {
@@ -911,16 +1039,40 @@ public final class PrototypeWorkspaceModel {
         restoreZoom: Double? = nil,
         bookmarks: Set<Int> = []
     ) async {
-        documentLoadTask?.cancel()
-        typographyDebounceTask?.cancel()
-        annotationSaveTask?.cancel()
-        readingStateSaveTask?.cancel()
+        let token = beginNewDocumentLoadToken()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performOpenLocalEPUBAsync(
+                at: url,
+                title: title,
+                precomputedFingerprint: precomputedFingerprint,
+                restoreChapter: restoreChapter,
+                restoreZoom: restoreZoom,
+                bookmarks: bookmarks,
+                token: token
+            )
+        }
+        documentLoadTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
-        documentLoadToken &+= 1
-        let token = documentLoadToken
+    private func performOpenLocalEPUBAsync(
+        at url: URL,
+        title: String,
+        precomputedFingerprint: String?,
+        restoreChapter: Int,
+        restoreZoom: Double?,
+        bookmarks: Set<Int>,
+        token: Int
+    ) async {
         let targetFontSize = epubFontSize
         let targetUseSerif = epubUseSerifFont
 
+        guard !Task.isCancelled, token == documentLoadToken else { return }
         isLoadingDocument = true
         loadingStageDescription = "正在解析精装书卷与目录…"
         loadingProgress = 0.08
@@ -981,7 +1133,7 @@ public final class PrototypeWorkspaceModel {
             loadingProgress = nil
 
             await loadAnnotationsAndCorrections(forDocumentID: fingerprint)
-            guard token == documentLoadToken else { return }
+            guard !Task.isCancelled, token == documentLoadToken else { return }
             await loadPageLayer(pageIndex: activePageIndex)
         } catch is CancellationError {
             if token == documentLoadToken {
@@ -1300,10 +1452,7 @@ public final class PrototypeWorkspaceModel {
         restoreZoom: Double? = nil,
         bookmarks: Set<Int> = []
     ) {
-        documentLoadTask?.cancel()
-        typographyDebounceTask?.cancel()
-        annotationSaveTask?.cancel()
-        readingStateSaveTask?.cancel()
+        let token = beginNewDocumentLoadToken()
 
         let doc = PDFDocument(url: url)
         let fingerprint = precomputedFingerprint ?? DocumentTextExtractor.fingerprint(for: url)
@@ -1320,9 +1469,10 @@ public final class PrototypeWorkspaceModel {
             bookmarks: bookmarks
         )
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        documentLoadTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.documentLoadToken == token else { return }
             await self.loadAnnotationsAndCorrections(forDocumentID: fingerprint)
+            guard !Task.isCancelled, self.documentLoadToken == token else { return }
             await self.loadPageLayer(pageIndex: self.activePageIndex)
         }
     }
@@ -1353,14 +1503,37 @@ public final class PrototypeWorkspaceModel {
         restoreZoom: Double? = nil,
         bookmarks: Set<Int> = []
     ) async {
-        documentLoadTask?.cancel()
-        typographyDebounceTask?.cancel()
-        annotationSaveTask?.cancel()
-        readingStateSaveTask?.cancel()
+        let token = beginNewDocumentLoadToken()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performOpenLocalPDFAsync(
+                at: url,
+                title: title,
+                precomputedFingerprint: precomputedFingerprint,
+                restorePage: restorePage,
+                restoreZoom: restoreZoom,
+                bookmarks: bookmarks,
+                token: token
+            )
+        }
+        documentLoadTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
-        documentLoadToken &+= 1
-        let token = documentLoadToken
-
+    private func performOpenLocalPDFAsync(
+        at url: URL,
+        title: String,
+        precomputedFingerprint: String?,
+        restorePage: Int?,
+        restoreZoom: Double?,
+        bookmarks: Set<Int>,
+        token: Int
+    ) async {
+        guard !Task.isCancelled, token == documentLoadToken else { return }
         isLoadingDocument = true
         loadingStageDescription = "正在载入 PDF 文档与目录…"
         loadingProgress = 0.15
@@ -1404,7 +1577,7 @@ public final class PrototypeWorkspaceModel {
             loadingProgress = nil
 
             await loadAnnotationsAndCorrections(forDocumentID: fingerprint)
-            guard token == documentLoadToken else { return }
+            guard !Task.isCancelled, token == documentLoadToken else { return }
             await loadPageLayer(pageIndex: activePageIndex)
         } catch is CancellationError {
             if token == documentLoadToken {
@@ -1444,9 +1617,10 @@ public final class PrototypeWorkspaceModel {
         currentDocumentPageCount = max(1, pageCount)
         pdfOutlineItems = outline
         currentBookmarks = bookmarks
-        restorePageIndex = restorePage
+        let clampedRestore = restorePage.map { max(0, min(currentDocumentPageCount - 1, $0)) }
+        restorePageIndex = clampedRestore
         restoreZoomScale = restoreZoom
-        activePageIndex = max(0, min(currentDocumentPageCount - 1, restorePage ?? 0))
+        activePageIndex = clampedRestore ?? 0
         ribbonPrimaryPageIndex = nil
         ribbonPeekPageIndex = nil
         lastPageTurnTimestamp = Date()
@@ -1473,39 +1647,91 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func switchTab(to tabID: String) {
-        guard let tab = openTabs.first(where: { $0.id == tabID }), tabID != activeTabID else { return }
+        guard tabID != activeTabID else { return }
+        persistActiveTabReadingSnapshot()
+        guard let tab = openTabs.first(where: { $0.id == tabID }) else { return }
+        activeTabID = tabID
         isReaderActive = true
         let zoom: Double? = tab.zoomScale > 0.1 ? tab.zoomScale : nil
-        documentLoadTask?.cancel()
+        let token = beginNewDocumentLoadToken()
         documentLoadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             if tab.mediaFormat == .epub {
-                await self.openLocalEPUBAsync(
-                    url: tab.fileURL,
+                await self.performOpenLocalEPUBAsync(
+                    at: tab.fileURL,
                     title: tab.title,
-                    assetID: tab.fingerprint,
-                    restorePage: tab.pageIndex,
+                    precomputedFingerprint: tab.fingerprint,
+                    restoreChapter: tab.pageIndex,
                     restoreZoom: zoom,
-                    bookmarks: tab.bookmarks
+                    bookmarks: tab.bookmarks,
+                    token: token
                 )
             } else {
-                await self.openLocalPDFAsync(
-                    url: tab.fileURL,
+                await self.performOpenLocalPDFAsync(
+                    at: tab.fileURL,
                     title: tab.title,
-                    assetID: tab.fingerprint,
+                    precomputedFingerprint: tab.fingerprint,
                     restorePage: tab.pageIndex,
                     restoreZoom: zoom,
-                    bookmarks: tab.bookmarks
+                    bookmarks: tab.bookmarks,
+                    token: token
                 )
             }
         }
     }
 
     public func closeTab(id tabID: String) {
+        let closedIndex = openTabs.firstIndex(where: { $0.id == tabID })
         openTabs.removeAll { $0.id == tabID }
-        if activeTabID == tabID, let next = openTabs.first {
-            switchTab(to: next.id)
+        guard activeTabID == tabID else { return }
+        if !openTabs.isEmpty {
+            let nextIndex = min(closedIndex ?? 0, openTabs.count - 1)
+            activeTabID = nil
+            switchTab(to: openTabs[nextIndex].id)
+        } else {
+            _ = beginNewDocumentLoadToken()
+            activeTabID = nil
+            currentPDFURL = nil
+            currentSourceEPUBURL = nil
+            currentEPUBBook = nil
+            epubChapterStartPages = []
+            cachedPDFDocument = nil
+            currentDocumentTitle = ""
+            currentDocumentFingerprint = ""
+            currentDocumentPageCount = 1
+            pdfOutlineItems = []
+            currentBookmarks = []
+            restorePageIndex = nil
+            restoreZoomScale = nil
+            activePageIndex = 0
+            currentPageLayer = nil
+            activeSelection = nil
+            hoverLookupTarget = nil
+            translationResult = nil
+            translationErrorMessage = nil
+            savedHighlights = []
+            ocrCorrectionsByPage = [:]
+            isLoadingDocument = false
+            loadingStageDescription = nil
+            loadingProgress = nil
+            strokeEditor.replaceAllStrokes([])
+            diagnostics.updateStrokeStats(strokes: 0, samples: 0)
+            syncArcControllerUndoFlags()
+            canvasRevisionToken += 1
+            isReaderActive = false
         }
+    }
+
+    private func persistActiveTabReadingSnapshot() {
+        guard let currentID = activeTabID,
+              let idx = openTabs.firstIndex(where: { $0.id == currentID }) else {
+            return
+        }
+        openTabs[idx].pageIndex = activePageIndex
+        if currentZoomScale > 0.1 {
+            openTabs[idx].zoomScale = Double(currentZoomScale)
+        }
+        openTabs[idx].bookmarks = currentBookmarks
     }
 
     private func registerOrActivateTab(
@@ -1518,10 +1744,30 @@ public final class PrototypeWorkspaceModel {
         bookmarks: Set<Int>
     ) {
         let tabID = fingerprint.isEmpty ? url.lastPathComponent : fingerprint
-        if let idx = openTabs.firstIndex(where: { $0.id == tabID }) {
-            openTabs[idx].pageIndex = pageIndex
-            openTabs[idx].zoomScale = zoomScale
-            openTabs[idx].bookmarks = bookmarks
+        let standardizedURL = url.standardizedFileURL
+        if let idx = openTabs.firstIndex(where: {
+            $0.id == tabID
+            || (!fingerprint.isEmpty && $0.fingerprint == fingerprint)
+            || $0.fileURL.standardizedFileURL == standardizedURL
+        }) {
+            openTabs[idx] = OpenDocumentTab(
+                id: tabID,
+                title: title,
+                fileURL: url,
+                mediaFormat: format,
+                fingerprint: fingerprint,
+                pageIndex: pageIndex,
+                zoomScale: zoomScale,
+                bookmarks: bookmarks
+            )
+            for dupIdx in openTabs.indices.reversed() where dupIdx != idx {
+                let candidate = openTabs[dupIdx]
+                if candidate.id == tabID
+                    || (!fingerprint.isEmpty && candidate.fingerprint == fingerprint)
+                    || candidate.fileURL.standardizedFileURL == standardizedURL {
+                    openTabs.remove(at: dupIdx)
+                }
+            }
             activeTabID = tabID
         } else {
             let tab = OpenDocumentTab(
@@ -2211,7 +2457,8 @@ public final class PrototypeWorkspaceModel {
         )
         guard reqToken == translationRequestToken && selection.selectionRevision == activeSelection?.selectionRevision else { return }
 
-        let isWordOrPhrase = (selection.granularity == .word || selection.granularity == .phrase || !selection.selectedNormalizedText.contains(" "))
+        let trimmedTarget = selection.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isWordOrPhrase = (selection.granularity == .word || selection.granularity == .phrase || !trimmedTarget.contains(" "))
         if isWordOrPhrase {
             let dual = HoverLookupEngine.dualMeanings(
                 for: selection.selectedNormalizedText,
@@ -2222,25 +2469,41 @@ public final class PrototypeWorkspaceModel {
                 directWordTranslation: directTranslation?.primaryTranslation,
                 dictionaryService: dictionaryService
             )
-            let dbDetails = dictionaryService.lookup(wordOrPhrase: selection.selectedNormalizedText, pack: activeDictionaryPack)?.structuredDetails
-            let summaryText = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning ? nil : dual.dictionarySummary
-            translationResult = ContextTranslationResult(
-                selectionRevision: selection.selectionRevision,
-                targetText: selection.selectedNormalizedText,
-                contextText: context,
-                sourceLanguage: detectedSource,
-                targetLanguage: targetLanguage,
-                primaryTranslation: dual.contextMeaning,
-                partOfSpeech: nil,
-                phonetic: dbDetails?.phonetic,
-                senseNote: summaryText,
-                otherMeanings: dbDetails?.secondarySenses ?? [],
-                relatedPhrases: dbDetails?.collocations ?? [],
-                mode: .contextAware,
-                engineName: sentenceTrans != nil ? "系统神经语境对齐 · \(activeDictionaryPack.shortBadge)" : activeDictionaryPack.title,
-                fromCache: directTranslation?.fromCache ?? false,
-                elapsedMs: directTranslation?.elapsedMs ?? 0.5
-            )
+            let containsHan: (String) -> Bool = { text in
+                text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }
+            }
+            let lowerTarget = trimmedTarget.lowercased()
+            let shouldUseDualResult: Bool = {
+                if selection.granularity == .phrase {
+                    let isKnownPhrase = dictionaryService.containsMultiWordPhrase(trimmedTarget)
+                        || HoverLookupEngine.knownCollocations[lowerTarget] != nil
+                    let dualHasValidHan = containsHan(dual.contextMeaning)
+                        && dual.contextMeaning.caseInsensitiveCompare(trimmedTarget) != .orderedSame
+                    return isKnownPhrase || dualHasValidHan
+                }
+                return true
+            }()
+            if shouldUseDualResult {
+                let dbDetails = dictionaryService.lookup(wordOrPhrase: selection.selectedNormalizedText, pack: activeDictionaryPack)?.structuredDetails
+                let summaryText = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning ? nil : dual.dictionarySummary
+                translationResult = ContextTranslationResult(
+                    selectionRevision: selection.selectionRevision,
+                    targetText: selection.selectedNormalizedText,
+                    contextText: context,
+                    sourceLanguage: detectedSource,
+                    targetLanguage: targetLanguage,
+                    primaryTranslation: dual.contextMeaning,
+                    partOfSpeech: nil,
+                    phonetic: dbDetails?.phonetic,
+                    senseNote: summaryText,
+                    otherMeanings: dbDetails?.secondarySenses ?? [],
+                    relatedPhrases: dbDetails?.collocations ?? [],
+                    mode: .contextAware,
+                    engineName: sentenceTrans != nil ? "系统神经语境对齐 · \(activeDictionaryPack.shortBadge)" : activeDictionaryPack.title,
+                    fromCache: directTranslation?.fromCache ?? false,
+                    elapsedMs: directTranslation?.elapsedMs ?? 0.5
+                )
+            }
             translationErrorMessage = nil
         } else if let directTranslation, !directTranslation.primaryTranslation.isEmpty {
             translationResult = ContextTranslationResult(
@@ -2673,13 +2936,7 @@ public final class PrototypeWorkspaceModel {
                 return
             }
             if let asset = libraryAssets.first(where: { $0.assetID == fp }) {
-                openLibraryAsset(asset)
-                if let p = pageIndex {
-                    Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 120_000_000)
-                        self?.jumpToPage(p)
-                    }
-                }
+                openLibraryAsset(asset, activateReader: true, overrideRestorePage: pageIndex)
                 return
             }
         }

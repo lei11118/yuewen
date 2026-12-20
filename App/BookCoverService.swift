@@ -255,16 +255,11 @@ public final class BookCoverService {
         case .importedAsset(_, let fileURL, let format, let title, let subtitle):
             if format == .epub || fileURL.pathExtension.lowercased() == "epub" {
                 if pageIndex == 0 {
-                    // 优先按需单条目读取 EPUB coverImageData，避免翻看书架时解析全书章节造成卡顿
+                    // 优先按需单条目读取 EPUB coverImageData + 轻量读取 OPF <spine> 计数，避免翻看书架时解析全书章节
                     let meta = EPUBDocumentService.extractCoverMetadata(at: fileURL)
                     let resolvedTitle = (meta.title?.isEmpty == false ? meta.title : nil) ?? title
                     let resolvedAuthor = (meta.author?.isEmpty == false ? meta.author : nil) ?? subtitle
-                    let chapterCountEstimate: Int = {
-                        if let book = try? EPUBDocumentService.parseBook(at: fileURL) {
-                            return max(2, 1 + book.chapters.count)
-                        }
-                        return 2
-                    }()
+                    let chapterCountEstimate = lightweightEPUBPageCount(at: fileURL)
                     if let imgData = meta.coverImageData,
                        let decoded = downsampleImageData(imgData, maxDimension: 420.0) {
                         return (decoded, chapterCountEstimate)
@@ -347,6 +342,54 @@ public final class BookCoverService {
                 ), total)
             }
         }
+    }
+
+    /// 通过 PureZIPArchive 按需读取 container.xml 与 OPF `<spine>` 统计章节数，避免整书解析。
+    private nonisolated static func lightweightEPUBPageCount(at fileURL: URL) -> Int {
+        guard let entries = try? PureZIPArchive.listEntries(at: fileURL) else {
+            return 2
+        }
+        func extractCaseInsensitive(_ path: String) -> Data? {
+            let norm = EPUBDocumentService.normalizeArchivePath(path).lowercased()
+            guard let entry = entries.first(where: { EPUBDocumentService.normalizeArchivePath($0.path).lowercased() == norm }) else {
+                return nil
+            }
+            return try? PureZIPArchive.extractEntry(entry, archiveURL: fileURL)
+        }
+
+        let containerData = (try? PureZIPArchive.extractEntry(at: "META-INF/container.xml", archiveURL: fileURL))
+            ?? extractCaseInsensitive("META-INF/container.xml")
+        let opfPath: String? = {
+            if let containerData,
+               let xml = String(data: containerData, encoding: .utf8),
+               let regex = try? NSRegularExpression(pattern: "full-path\\s*=\\s*[\"']([^\"']+)[\"']", options: [.caseInsensitive]),
+               let match = regex.firstMatch(in: xml, range: NSRange(location: 0, length: (xml as NSString).length)),
+               match.range(at: 1).location != NSNotFound {
+                return (xml as NSString).substring(with: match.range(at: 1))
+            }
+            return entries.first(where: { $0.path.lowercased().hasSuffix(".opf") })?.path
+        }()
+
+        guard let opfPath,
+              let opfData = (try? PureZIPArchive.extractEntry(at: opfPath, archiveURL: fileURL)) ?? extractCaseInsensitive(opfPath),
+              let opfXML = String(data: opfData, encoding: .utf8) else {
+            return 2
+        }
+
+        let spineSlice: String
+        if let spineRegex = try? NSRegularExpression(pattern: "<spine\\b[^>]*>([\\s\\S]*?)</spine>", options: [.caseInsensitive]),
+           let spineMatch = spineRegex.firstMatch(in: opfXML, range: NSRange(location: 0, length: (opfXML as NSString).length)),
+           spineMatch.range(at: 1).location != NSNotFound {
+            spineSlice = (opfXML as NSString).substring(with: spineMatch.range(at: 1))
+        } else {
+            spineSlice = opfXML
+        }
+
+        guard let itemrefRegex = try? NSRegularExpression(pattern: "<itemref\\b", options: [.caseInsensitive]) else {
+            return 2
+        }
+        let spineCount = itemrefRegex.numberOfMatches(in: spineSlice, range: NSRange(location: 0, length: (spineSlice as NSString).length))
+        return max(2, 1 + spineCount)
     }
 
     private nonisolated static func downsampleImageData(_ data: Data, maxDimension: CGFloat) -> UIImage? {

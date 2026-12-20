@@ -1,6 +1,11 @@
 import PDFKit
 import SwiftUI
 
+@MainActor
+private final class WeakPDFViewBox {
+    weak var view: PDFView?
+}
+
 /// V5.0 超净全屏阅读舞台：
 /// - 屏幕无常驻顶栏、无底部工具坞、无侧边抽屉，阅读面 100% 舒展干净；
 /// - 仅保留一枚可自由拖动位置的「液态水滴胶囊」，轻点即向周边空间散发弹出各类常用工具（返回首页/打开资料、物理直尺、笔刷抽屉、检索/词典、背景设置、弧形工具盘）；
@@ -11,7 +16,7 @@ public struct FluidReaderStageView: View {
     public let onExportPDFURL: (URL) -> Void
 
     @State private var screenGeometry = StageScreenGeometrySnapshot()
-    @State private var attachedPDFView: PDFView?
+    @State private var pdfViewBox = WeakPDFViewBox()
 
     // 可自由移动的液态胶囊坐标 & 拖曳粘性剪切
     @State private var capsulePosition: CGPoint?
@@ -20,7 +25,7 @@ public struct FluidReaderStageView: View {
     // 可移动笔刷/墨迹抽屉坐标 & 硬质->液态转变态
     @State private var inkDrawerOffset: CGSize = .zero
     @GestureState private var inkDrawerDrag: CGSize = .zero
-    @State private var inkDrawerMorphProgress: CGFloat = 0.0
+    @State private var inkDrawerMorphProgress: CGFloat = 0.96
     @State private var capsuleRippleDate: Date?
     @State private var inkDrawerRippleDate: Date?
 
@@ -48,7 +53,7 @@ public struct FluidReaderStageView: View {
                 // 2. 自研无限长物理光学折射直尺覆盖层 + 专注行聚光带（1指拖拽、2指旋转并在两指中间显示角度水滴徽章）
                 PhysicalRulerOverlay(
                     rulerState: $model.rulerState,
-                    snapshotSourceViewProvider: { attachedPDFView },
+                    snapshotSourceViewProvider: { pdfViewBox.view },
                     refreshToken: model.canvasRevisionToken + model.activePageIndex * 31,
                     isSpotlightEnabled: $model.isLineSpotlightEnabled,
                     spotlightVerticalRatio: $model.spotlightVerticalRatio,
@@ -76,7 +81,8 @@ public struct FluidReaderStageView: View {
                                 pageIndex: hover.pageIndex
                             )
                             model.openDetailTranslationForSelection()
-                        }
+                        },
+                        onSaveToDictionary: { model.saveHoverLookupToDictionary($0) }
                     )
                     .zIndex(24)
                 }
@@ -248,6 +254,15 @@ public struct FluidReaderStageView: View {
             .onChange(of: model.rulerState.isVisible) { _, isVisible in
                 model.arcController.rulerActive = isVisible
             }
+            .onChange(of: model.isInkDrawerOpen) { _, isOpen in
+                if isOpen {
+                    inkDrawerMorphProgress = 0.0
+                    inkDrawerRippleDate = Date()
+                    withAnimation(YuewenMotion.windowPresent) {
+                        inkDrawerMorphProgress = 0.96
+                    }
+                }
+            }
         }
     }
 
@@ -308,7 +323,9 @@ public struct FluidReaderStageView: View {
                     model.clearHoverLookup()
                 },
                 onScreenGeometryChanged: { snapshot in
-                    screenGeometry = snapshot
+                    if screenGeometry != snapshot {
+                        screenGeometry = snapshot
+                    }
                 },
                 onVisibleViewportChanged: { clips in
                     model.updateVisibleViewport(clipsByPage: clips)
@@ -333,7 +350,9 @@ public struct FluidReaderStageView: View {
                 model.redoStroke()
             },
             onAttachPDFView: { pdfView in
-                attachedPDFView = pdfView
+                Task { @MainActor in
+                    pdfViewBox.view = pdfView
+                }
             }
         )
         .frame(width: viewportSize.width, height: viewportSize.height)
@@ -960,13 +979,6 @@ public struct FluidReaderStageView: View {
             anchor: .top,
             perspective: 0.45
         )
-        .onAppear {
-            inkDrawerMorphProgress = 0.0
-            inkDrawerRippleDate = Date()
-            withAnimation(YuewenMotion.windowPresent) {
-                inkDrawerMorphProgress = 0.96
-            }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.inkDrawer")
         .position(
@@ -1131,8 +1143,19 @@ public struct FluidReaderStageView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
 
+                let fieldShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
                 TextField("自定义释义", text: $model.selectionEditTranslationDraft)
-                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(YuewenTheme.Colors.botanicalVeil)
+                    .clipShape(fieldShape)
+                    .overlay(
+                        fieldShape
+                            .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.9)
+                    )
                     .accessibilityIdentifier("selectionEdit.translationField")
 
                 TextEditor(text: $model.selectionEditNoteDraft)
@@ -1140,9 +1163,9 @@ public struct FluidReaderStageView: View {
                     .scrollContentBackground(.hidden)
                     .padding(6)
                     .background(YuewenTheme.Colors.botanicalVeil)
-                    .clipShape(ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4))
+                    .clipShape(fieldShape)
                     .overlay(
-                        ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+                        fieldShape
                             .strokeBorder(YuewenTheme.Colors.strongBorder, lineWidth: 0.9)
                     )
 

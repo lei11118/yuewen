@@ -79,22 +79,43 @@ final class R1DocumentEnginesTests: XCTestCase {
         let matchedRuns = lineWords.compactMap { word in
             layer0.originalRuns.first { $0.text == word && $0.bounds.y > 660 }
         }
-        if matchedRuns.count == lineWords.count {
-            for i in 1..<matchedRuns.count {
-                XCTAssertGreaterThan(
-                    matchedRuns[i].bounds.x,
-                    matchedRuns[i - 1].bounds.x + matchedRuns[i - 1].bounds.width - 1.5,
-                    "行内词框应自左向右分离递增：\(matchedRuns[i - 1]) vs \(matchedRuns[i])"
-                )
-            }
+        XCTAssertEqual(matchedRuns.count, lineWords.count, "关键行必须完整匹配全部 7 个词框，实际=\(matchedRuns.map(\.text))")
+        for i in 1..<matchedRuns.count {
+            XCTAssertGreaterThan(
+                matchedRuns[i].bounds.x,
+                matchedRuns[i - 1].bounds.x + matchedRuns[i - 1].bounds.width - 1.5,
+                "行内词框应自左向右分离递增：\(matchedRuns[i - 1]) vs \(matchedRuns[i])"
+            )
         }
 
-        // Page 1：/Rotate 90 坐标归一化验证
+        // Page 1：/Rotate 90 坐标归一化验证（提取词框必须严格对齐 PDFPage.bounds(for: .mediaBox)）
         let rawLayer1 = await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-openstax-p1", pageIndex: 1, diagnostics: diag)
         let layer1 = try XCTUnwrap(rawLayer1)
         XCTAssertEqual(layer1.sourceKind, .nativePDF)
         XCTAssertTrue(layer1.normalizedText.contains("Rotated"), "Rotate 90 页面应正确提取文本，实际=[\(layer1.normalizedText)]")
         XCTAssertTrue(layer1.normalizedText.contains("check"), "Rotate 90 页面应正确提取文本，实际=[\(layer1.normalizedText)]")
+
+        let page1 = try XCTUnwrap(doc.page(at: 1))
+        XCTAssertEqual(page1.rotation, 90)
+        let bounds1 = page1.bounds(for: .mediaBox)
+        XCTAssertFalse(layer1.originalRuns.isEmpty)
+        for run in layer1.originalRuns {
+            let r = run.bounds.cgRect
+            XCTAssertGreaterThan(r.width, 0.5)
+            XCTAssertGreaterThan(r.height, 0.5)
+            XCTAssertGreaterThanOrEqual(r.minX, bounds1.minX - 2.0)
+            XCTAssertLessThanOrEqual(r.maxX, bounds1.maxX + 2.0)
+            XCTAssertGreaterThanOrEqual(r.minY, bounds1.minY - 2.0)
+            XCTAssertLessThanOrEqual(r.maxY, bounds1.maxY + 2.0)
+        }
+        let rotatedRun = try XCTUnwrap(layer1.originalRuns.first { $0.text == "Rotated" })
+        let rotatedHit = RangeSelectionEngine().select(
+            at: PDFPagePoint(x: rotatedRun.bounds.cgRect.midX, y: rotatedRun.bounds.cgRect.midY),
+            granularity: .word,
+            in: layer1,
+            documentFingerprint: "r1-openstax-p1"
+        )
+        XCTAssertEqual(rotatedHit?.selectedNormalizedText, "Rotated")
     }
 
     // MARK: - 2. 扫描表格多栏 OCR + 分带列主序 + 连字符右半粘连拆分
@@ -117,12 +138,11 @@ final class R1DocumentEnginesTests: XCTestCase {
         XCTAssertTrue(norm.localizedCaseInsensitiveContains("Table completion"), "应识别多栏表格内容，实际=[\(norm)]")
 
         // 验证水平分隔带与多栏列主序：通栏分隔带应位于第 1 栏下方内容之后、下半区表格之前
-        if let topColRange = norm.range(of: "Great places", options: .caseInsensitive),
-           let bannerRange = norm.range(of: "Vocabulary and grammar review", options: .caseInsensitive),
-           let bottomColRange = norm.range(of: "Getting from A to B", options: .caseInsensitive) {
-            XCTAssertLessThan(topColRange.lowerBound, bannerRange.lowerBound, "上半区表格应排在通栏分隔带之前")
-            XCTAssertLessThan(bannerRange.lowerBound, bottomColRange.lowerBound, "通栏分隔带应排在下半区表格之前")
-        }
+        let topColRange = try XCTUnwrap(norm.range(of: "Great places", options: .caseInsensitive), "缺失上半区内容，实际=[\(norm)]")
+        let bannerRange = try XCTUnwrap(norm.range(of: "Vocabulary and grammar review", options: .caseInsensitive), "缺失通栏分隔带，实际=[\(norm)]")
+        let bottomColRange = try XCTUnwrap(norm.range(of: "Getting from A to B", options: .caseInsensitive), "缺失下半区内容，实际=[\(norm)]")
+        XCTAssertLessThan(topColRange.lowerBound, bannerRange.lowerBound, "上半区表格应排在通栏分隔带之前")
+        XCTAssertLessThan(bannerRange.lowerBound, bottomColRange.lowerBound, "通栏分隔带应排在下半区表格之前")
 
         // 构造纯几何多栏 + 通栏分隔带测试片段，直接确定性验证 TextNormalizer 不跨带且列主序排序
         let syntheticFrags: [RawTextFragment] = [
@@ -249,9 +269,222 @@ final class R1DocumentEnginesTests: XCTestCase {
         task.cancel()
         do {
             _ = try await task.value
+            XCTFail("期望抛出 CancellationError")
         } catch is CancellationError {
             // 预期取消路径
         }
+    }
+
+    // MARK: - 4. R1 回归补充：/Rotate 90 坐标对齐、Type0 Identity-H CID32 宽度防护、TextNormalizer 边界与双碎片连字符拆词
+
+    func testRotate90SyntheticPDFWordBoundsAlignWithMediaBox() async throws {
+        let content = """
+        BT
+        /F1 12 Tf
+        1 0 0 1 100 700 Tm
+        (Rotated mediaBox alignment check) Tj
+        ET
+        """
+        let pdfData = buildMinimalPDF(
+            objects: [
+                1: Data("<< /Type /Catalog /Pages 2 0 R >>".utf8),
+                2: Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8),
+                3: Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 90 /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".utf8),
+                4: Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8),
+                5: makePDFStreamObject(content)
+            ],
+            rootObjectID: 1
+        )
+
+        let doc = try XCTUnwrap(PDFDocument(data: pdfData))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        XCTAssertEqual(page.rotation, 90)
+        let mediaBounds = page.bounds(for: .mediaBox)
+        XCTAssertEqual(mediaBounds, CGRect(x: 0, y: 0, width: 612, height: 792))
+
+        let extractor = DocumentTextExtractor()
+        let layer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-rot90-synth", pageIndex: 0))
+        XCTAssertEqual(layer.sourceKind, .nativePDF)
+        XCTAssertTrue(layer.normalizedText.contains("Rotated mediaBox alignment check"))
+
+        let firstRun = try XCTUnwrap(layer.originalRuns.first { $0.text == "Rotated" })
+        XCTAssertEqual(firstRun.bounds.x, 100.0, accuracy: 6.0, "Rotate 90 页面词框 X 必须对齐未旋转 MediaBox 坐标")
+        XCTAssertEqual(firstRun.bounds.y, 700.0, accuracy: 12.0, "Rotate 90 页面词框 Y 必须对齐未旋转 MediaBox 坐标")
+        for run in layer.originalRuns {
+            XCTAssertTrue(mediaBounds.insetBy(dx: -2, dy: -2).contains(run.bounds.cgRect), "词框 \(run.bounds.cgRect) 超出 MediaBox \(mediaBounds)")
+        }
+    }
+
+    func testType0IdentityHCID32Width500WithoutSpaceMappingSplits020EmGap() async throws {
+        let cmap = """
+        /CIDInit /ProcSet findresource begin
+        12 dict begin
+        begincmap
+        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+        /CMapName /Yuewen-Test-Type0-UCS2 def
+        /CMapType 2 def
+        1 begincodespacerange
+        <0000> <FFFF>
+        endcodespacerange
+        10 beginbfchar
+        <0061> <0061>
+        <0062> <0062>
+        <0064> <0064>
+        <0065> <0065>
+        <0069> <0069>
+        <006C> <006C>
+        <006E> <006E>
+        <006F> <006F>
+        <0072> <0072>
+        <0073> <0073>
+        endbfchar
+        endcmap
+        CMapName currentdict /CMap defineresource pop
+        end
+        end
+        """
+        // "and" <0061006E0064>, TJ -200 (= +0.20em), "b" <0062>, TJ -200, "is" <00690073>, TJ -200, "ordered" <006F007200640065007200650064>
+        let content = """
+        BT
+        /C0 10 Tf
+        1 0 0 1 72 700 Tm
+        [<0061006E0064>-200<0062>-200<00690073>-200<006F007200640065007200650064>] TJ
+        ET
+        """
+        let pdfData = buildMinimalPDF(
+            objects: [
+                1: Data("<< /Type /Catalog /Pages 2 0 R >>".utf8),
+                2: Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8),
+                3: Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /C0 4 0 R >> >> /Contents 5 0 R >>".utf8),
+                4: Data("<< /Type /Font /Subtype /Type0 /BaseFont /SyntheticType0 /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>".utf8),
+                5: makePDFStreamObject(content),
+                6: Data("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SyntheticType0 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 500 /W [32 [500] 97 122 500] >>".utf8),
+                7: makePDFStreamObject(cmap)
+            ],
+            rootObjectID: 1
+        )
+
+        let doc = try XCTUnwrap(PDFDocument(data: pdfData))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let cgPage = try XCTUnwrap(page.pageRef)
+        let streamRes = PDFContentStreamExtractor.extract(
+            cgPage: cgPage,
+            pageBounds: page.bounds(for: .mediaBox),
+            pageIndex: 0
+        )
+        let streamTexts = streamRes.fragments.map(\.text)
+        XCTAssertTrue(streamTexts.contains("and"), "0.20em 间距必须拆出 'and'，实际=\(streamTexts)")
+        XCTAssertTrue(streamTexts.contains("b"), "0.20em 间距必须拆出 'b'，实际=\(streamTexts)")
+        XCTAssertFalse(streamTexts.contains("andb"), "CID 32 宽度 500 不得误当成空格宽度导致 'andb' 粘连：\(streamTexts)")
+
+        let extractor = DocumentTextExtractor()
+        let layer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-type0-cid32", pageIndex: 0))
+        XCTAssertEqual(layer.sourceKind, .nativePDF)
+        XCTAssertTrue(layer.normalizedText.contains("and b"), "实际 normalized=[\(layer.normalizedText)]")
+        XCTAssertFalse(layer.normalizedText.contains("andb"))
+    }
+
+    func testTextNormalizerEdgeCasesEquationLabelsHeaderBannerAndVerticalFraction() {
+        // (a) 单栏含右对齐公式编号 (1.4)/(1.5)/(1.6) 不得误判为 2 栏
+        let eqFrags: [RawTextFragment] = [
+            RawTextFragment(pageIndex: 0, text: "f(x) = x^2 + 2x + 1", bounds: PDFPageRect(x: 72, y: 660, width: 160, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "(1.4)", bounds: PDFPageRect(x: 492, y: 660, width: 28, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "g(x) = sin(x) + cos(x)", bounds: PDFPageRect(x: 72, y: 628, width: 170, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "(1.5)", bounds: PDFPageRect(x: 492, y: 628, width: 28, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "h(x) = exp(x) - 1", bounds: PDFPageRect(x: 72, y: 596, width: 150, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "(1.6)", bounds: PDFPageRect(x: 492, y: 596, width: 28, height: 12))
+        ]
+        let (eqLines, eqCols) = TextNormalizer.restoreReadingLinesWithColumnCount(from: eqFrags, pageWidth: 595)
+        XCTAssertEqual(eqCols, 1, "右对齐公式编号不得误判为多栏")
+        XCTAssertEqual(eqLines.count, 3)
+        XCTAssertEqual(eqLines.map { $0.last?.text }, ["(1.4)", "(1.5)", "(1.6)"])
+
+        // (b) 顶部双端页眉 102 + Chapter 1 | Functions and Graphs 不被下方多栏吞并
+        let headerAndTwoColFrags: [RawTextFragment] = [
+            RawTextFragment(pageIndex: 0, text: "102", bounds: PDFPageRect(x: 48, y: 745, width: 22, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Chapter 1 | Functions and Graphs", bounds: PDFPageRect(x: 340, y: 745, width: 205, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Left column paragraph line one", bounds: PDFPageRect(x: 48, y: 680, width: 205, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Right column paragraph line one", bounds: PDFPageRect(x: 330, y: 680, width: 210, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Left column paragraph line two", bounds: PDFPageRect(x: 48, y: 650, width: 205, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Right column paragraph line two", bounds: PDFPageRect(x: 330, y: 650, width: 210, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Left column paragraph line three", bounds: PDFPageRect(x: 48, y: 620, width: 205, height: 12)),
+            RawTextFragment(pageIndex: 0, text: "Right column paragraph line three", bounds: PDFPageRect(x: 330, y: 620, width: 210, height: 12))
+        ]
+        let (hdrLines, hdrCols) = TextNormalizer.restoreReadingLinesWithColumnCount(from: headerAndTwoColFrags, pageWidth: 595)
+        XCTAssertGreaterThanOrEqual(hdrCols, 2)
+        let firstLineText = hdrLines.first?.map(\.text).joined(separator: " ") ?? ""
+        XCTAssertTrue(firstLineText.contains("102") && firstLineText.contains("Chapter 1 | Functions and Graphs"), "顶部双端页眉必须独立置顶，实际首行=[\(firstLineText)]")
+        let fullText = hdrLines.map { $0.map(\.text).joined(separator: " ") }.joined(separator: "\n")
+        if let left3 = fullText.range(of: "Left column paragraph line three"),
+           let right1 = fullText.range(of: "Right column paragraph line one") {
+            XCTAssertLessThan(left3.lowerBound, right1.lowerBound, "下方两栏应保持列主序")
+        } else {
+            XCTFail("缺失多栏文本：\(fullText)")
+        }
+
+        // (c) 垂直紧凑上下分式行不误合并为同行（midY 差 <= 5.0 容差但垂直重叠率 < 20% 且横向重叠）
+        let fractionFrags: [RawTextFragment] = [
+            RawTextFragment(pageIndex: 0, text: "x+1", bounds: PDFPageRect(x: 120, y: 500.0, width: 22, height: 5.0)),
+            RawTextFragment(pageIndex: 0, text: "2", bounds: PDFPageRect(x: 126, y: 495.5, width: 10, height: 5.0))
+        ]
+        let fractionLines = TextNormalizer.restoreReadingLines(from: fractionFrags, pageWidth: 595)
+        XCTAssertEqual(fractionLines.count, 2, "垂直紧凑上下分式不得误合并为同一行，实际=\(fractionLines.map { $0.map(\.text) })")
+        XCTAssertEqual(fractionLines[0].map(\.text), ["x+1"])
+        XCTAssertEqual(fractionLines[1].map(\.text), ["2"])
+    }
+
+    func testAdjacentHyphenFragmentsSplitRightGluedWordWhilePreservingCrossLineHyphen() async throws {
+        let tempDictDir = FileManager.default.temporaryDirectory.appendingPathComponent("r1_adj_hyphen_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDictDir) }
+        let dict = DictionaryDatabaseService(workingDirectory: tempDictDir)
+        await dict.prewarmAsync()
+
+        // 同行相邻双碎片 "Short-" + "answerquestions" -> 拆分后片为 "answer" + "questions"
+        let sameLineFragments = [
+            RawTextFragment(pageIndex: 0, text: "Short-", bounds: PDFPageRect(x: 40, y: 300, width: 38, height: 14)),
+            RawTextFragment(pageIndex: 0, text: "answerquestions", bounds: PDFPageRect(x: 78, y: 300, width: 100, height: 14))
+        ]
+        let processedSameLine = DocumentTextExtractor.postProcessExtractedFragments(sameLineFragments, dictionaryService: dict)
+        XCTAssertEqual(processedSameLine.map(\.text), ["Short-", "answer", "questions"])
+
+        // 跨行断词 "repre-" (y=300) + "sentation" (y=280) 绝不拆分，留给 TextNormalizer 合并
+        let crossLineFragments = [
+            RawTextFragment(pageIndex: 0, text: "repre-", bounds: PDFPageRect(x: 240, y: 300, width: 38, height: 14)),
+            RawTextFragment(pageIndex: 0, text: "sentation", bounds: PDFPageRect(x: 40, y: 280, width: 64, height: 14))
+        ]
+        let processedCrossLine = DocumentTextExtractor.postProcessExtractedFragments(crossLineFragments, dictionaryService: dict)
+        XCTAssertEqual(processedCrossLine.map(\.text), ["repre-", "sentation"])
+    }
+
+    private func makePDFStreamObject(_ body: String) -> Data {
+        let raw = Data(body.utf8)
+        var out = Data("<< /Length \(raw.count) >>\nstream\n".utf8)
+        out.append(raw)
+        out.append(Data("\nendstream".utf8))
+        return out
+    }
+
+    private func buildMinimalPDF(objects: [Int: Data], rootObjectID: Int) -> Data {
+        var data = Data("%PDF-1.4\n".utf8)
+        let sortedIDs = objects.keys.sorted()
+        var offsets: [Int: Int] = [:]
+        for objID in sortedIDs {
+            offsets[objID] = data.count
+            data.append(Data("\(objID) 0 obj\n".utf8))
+            if let body = objects[objID] {
+                data.append(body)
+            }
+            data.append(Data("\nendobj\n".utf8))
+        }
+        let xrefOffset = data.count
+        let maxID = sortedIDs.last ?? 0
+        data.append(Data("xref\n0 \(maxID + 1)\n0000000000 65535 f \n".utf8))
+        for id in 1...maxID {
+            let off = offsets[id] ?? 0
+            data.append(Data(String(format: "%010d 00000 n \n", off).utf8))
+        }
+        data.append(Data("trailer\n<< /Size \(maxID + 1) /Root \(rootObjectID) 0 R >>\nstartxref\n\(xrefOffset)\n%%EOF\n".utf8))
+        return data
     }
 
     private func buildNestedTocEPUBData() -> Data {

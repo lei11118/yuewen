@@ -242,5 +242,174 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(schemaAfter, 3)
         XCTAssertEqual(assetsAfter, assetsBefore)
         XCTAssertEqual(dictAfter, dictBefore)
+
+        await userDB.close()
+    }
+
+    // MARK: - 4. R4 回归补充：OPML 缺字段、Markdown CRLF 精确行号、无扩展名有序列表/别名 CSV/TSV 导入与千节点深链布局性能
+
+    func testImporterErrorDiagnosticsOPMLMissingTextAndMarkdownCRLFExactLineNumbers() throws {
+        // 1) OPML 缺失 text 属性精确抛出 .missingRequiredField(.opml, line: 5, field: "text", nodeContext: "missing_text_node")
+        let badOPML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <opml version="2.0">
+          <head><title>Bad OPML</title></head>
+          <body>
+            <outline id="missing_text_node" domain="foundations" tier="0" />
+          </body>
+        </opml>
+        """
+        XCTAssertThrowsError(try TechTreeOutlineImporter.importOutline(data: Data(badOPML.utf8), fileNameHint: "bad.opml")) { err in
+            if case .missingRequiredField(let format, let line, let field, let nodeContext) = err as? TechTreeImportError {
+                XCTAssertEqual(format, .opml)
+                XCTAssertEqual(line, 5)
+                XCTAssertEqual(field, "text")
+                XCTAssertEqual(nodeContext, "missing_text_node")
+            } else {
+                XCTFail("应抛出 .missingRequiredField(.opml, ...)，实际=\(err)")
+            }
+        }
+
+        // 2) Markdown CRLF 换行下空标题精确报错行号
+        let crlfEmptyTitleMD = "# CRLF 树\r\n- 有效节点 [id: valid_node]\r\n- [id: empty_title_node]\r\n"
+        XCTAssertThrowsError(try TechTreeOutlineImporter.importOutline(data: Data(crlfEmptyTitleMD.utf8), fileNameHint: "crlf.md")) { err in
+            if case .missingRequiredField(let format, let line, let field, let nodeContext) = err as? TechTreeImportError {
+                XCTAssertEqual(format, .markdown)
+                XCTAssertEqual(line, 3, "CRLF 换行下第 3 行空标题必须精确报第 3 行")
+                XCTAssertEqual(field, "title")
+                XCTAssertEqual(nodeContext, "empty_title_node")
+            } else {
+                XCTFail("应抛出 .missingRequiredField(.markdown, line: 3, ...)，实际=\(err)")
+            }
+        }
+
+        // 3) Markdown CRLF 换行下悬空前置依赖精确报错行号
+        let crlfDanglingMD = "# CRLF 依赖\r\n- 节点一 [id: n1]\r\n- 节点二 [id: n2] [prereq: missing_x]\r\n"
+        XCTAssertThrowsError(try TechTreeOutlineImporter.importOutline(data: Data(crlfDanglingMD.utf8))) { err in
+            if case .danglingPrerequisite(let nodeID, let title, let missing, let line) = err as? TechTreeImportError {
+                XCTAssertEqual(nodeID, "n2")
+                XCTAssertEqual(title, "节点二")
+                XCTAssertEqual(missing, "missing_x")
+                XCTAssertEqual(line, 3, "CRLF 换行下第 3 行悬空依赖必须精确报第 3 行")
+            } else {
+                XCTFail("应抛出 .danglingPrerequisite(..., line: 3)，实际=\(err)")
+            }
+        }
+    }
+
+    func testImporterExtensionlessOrderedMarkdownAliasCSVAndTSV() throws {
+        // 1) 无扩展名有序列表 Markdown（fileNameHint == nil）
+        let orderedMD = """
+        1. 线性代数基础 [id: lin_alg] [domain: foundations]
+          1. 特征值与奇异值分解 [id: svd] [domain: computing_ai]
+        2. 概率统计基础 [id: prob] [prereq: lin_alg]
+        """
+        let mdRes = try TechTreeOutlineImporter.importOutline(data: Data(orderedMD.utf8), fileNameHint: nil)
+        XCTAssertEqual(mdRes.detectedFormat, .markdown)
+        XCTAssertEqual(mdRes.graph.nodes.count, 3)
+        XCTAssertEqual(mdRes.graph.node(for: "svd")?.prerequisiteIDs, ["lin_alg"])
+        XCTAssertEqual(mdRes.graph.node(for: "prob")?.prerequisiteIDs, ["lin_alg"])
+
+        // 2) 中英文别名表头 CSV（无扩展名自动识别 + 别名列映射）
+        let aliasCSV = """
+        编号,节点名称,领域,层级,前置依赖,学时,核心概念
+        n_root,集合与逻辑,数理通识,启蒙,,12,集合;命题
+        n_next,离散数学,计算机,核心,n_root,24,图论;组合
+        """
+        let aliasRes = try TechTreeOutlineImporter.importOutline(data: Data(aliasCSV.utf8), fileNameHint: nil)
+        XCTAssertEqual(aliasRes.detectedFormat, .csv)
+        XCTAssertEqual(aliasRes.graph.nodes.count, 2)
+        let nextNode = try XCTUnwrap(aliasRes.graph.node(for: "n_next"))
+        XCTAssertEqual(nextNode.title, "离散数学")
+        XCTAssertEqual(nextNode.domain, .computingAI)
+        XCTAssertEqual(nextNode.tier, .core)
+        XCTAssertEqual(nextNode.prerequisiteIDs, ["n_root"])
+        XCTAssertEqual(nextNode.estimatedHours, 24)
+        XCTAssertEqual(nextNode.keyConcepts, ["图论", "组合"])
+
+        // 3) .tsv 制表符分隔导入
+        let tsvText = "node_id\tnode_title\tcategory\tstage\tdepends_on\tduration\ttags\n"
+            + "t0\t微积分基础\tfoundations\t0\t\t16\t极限;导数\n"
+            + "t1\t微分方程\tcomputing_ai\t1\tt0\t22\tODE;数值解\n"
+        let tsvRes = try TechTreeOutlineImporter.importOutline(data: Data(tsvText.utf8), fileNameHint: "curriculum.tsv")
+        XCTAssertEqual(tsvRes.detectedFormat, .csv)
+        XCTAssertEqual(tsvRes.graph.nodes.count, 2)
+        let t1 = try XCTUnwrap(tsvRes.graph.node(for: "t1"))
+        XCTAssertEqual(t1.title, "微分方程")
+        XCTAssertEqual(t1.domain, .computingAI)
+        XCTAssertEqual(t1.tier, .core)
+        XCTAssertEqual(t1.prerequisiteIDs, ["t0"])
+        XCTAssertEqual(t1.estimatedHours, 22)
+        XCTAssertEqual(t1.keyConcepts, ["ODE", "数值解"])
+    }
+
+    func testTechTreeLayoutEngineZeroOverlapAnd1000NodeDeepChainPerformance() async throws {
+        // 1) 多层多域密集图零重叠验证（横向与纵向布局）
+        var denseNodes: [TechTreeNode] = []
+        let domains: [TechTreeDomain] = [.foundations, .computingAI, .engineeringTech]
+        for layerIdx in 0..<4 {
+            for dIdx in 0..<domains.count {
+                for itemIdx in 0..<5 {
+                    let id = "dense_\(layerIdx)_\(dIdx)_\(itemIdx)"
+                    let prereqs: [String] = layerIdx == 0 ? [] : ["dense_\(layerIdx - 1)_\(dIdx)_\(itemIdx)"]
+                    denseNodes.append(
+                        TechTreeNode(
+                            id: id,
+                            title: "节点 \(layerIdx)-\(dIdx)-\(itemIdx)",
+                            domain: domains[dIdx],
+                            tier: TechTreeTier(rawValue: layerIdx) ?? .frontier,
+                            prerequisiteIDs: prereqs,
+                            isMilestone: itemIdx == 0
+                        )
+                    )
+                }
+            }
+        }
+        let denseGraph = TechTreeGraph(id: "dense-60", title: "Dense 60", nodes: denseNodes)
+        let engine = TechTreeLayoutEngine()
+
+        for dir in [TechTreeLayoutDirection.leftToRight, .topToBottom] {
+            let snap = await engine.layout(for: denseGraph, direction: dir)
+            XCTAssertEqual(snap.nodeLayouts.count, denseNodes.count)
+            let frames = snap.nodeLayouts.map(\.frame)
+            for i in 0..<frames.count {
+                for j in (i + 1)..<frames.count {
+                    XCTAssertFalse(frames[i].intersects(frames[j]), "密集布局(\(dir.rawValue)) 节点 \(i) 与 \(j) 发生重叠")
+                }
+            }
+        }
+
+        // 2) 1000 节点深链布局性能（< 0.5s）及零重叠验证
+        let chainCount = 1000
+        var chainNodes: [TechTreeNode] = []
+        chainNodes.reserveCapacity(chainCount)
+        for i in 0..<chainCount {
+            let domain = TechTreeDomain.allCases[i % TechTreeDomain.allCases.count]
+            let tier = TechTreeTier(rawValue: min(3, i % 4)) ?? .frontier
+            chainNodes.append(
+                TechTreeNode(
+                    id: "deep_\(i)",
+                    title: "Deep Chain \(i)",
+                    domain: domain,
+                    tier: tier,
+                    prerequisiteIDs: i == 0 ? [] : ["deep_\(i - 1)"]
+                )
+            )
+        }
+        let deepGraph = TechTreeGraph(id: "deep-1000", title: "Deep 1000 Chain", nodes: chainNodes)
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let deepSnap = await engine.layout(for: deepGraph, direction: .leftToRight)
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+
+        XCTAssertEqual(deepSnap.nodeLayouts.count, chainCount)
+        XCTAssertEqual(deepSnap.edgeLayouts.count, chainCount - 1)
+        XCTAssertLessThan(elapsed, 0.5, "1000 节点深链布局耗时过长（实测 \(elapsed)s，要求 < 0.5s）")
+
+        let sortedByLayer = deepSnap.nodeLayouts.sorted { $0.layer < $1.layer }
+        for i in 1..<sortedByLayer.count {
+            XCTAssertGreaterThan(sortedByLayer[i].layer, sortedByLayer[i - 1].layer)
+            XCTAssertFalse(sortedByLayer[i].frame.intersects(sortedByLayer[i - 1].frame))
+        }
     }
 }

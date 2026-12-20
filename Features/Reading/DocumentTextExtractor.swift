@@ -132,6 +132,7 @@ public actor PageExtractionPipeline {
     }
 
     private struct InFlightEntry {
+        let token: UUID
         let fingerprint: String
         let pageIndex: Int
         let task: Task<ExtractionOutput, Never>
@@ -177,6 +178,7 @@ public actor PageExtractionPipeline {
             inFlightTasks.removeValue(forKey: key)
         }
 
+        let taskToken = UUID()
         let task = Task(priority: priority) { [self] () -> ExtractionOutput in
             await self.performExtraction(
                 source: source,
@@ -190,13 +192,20 @@ public actor PageExtractionPipeline {
             )
         }
         inFlightTasks[key] = InFlightEntry(
+            token: taskToken,
             fingerprint: documentFingerprint,
             pageIndex: logicalPageIndex,
             task: task
         )
 
-        let output = await task.value
-        inFlightTasks.removeValue(forKey: key)
+        let output = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task(priority: .userInitiated) { [self] in
+                await self.cancelInFlightIfMatching(key: key, token: taskToken)
+            }
+        }
+        removeInFlightIfMatching(key: key, token: taskToken)
 
         if let layer = output.layer, !Task.isCancelled {
             storeLayerInLRU(layer, key: key)
@@ -221,6 +230,7 @@ public actor PageExtractionPipeline {
             if layerCache[key] != nil || inFlightTasks[key] != nil {
                 continue
             }
+            let taskToken = UUID()
             let task = Task(priority: .utility) { [self] () -> ExtractionOutput in
                 let out = await self.performExtraction(
                     source: source,
@@ -232,10 +242,11 @@ public actor PageExtractionPipeline {
                     forceOCR: false,
                     ocrService: ocrService
                 )
-                self.finishPrefetch(key: key, output: out)
+                self.finishPrefetch(key: key, token: taskToken, output: out)
                 return out
             }
             inFlightTasks[key] = InFlightEntry(
+                token: taskToken,
                 fingerprint: documentFingerprint,
                 pageIndex: pageIdx,
                 task: task
@@ -270,10 +281,23 @@ public actor PageExtractionPipeline {
         documentCache.removeAll()
     }
 
-    private func finishPrefetch(key: String, output: ExtractionOutput) {
-        inFlightTasks.removeValue(forKey: key)
+    private func finishPrefetch(key: String, token: UUID, output: ExtractionOutput) {
+        removeInFlightIfMatching(key: key, token: token)
         if let layer = output.layer, !Task.isCancelled {
             storeLayerInLRU(layer, key: key)
+        }
+    }
+
+    private func removeInFlightIfMatching(key: String, token: UUID) {
+        if inFlightTasks[key]?.token == token {
+            inFlightTasks.removeValue(forKey: key)
+        }
+    }
+
+    private func cancelInFlightIfMatching(key: String, token: UUID) {
+        if let entry = inFlightTasks[key], entry.token == token {
+            entry.task.cancel()
+            inFlightTasks.removeValue(forKey: key)
         }
     }
 
@@ -375,6 +399,7 @@ public actor PageExtractionPipeline {
 
         let pageBounds = pdfPage.bounds(for: .mediaBox)
         let cgPage = cgDoc?.page(at: sourcePageIndex + 1) ?? pdfPage.pageRef
+        let hasImageXObject = Self.pageContainsImageXObject(cgPage)
 
         if !forceOCR {
             // Tier 1: Primary (`PDFContentStreamExtractor`)
@@ -390,7 +415,7 @@ public actor PageExtractionPipeline {
                 primaryFragments = DocumentTextExtractor.postProcessExtractedFragments(streamResult.fragments)
             }
 
-            let primaryEval = Self.evaluateFragments(primaryFragments)
+            let primaryEval = Self.evaluateFragments(primaryFragments, hasImageXObject: hasImageXObject)
             if !primaryFragments.isEmpty
                 && primaryEval.readableAlnumCount >= 12
                 && !primaryEval.report.shouldFallbackToOCR
@@ -417,14 +442,19 @@ public actor PageExtractionPipeline {
 
             if Task.isCancelled { return ExtractionOutput(layer: nil, didInvokeOCR: false) }
 
-            // Tier 2: Secondary (`PDFKit` 坐标提取，探测预算严格封顶 64 次)
+            // Tier 2: Secondary (`PDFKit` 坐标提取，探测预算严格封顶 64 次且超预算后保底估算其余文字框)
             let secondaryRaw = Self.extractWordFragmentsViaPDFKitSecondary(
                 page: pdfPage,
+                pageBounds: pageBounds,
                 pageIndex: logicalPageIndex,
                 probeBudget: secondaryProbeBudget
             )
             let secondaryFragments = DocumentTextExtractor.postProcessExtractedFragments(secondaryRaw)
-            let secondaryEval = Self.evaluateFragments(secondaryFragments, rawPDFKitString: pdfPage.string)
+            let secondaryEval = Self.evaluateFragments(
+                secondaryFragments,
+                rawPDFKitString: pdfPage.string,
+                hasImageXObject: hasImageXObject
+            )
 
             // 比较 Primary 与 Secondary 可读性评分并择优
             let primaryScore = Self.readabilityScore(eval: primaryEval, fragmentCount: primaryFragments.count)
@@ -506,14 +536,71 @@ public actor PageExtractionPipeline {
         let hasExcessiveGluedWords: Bool
     }
 
-    private static func evaluateFragments(_ fragments: [RawTextFragment], rawPDFKitString: String? = nil) -> FragmentEvaluation {
+    private struct XObjectImageScanState {
+        var foundImage: Bool = false
+        let depth: Int
+    }
+
+    private static let xobjectImageScanCallback: CGPDFDictionaryApplierFunction = { _, object, info in
+        guard let info else { return }
+        let statePtr = info.assumingMemoryBound(to: XObjectImageScanState.self)
+        if statePtr.pointee.foundImage { return }
+
+        var stream: CGPDFStreamRef?
+        guard CGPDFObjectGetValue(object, .stream, &stream), let stream,
+              let streamDict = CGPDFStreamGetDictionary(stream) else {
+            return
+        }
+        var subtypePtr: UnsafePointer<CChar>?
+        guard CGPDFDictionaryGetName(streamDict, "Subtype", &subtypePtr), let subtypePtr else {
+            return
+        }
+        let subtype = String(cString: subtypePtr)
+        if subtype == "Image" {
+            statePtr.pointee.foundImage = true
+        } else if subtype == "Form", statePtr.pointee.depth < 2 {
+            var subResources: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(streamDict, "Resources", &subResources), let subResources {
+                if PageExtractionPipeline.dictionaryContainsImageXObject(subResources, depth: statePtr.pointee.depth + 1) {
+                    statePtr.pointee.foundImage = true
+                }
+            }
+        }
+    }
+
+    private static func pageContainsImageXObject(_ cgPage: CGPDFPage?) -> Bool {
+        guard let cgPage, let pageDict = cgPage.dictionary else { return false }
+        var resources: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(pageDict, "Resources", &resources), let resources else {
+            return false
+        }
+        return dictionaryContainsImageXObject(resources, depth: 0)
+    }
+
+    private static func dictionaryContainsImageXObject(_ resourcesDict: CGPDFDictionaryRef, depth: Int) -> Bool {
+        var xobjects: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(resourcesDict, "XObject", &xobjects), let xobjects else {
+            return false
+        }
+        var state = XObjectImageScanState(foundImage: false, depth: depth)
+        withUnsafeMutablePointer(to: &state) { ptr in
+            CGPDFDictionaryApplyFunction(xobjects, xobjectImageScanCallback, ptr)
+        }
+        return state.foundImage
+    }
+
+    private static func evaluateFragments(
+        _ fragments: [RawTextFragment],
+        rawPDFKitString: String? = nil,
+        hasImageXObject: Bool = false
+    ) -> FragmentEvaluation {
         let joinedText = fragments.isEmpty ? (rawPDFKitString ?? "") : fragments.map(\.text).joined()
         let evalBounds: [CGRect] = fragments.isEmpty
             ? []
             : fragments.flatMap { frag in
                 Array(repeating: frag.bounds.cgRect, count: max(1, frag.text.unicodeScalars.count))
             }
-        let hasRasterHint = joinedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasRasterHint = hasImageXObject || joinedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let report = PageTextReliabilityEvaluator.evaluate(
             text: joinedText,
             characterBounds: evalBounds,
@@ -563,9 +650,10 @@ public actor PageExtractionPipeline {
         return score
     }
 
-    /// Secondary 回退层（单页探测预算上限严格封顶 `64` 次，仅在后台运行）。
+    /// Secondary 回退层（单页探测预算上限严格封顶 `64` 次，超预算后使用行矩形顺延/换行估算为其余词继续发射片段，绝不截断页面）。
     private static func extractWordFragmentsViaPDFKitSecondary(
         page: PDFPage,
+        pageBounds: CGRect,
         pageIndex: Int,
         probeBudget: Int
     ) -> [RawTextFragment] {
@@ -576,39 +664,85 @@ public actor PageExtractionPipeline {
         var remainingBudget = probeBudget
         var tokenStart: Int?
 
-        func flushToken(endIndex: Int, followedBySpace: Bool) {
+        let defaultLeftX = pageBounds.minX + 36.0
+        var lastLineAnchorX = defaultLeftX
+        var cursorX = defaultLeftX
+        var cursorY = max(pageBounds.minY + 24.0, pageBounds.maxY - 48.0)
+        var estLineHeight: CGFloat = 12.0
+        var pendingLineBreak = false
+
+        func flushToken(endIndex: Int, followedBySpace: Bool, endedByNewline: Bool) {
             guard let start = tokenStart, endIndex > start else {
                 tokenStart = nil
+                if endedByNewline { pendingLineBreak = true }
                 return
             }
             tokenStart = nil
 
             let range = NSRange(location: start, length: endIndex - start)
             let tokenText = nsText.substring(with: range)
-            guard remainingBudget > 0 else {
-                // 超出单页 64 次 PDFKit selection 探测预算时停止昂贵探测，不阻塞后台管线
+            if remainingBudget > 0 {
+                remainingBudget -= 1
+                if let selection = page.selection(for: range) {
+                    let lineSelections = selection.selectionsByLine()
+                    let effectiveSelections = lineSelections.isEmpty ? [selection] : lineSelections
+                    var emittedAny = false
+                    for (idx, lineSel) in effectiveSelections.enumerated() {
+                        let rect = lineSel.bounds(for: page)
+                        let rawPiece = (lineSel.string ?? tokenText).trimmingCharacters(in: .newlines)
+                        let piece = DocumentTextExtractor.normalizeLigaturesPreservingSymbols(rawPiece)
+                        guard !piece.isEmpty, !rect.isNull, !rect.isEmpty else { continue }
+                        let trailingSpace = (idx == effectiveSelections.count - 1) ? followedBySpace : false
+                        fragments.append(
+                            RawTextFragment(
+                                pageIndex: pageIndex,
+                                text: piece,
+                                bounds: PDFPageRect(rect),
+                                followedByWhitespaceInSource: trailingSpace
+                            )
+                        )
+                        emittedAny = true
+                        if pendingLineBreak || abs(rect.minY - cursorY) > estLineHeight * 0.5 {
+                            lastLineAnchorX = min(lastLineAnchorX, rect.minX)
+                        }
+                        cursorX = rect.maxX + (trailingSpace ? 3.5 : 0.0)
+                        cursorY = rect.minY
+                        estLineHeight = max(8.0, min(28.0, rect.height))
+                    }
+                    if emittedAny {
+                        pendingLineBreak = endedByNewline
+                        return
+                    }
+                }
+            }
+
+            // 预算耗尽或 selection 返回空时，基于最近有效行框顺延/换行估算矩形，保证后半页全文完整提取
+            let cleanPiece = DocumentTextExtractor.normalizeLigaturesPreservingSymbols(tokenText).trimmingCharacters(in: .newlines)
+            guard !cleanPiece.isEmpty else {
+                if endedByNewline { pendingLineBreak = true }
                 return
             }
-            remainingBudget -= 1
-            guard let selection = page.selection(for: range) else { return }
-            let lineSelections = selection.selectionsByLine()
-            let effectiveSelections = lineSelections.isEmpty ? [selection] : lineSelections
-
-            for (idx, lineSel) in effectiveSelections.enumerated() {
-                let rect = lineSel.bounds(for: page)
-                let rawPiece = (lineSel.string ?? tokenText).trimmingCharacters(in: .newlines)
-                let piece = DocumentTextExtractor.normalizeLigaturesPreservingSymbols(rawPiece)
-                guard !piece.isEmpty, !rect.isNull, !rect.isEmpty else { continue }
-                let trailingSpace = (idx == effectiveSelections.count - 1) ? followedBySpace : false
-                fragments.append(
-                    RawTextFragment(
-                        pageIndex: pageIndex,
-                        text: piece,
-                        bounds: PDFPageRect(rect),
-                        followedByWhitespaceInSource: trailingSpace
-                    )
-                )
+            let estWidth = max(4.0, CGFloat(cleanPiece.count) * max(4.5, estLineHeight * 0.46))
+            if pendingLineBreak || (cursorX + estWidth > pageBounds.maxX - 18.0) {
+                cursorX = lastLineAnchorX
+                cursorY = max(pageBounds.minY + 8.0, cursorY - estLineHeight * 1.32)
             }
+            let estRect = CGRect(
+                x: min(cursorX, max(pageBounds.minX, pageBounds.maxX - estWidth)),
+                y: cursorY,
+                width: estWidth,
+                height: estLineHeight
+            )
+            fragments.append(
+                RawTextFragment(
+                    pageIndex: pageIndex,
+                    text: cleanPiece,
+                    bounds: PDFPageRect(estRect),
+                    followedByWhitespaceInSource: followedBySpace
+                )
+            )
+            cursorX = estRect.maxX + (followedBySpace ? 3.5 : 0.0)
+            pendingLineBreak = endedByNewline
         }
 
         var idx = 0
@@ -619,13 +753,13 @@ public actor PageExtractionPipeline {
             let hasNewline = clusterStr.unicodeScalars.contains { CharacterSet.newlines.contains($0) }
 
             if allSpace {
-                flushToken(endIndex: idx, followedBySpace: !hasNewline)
+                flushToken(endIndex: idx, followedBySpace: !hasNewline, endedByNewline: hasNewline)
             } else if tokenStart == nil {
                 tokenStart = idx
             }
             idx = max(idx + 1, clusterRange.location + clusterRange.length)
         }
-        flushToken(endIndex: total, followedBySpace: false)
+        flushToken(endIndex: total, followedBySpace: false, endedByNewline: false)
         return fragments
     }
 }
@@ -865,10 +999,23 @@ public final class DocumentTextExtractor {
                 bounds: frag.bounds,
                 followedByWhitespaceInSource: frag.followedByWhitespaceInSource
             )
-            let prevEndedHyphen = out.last?.text.hasSuffix("-") == true
-                || out.last?.text.hasSuffix("\u{00AD}") == true
-            if prevEndedHyphen {
-                out.append(base)
+            let prevFrag = out.last
+            let prevEndedHyphen = prevFrag?.text.hasSuffix("-") == true
+                || prevFrag?.text.hasSuffix("\u{00AD}") == true
+            if prevEndedHyphen, let prevFrag {
+                // 仅当上一以连字符结尾的片段与当前片段处于同一视觉行且左右相邻（如 "Short-" + "answerquestions"）
+                // 时才考虑拆分右半未知超长粘连串；跨行断词（如行尾 "repre-" + 下行 "sentation"）绝不拆分，完整留给 TextNormalizer 合并。
+                let pr = prevFrag.bounds.cgRect
+                let cr = base.bounds.cgRect
+                let yTol = max(6.0, min(pr.height, cr.height) * 0.70)
+                let isSameLineAdjacent = abs(pr.midY - cr.midY) <= yTol && cr.minX >= pr.minX
+                if isSameLineAdjacent && shouldSplitAfterHyphenFragment(normalized, dictionaryService: dictionaryService) {
+                    for piece in splitMixedBoundaryTokens(base) {
+                        out.append(contentsOf: splitGluedASCIITokenIfNeeded(piece, dictionaryService: dictionaryService))
+                    }
+                } else {
+                    out.append(base)
+                }
             } else {
                 for piece in splitMixedBoundaryTokens(base) {
                     out.append(contentsOf: splitGluedASCIITokenIfNeeded(piece, dictionaryService: dictionaryService))
@@ -876,6 +1023,33 @@ public final class DocumentTextExtractor {
             }
         }
         return out
+    }
+
+    nonisolated private static func shouldSplitAfterHyphenFragment(
+        _ text: String,
+        dictionaryService: DictionaryDatabaseService
+    ) -> Bool {
+        let punctSet = CharacterSet(charactersIn: "()[]{},.;:!?'\"“”‘’")
+        let core = text.trimmingCharacters(in: punctSet)
+        guard core.count >= 10 else { return false }
+        let scalars = Array(core.unicodeScalars)
+        // 若右半段含内部大写或数字边界（如 `answerQuestions` / `Unit1and2`），允许交由边界/DP 拆分
+        let isPureASCIIAlpha = scalars.allSatisfy { (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value) }
+        if !isPureASCIIAlpha {
+            return splitBoundaryGroups(in: core, trailingSpaceAtEnd: false).count > 1
+        }
+        guard !dictionaryService.exactWordSegmentationMeta(core).exists else { return false }
+        guard let ranges = splitASCIIWordRangesIfGlued(core, dictionaryService: dictionaryService), ranges.count >= 2 else {
+            return false
+        }
+        let chars = Array(core.lowercased())
+        let segments = ranges.map { String(chars[$0]) }
+        // 高置信拆分校验：避免误切带罕见后缀的单个长词，要求切分词段无非法单字母碎片且至少 2 段为常见/学术词
+        guard segments.allSatisfy({ $0.count >= 2 || $0 == "a" || $0 == "i" }) else { return false }
+        let confidentCount = segments.filter { seg in
+            coreHighFrequencyWords.contains(seg) || dictionaryService.exactWordSegmentationMeta(seg).hasAcademic
+        }.count
+        return confidentCount >= 2
     }
 
     /// 供 `VisionOCRService` 等协同引擎直接复用词典 DP 拆词范围判定。
@@ -925,6 +1099,10 @@ public final class DocumentTextExtractor {
     nonisolated private static let boundaryKeywordsBeforeDigit: Set<String> = [
         "part", "unit", "chapter", "section", "page", "fig", "figure",
         "table", "reading", "listening", "speaking", "task", "test"
+    ]
+
+    nonisolated private static let connectorWordsBetweenDigits: Set<String> = [
+        "and", "or", "to", "of", "in", "on", "at", "for", "by", "from", "with"
     ]
 
     nonisolated private static func splitBoundaryGroups(in text: String, trailingSpaceAtEnd: Bool) -> [(text: String, trailedBySpace: Bool)] {
@@ -983,13 +1161,23 @@ public final class DocumentTextExtractor {
                     let rem = chars[i...].prefix(while: \.isLetter)
                     return rem.count >= 2
                 }()
+                let digitToBridgedLowerWord: Bool = {
+                    guard prev.isNumber, ch.isLowercase else { return false }
+                    let rem = chars[i...].prefix(while: \.isLetter)
+                    guard rem.count >= 2 else { return false }
+                    let word = String(rem).lowercased()
+                    let afterLettersIdx = i + rem.count
+                    let followedByDigit = afterLettersIdx < n && chars[afterLettersIdx].isNumber
+                    return followedByDigit && connectorWordsBetweenDigits.contains(word)
+                }()
                 let wordToDigit: Bool = {
                     guard prev.isLetter, ch.isNumber else { return false }
                     let leadLetters = cur.reversed().prefix(while: \.isLetter)
                     let lowerLead = String(leadLetters.reversed()).lowercased()
                     return boundaryKeywordsBeforeDigit.contains(lowerLead)
+                        || connectorWordsBetweenDigits.contains(lowerLead)
                 }()
-                if digitToUpperWord || wordToDigit {
+                if digitToUpperWord || digitToBridgedLowerWord || wordToDigit {
                     groups.append((cur, true))
                     cur = String(ch)
                     continue
@@ -1057,10 +1245,47 @@ public final class DocumentTextExtractor {
         if chars.allSatisfy(\.isUppercase) { return nil }
         let hasInternalUpper = chars.dropFirst().contains(where: \.isUppercase)
         if hasInternalUpper {
-            guard text.count > 16, let regex = camelBoundaryRegex else { return nil }
+            guard let regex = camelBoundaryRegex else { return nil }
             let ns = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
             guard matches.count >= 2 else { return nil }
+
+            // 短驼峰品牌/专名（<= 16，如 OpenStax / PDFKit / YouTube / GitHub）若不含“可再拆的粘连子段”，保持原样；
+            // 但对于如 BookingaRoom（12 字符，其中 "Bookinga" 不在词典且可被 DP 拆为 "Booking"+"a"，"Room" 在词典）允许拆分！
+            if text.count <= 16 {
+                if dictionaryService.exactWordSegmentationMeta(text).exists {
+                    return nil
+                }
+                var subExpanded: [Range<Int>] = []
+                var totalLen = 0
+                var hasGluedSubchunk = false
+                var allPartsValid = true
+                for m in matches {
+                    totalLen += m.range.length
+                    let chunkStart = m.range.location
+                    let chunk = ns.substring(with: m.range)
+                    if let subRanges = splitLowerOrTitleCaseASCII(chunk, dictionaryService: dictionaryService) {
+                        hasGluedSubchunk = true
+                        for sr in subRanges {
+                            subExpanded.append((chunkStart + sr.lowerBound)..<(chunkStart + sr.upperBound))
+                        }
+                    } else {
+                        let lowerChunk = chunk.lowercased()
+                        let isValidKnown = dictionaryService.exactWordSegmentationMeta(lowerChunk).exists
+                            || coreHighFrequencyWords.contains(lowerChunk)
+                        if !isValidKnown {
+                            allPartsValid = false
+                            break
+                        }
+                        subExpanded.append(chunkStart..<(chunkStart + m.range.length))
+                    }
+                }
+                if totalLen == text.count && hasGluedSubchunk && allPartsValid && subExpanded.count >= 2 {
+                    return subExpanded
+                }
+                return nil
+            }
+
             var totalLen = 0
             var expanded: [Range<Int>] = []
             for m in matches {

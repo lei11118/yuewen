@@ -5,10 +5,55 @@ final class YuewenUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    override func tearDownWithError() throws {
+        runOnMainActor {
+            let app = XCUIApplication()
+            if app.state != .notRunning {
+                app.terminate()
+                _ = app.wait(for: .notRunning, timeout: 10.0)
+            }
+        }
+    }
+
+    private func runOnMainActor(_ work: @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                work()
+            }
+        } else {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    work()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func launchApp(arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        if app.state != .notRunning {
+            app.terminate()
+            _ = app.wait(for: .notRunning, timeout: 10.0)
+        }
+        app.launchArguments = arguments
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    @discardableResult
+    private func waitUntilNotExists(_ element: XCUIElement, timeout: TimeInterval = 3.5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while element.exists && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        return !element.exists
+    }
+
     @MainActor
     func testHomeFlowCleanReaderCapsuleSelectionAndMorphWindows() throws {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchApp()
 
         // 1. V8.0 反差统一首页：左拟物黄白手写纸页账本 × 右深墨绿暖杏阴刻镂空雕版
         let openDocsBtn = app.buttons["home.openDocumentsBtn"]
@@ -94,10 +139,12 @@ final class YuewenUITests: XCTestCase {
             if textSearch.waitForExistence(timeout: 2.0) {
                 textSearch.tap()
                 Thread.sleep(forTimeInterval: 0.35)
-                if (textSearch.value(forKey: "hasKeyboardFocus") as? Bool) == true {
-                    textSearch.typeText("equity\n")
-                    Thread.sleep(forTimeInterval: 0.55)
+                if (textSearch.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+                    textSearch.tap()
+                    Thread.sleep(forTimeInterval: 0.35)
                 }
+                textSearch.typeText("equity\n")
+                Thread.sleep(forTimeInterval: 0.55)
             }
             attachScreenshot(named: "02c_dictionary_domain_packs")
             let generalChip = app.buttons["dict.chip.general"]
@@ -226,14 +273,25 @@ final class YuewenUITests: XCTestCase {
                 app.buttons["selection.btn.dismiss"].tap()
             }
         }
+
+        // 收尾返回首页并确保阅读舞台干净释放，避免 Xcode 26 Runner 在下一个测试 launch 时 terminate 超时
+        if !app.buttons["capsule.petal.home"].exists {
+            let cap = app.descendants(matching: .any)["reader.capsule"].firstMatch
+            if cap.exists {
+                cap.tap()
+            }
+        }
+        let finishHomePetal = app.buttons["capsule.petal.home"]
+        if finishHomePetal.waitForExistence(timeout: 2.5) {
+            finishHomePetal.tap()
+            _ = app.buttons["home.openDocumentsBtn"].waitForExistence(timeout: 4.0)
+        }
     }
 
     @MainActor
     func testHoverSingleWordAndPhrasePopupsRulerAndArcPaletteScreenshots() throws {
         // 单次启动复用 Showcase Harness，在同进程内切换 4 个高精度截屏场景，避免 Xcode 26 模拟器反复冷启与 terminate IPC 卡死
-        let app = XCUIApplication()
-        app.launchArguments = ["-YUEWEN_SCENE_SHOWCASE_HARNESS", "-YUEWEN_SCENE_SINGLE_HOVER"]
-        app.launch()
+        let app = launchApp(arguments: ["-YUEWEN_SCENE_SHOWCASE_HARNESS", "-YUEWEN_SCENE_SINGLE_HOVER"])
 
         // 场景 A：Pencil 悬停单词 -> 上下双自适应窗（语境翻译 + 词典翻译）
         XCTAssertTrue(app.descendants(matching: .any)["hover.popupContainer"].firstMatch.waitForExistence(timeout: 6.0))
@@ -243,18 +301,18 @@ final class YuewenUITests: XCTestCase {
         attachScreenshot(named: "07_hover_single_word_dual_popups")
 
         // 场景 A 扩展（R2/R5）：展开结构化词典卡片（词形/领域/搭配/例句）并收藏一条入个人生词本
-        let expandExtrasBtn = app.buttons["hover.expandExtrasBtn"]
-        if expandExtrasBtn.waitForExistence(timeout: 2.0) {
-            expandExtrasBtn.tap()
-            Thread.sleep(forTimeInterval: 0.35)
-            XCTAssertTrue(app.descendants(matching: .any)["hover.extrasSection"].firstMatch.waitForExistence(timeout: 2.0))
-            attachScreenshot(named: "19_hover_structured_dict_card")
-        }
-        let saveHoverDictBtn = app.buttons["hover.saveDictBtn"]
-        if saveHoverDictBtn.exists && saveHoverDictBtn.isHittable {
-            saveHoverDictBtn.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
+        let expandExtrasBtn = app.buttons["hover.expandExtrasBtn"].firstMatch
+        XCTAssertTrue(expandExtrasBtn.waitForExistence(timeout: 3.0), "Single-word hover card must expose hover.expandExtrasBtn")
+        expandExtrasBtn.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+        XCTAssertTrue(app.descendants(matching: .any)["hover.extrasSection"].firstMatch.waitForExistence(timeout: 2.5), "Expanded hover extras section must appear")
+
+        let saveHoverDictBtn = app.buttons["hover.saveDictBtn"].firstMatch
+        XCTAssertTrue(saveHoverDictBtn.waitForExistence(timeout: 2.5), "Hover card must expose hover.saveDictBtn")
+        XCTAssertTrue(saveHoverDictBtn.isHittable, "hover.saveDictBtn must be hittable")
+        saveHoverDictBtn.tap()
+        Thread.sleep(forTimeInterval: 0.25)
+        attachScreenshot(named: "19_hover_structured_dict_card")
 
         // 场景 B：Pencil 悬停识别词组（river bank）-> 逐词上方小窗 + 统领大窗
         let phraseTrigger = app.buttons["test.scene.phraseHover"]
@@ -294,8 +352,7 @@ final class YuewenUITests: XCTestCase {
 
     @MainActor
     func testTechTreeAtlasNavigationImportAndMasteryFlow() throws {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchApp()
 
         let techTreeEntry = app.buttons["home.techTreeButton"]
         XCTAssertTrue(techTreeEntry.waitForExistence(timeout: 8.0), "Home TechTree entry pill must exist")
@@ -376,8 +433,7 @@ final class YuewenUITests: XCTestCase {
 
     @MainActor
     func testR5AtelierDelightsEPUBTocRibbonAndStructuredDict() throws {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchApp()
 
         // 1. 打开示例 EPUB 验证多级目录抽屉 + 章节阅读节奏胶囊
         let epubBtn = app.buttons["home.sample.epub"]
@@ -395,36 +451,45 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["reader.toc.pacePill"].firstMatch.waitForExistence(timeout: 3.0))
         attachScreenshot(named: "14_epub_toc_illustrations_clean")
 
+        let tocWindow = app.descendants(matching: .any)["window.readerTOC"].firstMatch
         let closeTOC = app.buttons["readerTOC.closeBtn"]
-        if closeTOC.exists {
-            closeTOC.tap()
-            Thread.sleep(forTimeInterval: 0.25)
+        XCTAssertTrue(closeTOC.waitForExistence(timeout: 3.0), "TOC close button must exist")
+        closeTOC.tap()
+        XCTAssertTrue(waitUntilNotExists(tocWindow, timeout: 3.5), "TOC window must dismiss before expanding capsule")
+
+        // 2. 点击 readerTOC 时胶囊会自动收起，因此先检查并重新展开 reader.capsule，再强断言丝带书签与聚光带交互
+        if !app.buttons["reader.ribbon.peek"].exists || !app.buttons["capsule.petal.ruler"].exists {
+            XCTAssertTrue(capsule.waitForExistence(timeout: 3.0), "Reader capsule must exist after closing TOC")
+            capsule.tap()
+            Thread.sleep(forTimeInterval: 0.35)
         }
 
-        // 2. 验证丝带双位书签 + 直尺聚光带实用巧思
         let ribbonBtn = app.buttons["reader.ribbon.peek"]
-        if ribbonBtn.waitForExistence(timeout: 2.5) {
-            ribbonBtn.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
+        XCTAssertTrue(ribbonBtn.waitForExistence(timeout: 3.0), "Expanded capsule must expose reader.ribbon.peek")
+        ribbonBtn.tap()
+        Thread.sleep(forTimeInterval: 0.25)
+
         let rulerPetal = app.buttons["capsule.petal.ruler"]
-        if rulerPetal.waitForExistence(timeout: 2.5) {
-            rulerPetal.tap()
-            let spotlightToggle = app.buttons["ruler.spotlightToggle"]
-            if spotlightToggle.waitForExistence(timeout: 3.0) {
-                spotlightToggle.tap()
-                Thread.sleep(forTimeInterval: 0.4)
-            }
-            attachScreenshot(named: "15_ribbon_bookmark_spotlight")
-            // 还原关闭聚光带与直尺
-            if spotlightToggle.exists { spotlightToggle.tap() }
-            if !rulerPetal.exists {
-                capsule.tap()
-            }
-            if rulerPetal.waitForExistence(timeout: 2.0) {
-                rulerPetal.tap()
-            }
+        XCTAssertTrue(rulerPetal.waitForExistence(timeout: 3.0), "Expanded capsule must expose capsule.petal.ruler")
+        rulerPetal.tap()
+
+        let spotlightToggle = app.buttons["ruler.spotlightToggle"]
+        XCTAssertTrue(spotlightToggle.waitForExistence(timeout: 3.5), "Physical ruler must expose ruler.spotlightToggle")
+        spotlightToggle.tap()
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "15_ribbon_bookmark_spotlight")
+
+        // 还原关闭聚光带与直尺
+        if spotlightToggle.exists {
+            spotlightToggle.tap()
+            Thread.sleep(forTimeInterval: 0.2)
         }
+        if !rulerPetal.exists {
+            capsule.tap()
+        }
+        XCTAssertTrue(rulerPetal.waitForExistence(timeout: 2.5))
+        rulerPetal.tap()
+        Thread.sleep(forTimeInterval: 0.25)
 
         if !app.buttons["capsule.petal.home"].exists {
             capsule.tap()
@@ -432,69 +497,85 @@ final class YuewenUITests: XCTestCase {
         let returnHome = app.buttons["capsule.petal.home"]
         XCTAssertTrue(returnHome.waitForExistence(timeout: 3.0))
         returnHome.tap()
-        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue(app.buttons["home.openDocumentsBtn"].waitForExistence(timeout: 5.0), "Must return cleanly to Home screen")
 
         // 3. 个人词典与生词书摘遮挡自测（确保至少收藏 1 条后再切换遮挡自测）
         let dictBtn = app.buttons["home.dictionaryBtn"]
         XCTAssertTrue(dictBtn.waitForExistence(timeout: 4.0))
         dictBtn.tap()
 
+        let dictWindow = app.descendants(matching: .any)["window.dictionary"].firstMatch
+        XCTAssertTrue(dictWindow.waitForExistence(timeout: 3.5), "Personal dictionary window must open")
+
         let searchField = app.textFields["dict.searchField"].firstMatch
-        if searchField.waitForExistence(timeout: 3.0) {
+        XCTAssertTrue(searchField.waitForExistence(timeout: 3.0), "dict.searchField must exist")
+        searchField.tap()
+        Thread.sleep(forTimeInterval: 0.3)
+        if (searchField.value(forKey: "hasKeyboardFocus") as? Bool) != true {
             searchField.tap()
             Thread.sleep(forTimeInterval: 0.3)
-            if (searchField.value(forKey: "hasKeyboardFocus") as? Bool) == true {
-                searchField.typeText("function\n")
-                Thread.sleep(forTimeInterval: 0.6)
-                let saveHit0 = app.buttons["dict.hit.save.0"]
-                if saveHit0.waitForExistence(timeout: 2.5) {
-                    saveHit0.tap()
-                    Thread.sleep(forTimeInterval: 0.25)
-                }
-            }
         }
+        searchField.typeText("function\n")
+        Thread.sleep(forTimeInterval: 0.6)
+
+        let saveHit0 = app.buttons["dict.hit.save.0"].firstMatch
+        XCTAssertTrue(saveHit0.waitForExistence(timeout: 4.0), "Searching 'function' must display dict.hit.save.0")
+        saveHit0.tap()
+        Thread.sleep(forTimeInterval: 0.25)
 
         let savedTab = app.buttons["dict.tab.saved"]
-        if savedTab.waitForExistence(timeout: 2.5) {
-            savedTab.tap()
-            Thread.sleep(forTimeInterval: 0.35)
-            let flashcardToggle = app.buttons["dict.flashcard.modeToggle"]
-            if flashcardToggle.waitForExistence(timeout: 2.5) {
-                flashcardToggle.tap()
-                Thread.sleep(forTimeInterval: 0.3)
-                let revealBtn = app.buttons["dict.flashcard.reveal"]
-                if revealBtn.exists {
-                    revealBtn.tap()
-                    Thread.sleep(forTimeInterval: 0.25)
-                }
-            }
-        }
-        attachScreenshot(named: "16_personal_dictionary_flashcard")
-        let closeDict = app.descendants(matching: .any)["dictionary.closeBtn"].firstMatch
-        if closeDict.exists { closeDict.tap() }
+        XCTAssertTrue(savedTab.waitForExistence(timeout: 3.0), "dict.tab.saved must exist")
+        savedTab.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+
+        let flashcardToggle = app.buttons["dict.flashcard.modeToggle"]
+        XCTAssertTrue(flashcardToggle.waitForExistence(timeout: 3.5), "Saved tab must contain at least 1 entry card and show dict.flashcard.modeToggle")
+        flashcardToggle.tap()
         Thread.sleep(forTimeInterval: 0.3)
 
-        // 4. 全局检索与备份设置精装书斋皮肤统一检查
+        let revealBtn = app.buttons["dict.flashcard.reveal"].firstMatch
+        XCTAssertTrue(revealBtn.waitForExistence(timeout: 3.0), "Flashcard mask mode must show dict.flashcard.reveal")
+        revealBtn.tap()
+        Thread.sleep(forTimeInterval: 0.25)
+        XCTAssertTrue(app.buttons["dict.flashcard.reveal.hide"].firstMatch.waitForExistence(timeout: 2.5), "Revealed card must transition to hide state")
+
+        attachScreenshot(named: "16_personal_dictionary_flashcard")
+        let closeDict = app.descendants(matching: .any)["dictionary.closeBtn"].firstMatch
+        XCTAssertTrue(closeDict.waitForExistence(timeout: 2.5))
+        closeDict.tap()
+        XCTAssertTrue(waitUntilNotExists(dictWindow, timeout: 3.5), "Dictionary window must close cleanly before opening search")
+
+        // 4. 全局检索与备份设置精装书斋皮肤统一检查（关闭前一个弹窗并等待彻底消失后再开启下一个）
         let searchBtn = app.buttons["home.searchBtn"]
-        if searchBtn.waitForExistence(timeout: 3.0) {
-            searchBtn.tap()
-            XCTAssertTrue(app.descendants(matching: .any)["search.sheet"].firstMatch.waitForExistence(timeout: 3.0))
-            Thread.sleep(forTimeInterval: 0.35)
-            attachScreenshot(named: "17_global_search_atelier")
-            let closeSearch = app.descendants(matching: .any)["search.closeBtn"].firstMatch
-            if closeSearch.exists { closeSearch.tap() }
-            Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(searchBtn.waitForExistence(timeout: 3.0))
+        searchBtn.tap()
+        let searchSheet = app.descendants(matching: .any)["search.sheet"].firstMatch
+        XCTAssertTrue(searchSheet.waitForExistence(timeout: 3.0))
+        Thread.sleep(forTimeInterval: 0.35)
+        attachScreenshot(named: "17_global_search_atelier")
+
+        let closeGlobalSearch = app.descendants(matching: .any)["globalSearch.closeBtn"].firstMatch
+        let closeReaderSearch = app.descendants(matching: .any)["search.closeBtn"].firstMatch
+        if closeGlobalSearch.exists {
+            closeGlobalSearch.tap()
+        } else if closeReaderSearch.exists {
+            closeReaderSearch.tap()
+        } else {
+            XCTFail("Search close button (globalSearch.closeBtn / search.closeBtn) must exist")
         }
+        XCTAssertTrue(waitUntilNotExists(searchSheet, timeout: 3.5), "Search sheet must fully disappear before opening settings")
 
         let settingsBtn = app.buttons["home.accountSettingsBtn"]
-        if settingsBtn.waitForExistence(timeout: 3.0) {
-            settingsBtn.tap()
-            XCTAssertTrue(app.descendants(matching: .any)["settings.sheet"].firstMatch.waitForExistence(timeout: 3.0))
-            Thread.sleep(forTimeInterval: 0.35)
-            attachScreenshot(named: "18_backup_settings_atelier")
-            let closeSettings = app.descendants(matching: .any)["settings.closeBtn"].firstMatch
-            if closeSettings.exists { closeSettings.tap() }
-        }
+        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 3.0))
+        settingsBtn.tap()
+        let settingsSheet = app.descendants(matching: .any)["settings.sheet"].firstMatch
+        XCTAssertTrue(settingsSheet.waitForExistence(timeout: 3.0))
+        Thread.sleep(forTimeInterval: 0.35)
+        attachScreenshot(named: "18_backup_settings_atelier")
+        let closeSettings = app.descendants(matching: .any)["settings.closeBtn"].firstMatch
+        XCTAssertTrue(closeSettings.waitForExistence(timeout: 2.5))
+        closeSettings.tap()
+        XCTAssertTrue(waitUntilNotExists(settingsSheet, timeout: 3.5), "Settings sheet must dismiss cleanly")
     }
 
     private func attachScreenshot(from _: XCUIApplication? = nil, named name: String) {

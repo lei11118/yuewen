@@ -235,4 +235,179 @@ final class R2TranslationAndDictionaryTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 4. R2 回归补充：高频屈折消歧、清洗规则、错误 Lemma 防护与公式保留
+
+    func testRealDictionaryInflectionDisambiguationAndFunctionsPositiveProtection() async throws {
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+        await dict.prewarmAsync()
+
+        let expectedCoreSenses: [(word: String, expectedTokens: [String])] = [
+            ("runs", ["跑", "赛跑", "奔跑"]),
+            ("adds", ["增加", "添加"]),
+            ("staying", ["停留", "逗留"]),
+            ("scaling", ["刻度", "衡量", "比例"]),
+            ("tabling", ["桌", "表"]),
+            ("draws", ["拉", "拖", "图画"]),
+            ("lights", ["光", "灯"]),
+            ("touched", ["触", "碰", "感动"]),
+            ("books", ["书", "书籍"])
+        ]
+        for (word, expectedTokens) in expectedCoreSenses {
+            let match = try XCTUnwrap(dict.lookup(wordOrPhrase: word, pack: .general), "词典必须查到 \(word)")
+            XCTAssertTrue(
+                expectedTokens.contains { match.packPrimaryMeaning.contains($0) },
+                "\(word) 应产出常用核心义项之一 \(expectedTokens)，实际=\(match.packPrimaryMeaning)"
+            )
+        }
+
+        // 正面保护：functions 首义必须保留「功能」/「函数」
+        let functions = try XCTUnwrap(dict.lookup(wordOrPhrase: "functions", pack: .general))
+        let firstFunctionSense = TranslationSanitizer.firstPrimarySense(from: functions.packPrimaryMeaning)
+        XCTAssertTrue(
+            firstFunctionSense == "功能" || firstFunctionSense == "函数",
+            "functions 首义必须保留「功能」或「函数」，实际首义=\(firstFunctionSense)，全义=\(functions.packPrimaryMeaning)"
+        )
+    }
+
+    func testDictionarySanitizerStripsGrammarPrefixesAndInflectionLabels() async throws {
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+        await dict.prewarmAsync()
+
+        let bannedNoise = ["vbl.", "& ", "pl ", "的现在分词", "的过去式"]
+        for word in ["urged", "blaming", "endorsed", "yaws", "bivouacking", "tying", "wot"] {
+            let match = try XCTUnwrap(dict.lookup(wordOrPhrase: word, pack: .general), "词典必须能解析 \(word)")
+            XCTAssertFalse(match.packPrimaryMeaning.isEmpty, "\(word) 清洗后释义不得为空")
+            let textsToCheck = [
+                match.packPrimaryMeaning,
+                match.generalMeaning,
+                match.structuredDetails?.primarySense ?? ""
+            ] + match.candidateSenses + (match.structuredDetails?.secondarySenses ?? [])
+            for text in textsToCheck {
+                for noise in bannedNoise {
+                    XCTAssertFalse(text.contains(noise), "\(word) 清洗结果残留语法噪音 '\(noise)': \(text)")
+                }
+            }
+        }
+    }
+
+    func testInvalidLemmaGuardsPuttingDiesAndLess() async throws {
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+        await dict.prewarmAsync()
+
+        let putting = try XCTUnwrap(dict.lookup(wordOrPhrase: "putting", pack: .general))
+        XCTAssertFalse(putting.packPrimaryMeaning.contains("投掷"), "putting 不得误取高尔夫/投掷义：\(putting.packPrimaryMeaning)")
+        XCTAssertTrue(
+            putting.packPrimaryMeaning.contains("放") || putting.packPrimaryMeaning.contains("摆"),
+            "putting 应还原至 put 核心义（放/摆），实际=\(putting.packPrimaryMeaning)"
+        )
+
+        let dies = try XCTUnwrap(dict.lookup(wordOrPhrase: "dies", pack: .general))
+        XCTAssertFalse(dies.packPrimaryMeaning.contains("镝"), "dies 不得误映射到元素镝：\(dies.packPrimaryMeaning)")
+        XCTAssertTrue(dies.packPrimaryMeaning.contains("死亡"), "dies 应保留核心义「死亡」，实际=\(dies.packPrimaryMeaning)")
+
+        let less = try XCTUnwrap(dict.lookup(wordOrPhrase: "less", pack: .general))
+        XCTAssertNotEqual(less.resolvedLemma?.lowercased(), "les", "less 不得误映射为 les")
+        XCTAssertFalse(less.packPrimaryMeaning.contains("发射脱离系统"), "less 不得被 les 缩写投毒：\(less.packPrimaryMeaning)")
+        XCTAssertTrue(less.packPrimaryMeaning.contains("较少"), "less 应保留「较少」，实际=\(less.packPrimaryMeaning)")
+    }
+
+    func testContextAlignmentWordBoundaryAndMathFormulaPreservation() async throws {
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+        await dict.prewarmAsync()
+
+        // 1) "narrow" 不得子串误触发 "row" 计算机表格聚类
+        let tableMatch = try XCTUnwrap(dict.lookup(wordOrPhrase: "table", pack: .general))
+        let narrowAligned = ContextualWordAligner.alignWord(
+            rawWord: "table",
+            inSentence: "A narrow wooden table stood near the quiet wall.",
+            sentenceTranslation: nil,
+            dictionaryMatch: tableMatch,
+            pack: .general
+        )
+        XCTAssertFalse(narrowAligned.contains("表格"), "narrow 不得按子串触发 'row' 导致 table 误对齐为「表格」：\(narrowAligned)")
+
+        // 2) "The data stream is stored in a memory bank." 中 bank 必须对齐存储/金融而非河岸
+        let bankMatch = try XCTUnwrap(dict.lookup(wordOrPhrase: "bank", pack: .general))
+        let memoryBankAligned = ContextualWordAligner.alignWord(
+            rawWord: "bank",
+            inSentence: "The data stream is stored in a memory bank.",
+            sentenceTranslation: nil,
+            dictionaryMatch: bankMatch,
+            pack: .general
+        )
+        XCTAssertFalse(memoryBankAligned.contains("河岸") || memoryBankAligned.contains("堤"), "memory bank 不得被 stream 误导为河岸：\(memoryBankAligned)")
+        XCTAssertTrue(
+            memoryBankAligned.contains("存储") || memoryBankAligned.contains("银行"),
+            "memory bank 应对齐存储或金融义项，实际=\(memoryBankAligned)"
+        )
+
+        // 3) 数学公式运算符完整保留
+        let mathSentence = "Let f(x) = x^2 + 1 for x > 0."
+        let mathOffline = ContextualWordAligner.translateOfflineContextually(
+            text: mathSentence,
+            contextText: mathSentence,
+            pack: .stem,
+            dictionaryService: dict
+        )
+        for op in ["=", "^", "+", ">"] {
+            XCTAssertTrue(mathOffline.translation.contains(op), "数学公式译文必须完整保留 '\(op)'，实际=\(mathOffline.translation)")
+        }
+    }
+
+    func testUnrecordedPhraseSelectionPreservesOfflineContextualTranslation() async throws {
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = UserDatabaseStore(databaseURL: tempDir.appendingPathComponent("r2_phrase_guard.sqlite"))
+        let model = PrototypeWorkspaceModel(
+            databaseStore: db,
+            assetsDirectory: tempDir.appendingPathComponent("Assets", isDirectory: true),
+            shouldLoadDefaults: false
+        )
+        await model.dictionaryService.prewarmAsync()
+
+        let sentence = "The afternoon sun slanted across the wooden desk."
+        let range = UTF16Range(location: 0, length: ("wooden desk" as NSString).length)
+        model.activeSelection = PrototypeTextSelection(
+            selectionRevision: 7,
+            documentFingerprint: "r2-unrecorded-phrase",
+            pageIndex: 0,
+            granularity: .phrase,
+            selectedNormalizedText: "wooden desk",
+            selectedReadingText: "wooden desk",
+            normalizedRange: range,
+            readingRanges: [range],
+            pageBounds: [],
+            contextSentence: sentence,
+            surroundingParagraph: sentence,
+            sourceKind: .nativePDF
+        )
+
+        await model.translateCurrentSelection()
+        let result = try XCTUnwrap(model.translationResult)
+        XCTAssertNotEqual(result.primaryTranslation.lowercased(), "wooden desk", "未收录短语选区不得被英文原文覆盖")
+        XCTAssertTrue(
+            result.primaryTranslation.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) },
+            "未收录短语应保留离线语境中文译文，实际=\(result.primaryTranslation)"
+        )
+        XCTAssertTrue(
+            result.primaryTranslation.contains("木") || result.primaryTranslation.contains("书桌"),
+            "未收录短语 'wooden desk' 应产出有效中文拼接译文，实际=\(result.primaryTranslation)"
+        )
+
+        await model.shutdownForTeardown()
+    }
 }

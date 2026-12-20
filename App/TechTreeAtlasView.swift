@@ -164,7 +164,6 @@ public struct TechTreeAtlasView: View {
                 },
                 onClose: { showImportWizard = false }
             )
-            .atelierSheetSurface(showsTopAccentBar: true)
         }
         .alert("重置当前科技树进度", isPresented: $showResetConfirm) {
             Button("确认清空", role: .destructive) {
@@ -649,6 +648,27 @@ public struct TechTreeAtlasView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("techtree.zoomInBtn")
+
+                let overviewShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                Button {
+                    withAnimation(YuewenMotion.fluidMorph) {
+                        fitOverviewToSingleScreen(viewport: size)
+                    }
+                } label: {
+                    Text("全景一屏")
+                        .font(YuewenFonts.humanistUI(size: 10.5, weight: .semibold))
+                        .foregroundStyle(fg)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            overviewShape
+                                .fill(isDark ? YuewenAtelierTokens.deepForestGround.opacity(0.65) : YuewenAtelierTokens.warmApricotMuted.opacity(0.75))
+                                .overlay(overviewShape.strokeBorder(YuewenAtelierTokens.emeraldSpineBorder.opacity(0.75), lineWidth: 0.85))
+                        )
+                        .contentShape(overviewShape)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("techtree.fitOverviewBtn")
             }
         }
         .padding(.horizontal, 12)
@@ -1004,6 +1024,34 @@ public struct TechTreeAtlasView: View {
 
     private func fitToCanvas(viewport: CGSize) {
         guard let snapshot = layoutSnapshot, viewport.width > 60, viewport.height > 60 else { return }
+        let sx = (viewport.width - 28) / max(1, snapshot.canvasSize.width)
+        let sy = (viewport.height - 28) / max(1, snapshot.canvasSize.height)
+        let fullFit = min(sx, sy)
+
+        let fitScale: CGFloat
+        if fullFit >= 0.44 {
+            fitScale = min(1.0, fullFit)
+        } else {
+            let axisFit = (snapshot.direction == .leftToRight) ? sx : sy
+            fitScale = max(0.44, min(1.0, axisFit))
+        }
+
+        zoomScale = fitScale
+        let scaledW = snapshot.canvasSize.width * fitScale
+        let scaledH = snapshot.canvasSize.height * fitScale
+
+        let offsetX: CGFloat = (scaledW <= viewport.width - 16 || snapshot.direction == .leftToRight)
+            ? (viewport.width - scaledW) * 0.5
+            : 12
+        let offsetY: CGFloat = (scaledH <= viewport.height - 16)
+            ? (viewport.height - scaledH) * 0.5
+            : 10
+
+        panOffset = CGSize(width: offsetX, height: offsetY)
+    }
+
+    private func fitOverviewToSingleScreen(viewport: CGSize) {
+        guard let snapshot = layoutSnapshot, viewport.width > 60, viewport.height > 60 else { return }
         let sx = (viewport.width - 40) / max(1, snapshot.canvasSize.width)
         let sy = (viewport.height - 40) / max(1, snapshot.canvasSize.height)
         let fitScale = max(0.22, min(1.0, min(sx, sy)))
@@ -1220,26 +1268,40 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
 
             if isUpstream {
                 edgeColor = YuewenAtelierTokens.vermilionAmber
-                lineWidth = 2.6
+                lineWidth = 4.6
                 dash = []
             } else if isDownstream {
-                edgeColor = Color(hexString: "#33A271")
-                lineWidth = 2.4
+                edgeColor = Color(hexString: "#52B788")
+                lineWidth = 4.2
                 dash = []
             } else if bothMastered {
-                edgeColor = Color(hexString: "#33A271").opacity(matchesDomain ? 0.78 : 0.14)
-                lineWidth = 1.9
+                edgeColor = Color(hexString: "#52B788").opacity(matchesDomain ? 0.85 : 0.22)
+                lineWidth = 3.4
                 dash = []
             } else if hasFocus {
-                edgeColor = (isDark ? YuewenAtelierTokens.warmApricotMuted : YuewenAtelierTokens.deepAtelierEmerald)
-                    .opacity(matchesDomain ? 0.16 : 0.05)
-                lineWidth = 1.0
-                dash = edge.isCrossDomain ? [4, 4] : []
+                edgeColor = (isDark ? Color(hexString: "#52B788") : YuewenAtelierTokens.deepAtelierEmerald)
+                    .opacity(matchesDomain ? 0.26 : 0.08)
+                lineWidth = 2.0
+                dash = edge.isCrossDomain ? [6, 5] : []
             } else {
-                edgeColor = (isDark ? YuewenAtelierTokens.emeraldSpineBorder : YuewenAtelierTokens.deepAtelierEmerald)
-                    .opacity(matchesDomain ? (edge.isCrossDomain ? 0.42 : 0.56) : 0.09)
-                lineWidth = edge.isCrossDomain ? 1.15 : 1.35
-                dash = edge.isCrossDomain ? [5, 4] : []
+                let isAvailableFrontier = masteredIDs.contains(edge.fromID)
+                    || (graph.node(for: edge.fromID)?.prerequisiteIDs.isEmpty == true)
+                if edge.isCrossDomain {
+                    edgeColor = YuewenAtelierTokens.vermilionAmber
+                        .opacity(matchesDomain ? 0.44 : 0.14)
+                    lineWidth = 2.8
+                    dash = [8, 6]
+                } else if isAvailableFrontier {
+                    edgeColor = Color(hexString: "#52B788")
+                        .opacity(matchesDomain ? 0.56 : 0.16)
+                    lineWidth = 3.2
+                    dash = []
+                } else {
+                    edgeColor = (isDark ? Color(hexString: "#74C69D") : YuewenAtelierTokens.deepAtelierEmerald)
+                        .opacity(matchesDomain ? 0.34 : 0.10)
+                    lineWidth = 2.8
+                    dash = []
+                }
             }
 
             var path = Path()
@@ -1253,7 +1315,7 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
             if len > 0.1 {
                 let ux = tangent.x / len
                 let uy = tangent.y / len
-                let arrowLen: CGFloat = (isUpstream || isDownstream) ? 7.5 : 5.5
+                let arrowLen: CGFloat = (isUpstream || isDownstream) ? 12.5 : 9.5
                 let p1 = CGPoint(
                     x: edge.toPoint.x - ux * arrowLen + uy * (arrowLen * 0.45),
                     y: edge.toPoint.y - uy * arrowLen - ux * (arrowLen * 0.45)
@@ -1415,6 +1477,8 @@ private struct TechTreeImportWizardSheet: View {
     @State private var showFilePicker: Bool = false
     @State private var isImporting: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
+
     private static let allowedImportTypes: [UTType] = {
         var types: [UTType] = [.json, .commaSeparatedText, .xml, .plainText]
         if let opml = UTType(filenameExtension: "opml") { types.append(opml) }
@@ -1423,7 +1487,41 @@ private struct TechTreeImportWizardSheet: View {
     }()
 
     var body: some View {
-        NavigationStack {
+        let isDark = (colorScheme == .dark)
+        let titleColor = isDark ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.deepAtelierEmerald
+
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                importChamferButton(
+                    title: "关闭",
+                    icon: "xmark",
+                    primary: false,
+                    identifier: "techtree.import.closeBtn"
+                ) {
+                    onClose()
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(spacing: 1) {
+                    Text("导入学习科技树")
+                        .font(YuewenFonts.displaySerif(size: 16, bold: true))
+                        .foregroundStyle(titleColor)
+                    Text("JSON · CSV · OPML · MARKDOWN")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                }
+
+                Spacer(minLength: 8)
+
+                YuewenBadge(selectedFormatHint.displayName, tint: YuewenAtelierTokens.vermilionAmber, filled: false)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            SwissRule(axis: .horizontal, weight: 0.9, color: YuewenTheme.Colors.hairlineBorder)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     YuewenAtelierSectionCard(
@@ -1434,23 +1532,28 @@ private struct TechTreeImportWizardSheet: View {
                     ) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 8) {
-                                Button {
+                                importChamferButton(
+                                    title: "从文件导入 (.json/.csv/.opml/.md)",
+                                    icon: "doc.badge.plus",
+                                    primary: true,
+                                    identifier: "techtree.import.fileBtn"
+                                ) {
                                     showFilePicker = true
-                                } label: {
-                                    Label("从文件导入 (.json/.csv/.opml/.md)", systemImage: "doc.badge.plus")
                                 }
-                                .buttonStyle(SwissButtonStyle(.primary, compact: true))
-                                .accessibilityIdentifier("techtree.import.fileBtn")
 
                                 Spacer()
 
-                                Button("粘贴剪贴板") {
+                                importChamferButton(
+                                    title: "粘贴剪贴板",
+                                    icon: "doc.on.clipboard",
+                                    primary: false,
+                                    identifier: "techtree.import.pasteBtn"
+                                ) {
                                     if let clip = UIPasteboard.general.string, !clip.isEmpty {
                                         rawOutlineText = clip
                                         runLocalValidationPreview()
                                     }
                                 }
-                                .buttonStyle(SwissButtonStyle(.outline, compact: true))
                             }
 
                             Text("快速填充示范模板（也可直接编辑下方文本）：")
@@ -1504,20 +1607,26 @@ private struct TechTreeImportWizardSheet: View {
                                 .accessibilityIdentifier("techtree.import.textEditor")
 
                             HStack(spacing: 10) {
-                                Button("校验与预览") {
+                                importChamferButton(
+                                    title: "校验与预览",
+                                    icon: "checkmark.shield",
+                                    primary: false,
+                                    identifier: "techtree.import.previewBtn"
+                                ) {
                                     runLocalValidationPreview()
                                 }
-                                .buttonStyle(SwissButtonStyle(.outline, compact: true))
-                                .accessibilityIdentifier("techtree.import.previewBtn")
 
                                 Spacer()
 
-                                Button(isImporting ? "正在导入…" : "确认导入并切换星图") {
+                                importChamferButton(
+                                    title: isImporting ? "正在导入…" : "确认导入并切换星图",
+                                    icon: "arrow.down.doc.fill",
+                                    primary: true,
+                                    disabled: isImporting,
+                                    identifier: "techtree.import.confirmBtn"
+                                ) {
                                     Task { await performImportFromEditor() }
                                 }
-                                .buttonStyle(SwissButtonStyle(.primary, compact: true))
-                                .disabled(isImporting)
-                                .accessibilityIdentifier("techtree.import.confirmBtn")
                             }
                         }
                     }
@@ -1564,15 +1673,9 @@ private struct TechTreeImportWizardSheet: View {
                 }
                 .padding(16)
             }
-            .navigationTitle("导入学习科技树")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { onClose() }
-                        .accessibilityIdentifier("techtree.import.closeBtn")
-                }
-            }
+            .scrollContentBackground(.hidden)
         }
+        .atelierSheetSurface(showsTopAccentBar: true)
         .fileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: Self.allowedImportTypes,
@@ -1609,9 +1712,59 @@ private struct TechTreeImportWizardSheet: View {
         }
     }
 
+    private func importChamferButton(
+        title: String,
+        icon: String,
+        primary: Bool,
+        disabled: Bool = false,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isDark = (colorScheme == .dark)
+        let shape = ArchitecturalChamferShape(
+            topLeading: 1,
+            topTrailing: YuewenMath.fib8,
+            bottomTrailing: 1,
+            bottomLeading: YuewenMath.fib5
+        )
+        let fillColor: Color = primary
+            ? YuewenAtelierTokens.vermilionAmber
+            : (isDark ? YuewenAtelierTokens.deepAtelierEmerald : YuewenAtelierTokens.warmApricotMuted.opacity(0.75))
+        let strokeColor: Color = primary
+            ? YuewenAtelierTokens.warmApricotPaper.opacity(0.50)
+            : YuewenAtelierTokens.emeraldSpineBorder.opacity(0.85)
+        let fgColor: Color = primary
+            ? YuewenAtelierTokens.warmApricotPaper
+            : (isDark ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.deepAtelierEmerald)
+
+        return Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(primary ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.vermilionAmber)
+                Text(title)
+                    .font(YuewenFonts.humanistUI(size: 12, weight: primary ? .bold : .semibold))
+                    .foregroundStyle(fgColor)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7.5)
+            .background(
+                shape
+                    .fill(fillColor)
+                    .overlay(shape.strokeBorder(strokeColor, lineWidth: 0.95))
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1.0)
+        .accessibilityIdentifier(identifier)
+    }
+
     private func templateFillButton(_ title: String, format: TechTreeImportFormat, template: String) -> some View {
         let active = (selectedFormatHint == format)
-        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+        let shape = ArchitecturalChamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
         return Button {
             selectedFormatHint = format
             rawOutlineText = template
@@ -1620,6 +1773,7 @@ private struct TechTreeImportWizardSheet: View {
             Text(title)
                 .font(YuewenFonts.humanistUI(size: 11.5, weight: active ? .bold : .medium))
                 .foregroundStyle(active ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
+                .lineLimit(1)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
                 .background(
@@ -1627,6 +1781,7 @@ private struct TechTreeImportWizardSheet: View {
                         .fill(active ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil)
                         .overlay(shape.strokeBorder(active ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
                 )
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("techtree.import.sample.\(format.rawValue)")

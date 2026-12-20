@@ -142,18 +142,22 @@ public struct TechTreeOutlineImporter: Sendable {
             .filter { !$0.isEmpty }
 
         if let first = nonEmptyLines.first {
-            if first.hasPrefix("#") || first.hasPrefix("- ") || first.hasPrefix("* ") || first.hasPrefix("+ ") {
+            if isMarkdownOutlineLine(first) {
                 return .markdown
             }
-            if first.contains(",") {
-                let headerTokens = first.split(separator: ",").map {
+            if let delimiter = detectDelimitedHeaderSeparator(first) {
+                let headerTokens = first.split(separator: delimiter).map {
                     $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t")).lowercased()
                 }
-                if headerTokens.contains(where: { ["title", "name", "id", "标题", "节点"].contains($0) }) {
+                let knownHeaders: Set<String> = [
+                    "title", "name", "node_title", "id", "node_id", "identifier",
+                    "标题", "节点", "节点名称", "编号"
+                ]
+                if headerTokens.contains(where: { knownHeaders.contains($0) }) {
                     return .csv
                 }
             }
-            if nonEmptyLines.contains(where: { $0.hasPrefix("#") || $0.hasPrefix("- ") || $0.hasPrefix("* ") }) {
+            if nonEmptyLines.contains(where: { isMarkdownOutlineLine($0) }) {
                 return .markdown
             }
         }
@@ -176,16 +180,17 @@ public struct TechTreeOutlineImporter: Sendable {
             throw TechTreeImportError.unsupportedOrUnrecognizedFormat(hint: fileNameHint)
         }
 
-        let inferredTitle = graphTitle ?? Self.cleanTitleFromFileName(fileNameHint)
+        let explicitTitle = Self.normalizedNonEmpty(graphTitle)
+        let fallbackTitle = Self.cleanTitleFromFileName(fileNameHint)
         switch format {
         case .json:
-            return try parseJSON(data: data, graphID: graphID, graphTitle: inferredTitle)
+            return try parseJSONInternal(data: data, graphID: graphID, explicitGraphTitle: explicitTitle, fallbackTitle: fallbackTitle)
         case .csv:
-            return try parseCSV(data: data, graphID: graphID, graphTitle: inferredTitle)
+            return try parseCSVInternal(data: data, graphID: graphID, explicitGraphTitle: explicitTitle, fallbackTitle: fallbackTitle)
         case .opml:
-            return try parseOPML(data: data, graphID: graphID, graphTitle: inferredTitle)
+            return try parseOPMLInternal(data: data, graphID: graphID, explicitGraphTitle: explicitTitle, fallbackTitle: fallbackTitle)
         case .markdown:
-            return try parseMarkdown(data: data, graphID: graphID, graphTitle: inferredTitle)
+            return try parseMarkdownInternal(data: data, graphID: graphID, explicitGraphTitle: explicitTitle, fallbackTitle: fallbackTitle)
         }
     }
 
@@ -195,6 +200,20 @@ public struct TechTreeOutlineImporter: Sendable {
         data: Data,
         graphID: String? = nil,
         graphTitle: String? = nil
+    ) throws -> TechTreeImportResult {
+        try parseJSONInternal(
+            data: data,
+            graphID: graphID,
+            explicitGraphTitle: Self.normalizedNonEmpty(graphTitle),
+            fallbackTitle: nil
+        )
+    }
+
+    private func parseJSONInternal(
+        data: Data,
+        graphID: String?,
+        explicitGraphTitle: String?,
+        fallbackTitle: String?
     ) throws -> TechTreeImportResult {
         guard !data.isEmpty else { throw TechTreeImportError.emptyInput }
         guard let text = decodeUTF8StrippingBOM(from: data),
@@ -216,7 +235,7 @@ public struct TechTreeOutlineImporter: Sendable {
         }
 
         var resolvedGraphID = graphID
-        var resolvedTitle = graphTitle
+        var resolvedTitle = explicitGraphTitle
         var resolvedSubtitle = "用户导入 JSON 科技树"
         let rawNodeObjects: [[String: Any]]
 
@@ -320,17 +339,31 @@ public struct TechTreeOutlineImporter: Sendable {
             drafts: drafts,
             format: .json,
             graphID: resolvedGraphID,
-            graphTitle: resolvedTitle ?? "导入的 JSON 科技树",
+            graphTitle: resolvedTitle ?? fallbackTitle ?? "导入的 JSON 科技树",
             graphSubtitle: resolvedSubtitle
         )
     }
 
-    // MARK: - 2. CSV 解析
+    // MARK: - 2. CSV / TSV 解析
 
     public func parseCSV(
         data: Data,
         graphID: String? = nil,
         graphTitle: String? = nil
+    ) throws -> TechTreeImportResult {
+        try parseCSVInternal(
+            data: data,
+            graphID: graphID,
+            explicitGraphTitle: Self.normalizedNonEmpty(graphTitle),
+            fallbackTitle: nil
+        )
+    }
+
+    private func parseCSVInternal(
+        data: Data,
+        graphID: String?,
+        explicitGraphTitle: String?,
+        fallbackTitle: String?
     ) throws -> TechTreeImportResult {
         guard !data.isEmpty else { throw TechTreeImportError.emptyInput }
         guard let text = decodeUTF8StrippingBOM(from: data) else {
@@ -340,7 +373,15 @@ public struct TechTreeOutlineImporter: Sendable {
             throw TechTreeImportError.emptyInput
         }
 
-        let rows = try parseRFC4180CSVRows(text)
+        let firstNonEmpty = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .first
+            .map(String.init) ?? ""
+        let delimiter = detectDelimitedHeaderSeparator(firstNonEmpty) ?? ","
+
+        let rows = try parseRFC4180CSVRows(text, delimiter: delimiter)
             .filter { row in row.fields.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
 
         guard let headerRow = rows.first else {
@@ -435,7 +476,7 @@ public struct TechTreeOutlineImporter: Sendable {
             drafts: drafts,
             format: .csv,
             graphID: graphID,
-            graphTitle: graphTitle ?? "导入的 CSV 科技树",
+            graphTitle: explicitGraphTitle ?? fallbackTitle ?? "导入的 CSV 科技树",
             graphSubtitle: "CSV 表格导入 · \(drafts.count) 个知识节点"
         )
     }
@@ -446,6 +487,20 @@ public struct TechTreeOutlineImporter: Sendable {
         data: Data,
         graphID: String? = nil,
         graphTitle: String? = nil
+    ) throws -> TechTreeImportResult {
+        try parseOPMLInternal(
+            data: data,
+            graphID: graphID,
+            explicitGraphTitle: Self.normalizedNonEmpty(graphTitle),
+            fallbackTitle: nil
+        )
+    }
+
+    private func parseOPMLInternal(
+        data: Data,
+        graphID: String?,
+        explicitGraphTitle: String?,
+        fallbackTitle: String?
     ) throws -> TechTreeImportResult {
         guard !data.isEmpty else { throw TechTreeImportError.emptyInput }
         guard let text = decodeUTF8StrippingBOM(from: data),
@@ -458,6 +513,10 @@ public struct TechTreeOutlineImporter: Sendable {
         parser.delegate = delegate
         let success = parser.parse()
 
+        if let validationFailure = delegate.validationFailure {
+            throw validationFailure
+        }
+
         if !success || delegate.parseError != nil {
             let errLine = parser.lineNumber > 0 ? parser.lineNumber : nil
             let detail = delegate.parseError?.localizedDescription
@@ -466,16 +525,13 @@ public struct TechTreeOutlineImporter: Sendable {
             throw TechTreeImportError.invalidSyntax(format: .opml, line: errLine, detail: detail)
         }
 
-        if let validationFailure = delegate.validationFailure {
-            throw validationFailure
-        }
-
         guard !delegate.drafts.isEmpty else {
             throw TechTreeImportError.emptyInput
         }
 
-        let resolvedTitle = graphTitle
-            ?? (delegate.headTitle?.isEmpty == false ? delegate.headTitle : nil)
+        let resolvedTitle = explicitGraphTitle
+            ?? Self.normalizedNonEmpty(delegate.headTitle)
+            ?? fallbackTitle
             ?? "导入的 OPML 科技树"
 
         return try finalizeTwoPass(
@@ -494,6 +550,20 @@ public struct TechTreeOutlineImporter: Sendable {
         graphID: String? = nil,
         graphTitle: String? = nil
     ) throws -> TechTreeImportResult {
+        try parseMarkdownInternal(
+            data: data,
+            graphID: graphID,
+            explicitGraphTitle: Self.normalizedNonEmpty(graphTitle),
+            fallbackTitle: nil
+        )
+    }
+
+    private func parseMarkdownInternal(
+        data: Data,
+        graphID: String?,
+        explicitGraphTitle: String?,
+        fallbackTitle: String?
+    ) throws -> TechTreeImportResult {
         guard !data.isEmpty else { throw TechTreeImportError.emptyInput }
         guard let text = decodeUTF8StrippingBOM(from: data) else {
             throw TechTreeImportError.invalidUTF8
@@ -502,14 +572,21 @@ public struct TechTreeOutlineImporter: Sendable {
             throw TechTreeImportError.emptyInput
         }
 
-        let lines = text.components(separatedBy: .newlines)
-        var drafts: [DraftNode] = []
+        let normalizedText = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalizedText.components(separatedBy: "\n")
 
-        // 栈元素：(draftIndex, kindPriority)
-        // kindPriority: 标题 1...6；列表项 100 + indentLevel
-        var hierarchyStack: [(draftIndex: Int, priority: Int)] = []
+        struct ParsedMarkdownEntry {
+            let lineNumber: Int
+            let isHeading: Bool
+            let headingLevel: Int?
+            let priority: Int
+            let meta: MarkdownInlineMeta
+        }
+
+        var entries: [ParsedMarkdownEntry] = []
         var inCodeFence = false
-        var detectedDocTitle: String?
 
         for (zeroBasedIdx, rawLine) in lines.enumerated() {
             let lineNumber = zeroBasedIdx + 1
@@ -522,24 +599,27 @@ public struct TechTreeOutlineImporter: Sendable {
             if inCodeFence || trimmed.isEmpty { continue }
             if trimmed == "---" || trimmed == "***" || trimmed == "___" { continue }
 
-            var nodePriority: Int?
-            var rawPayload: String?
+            let isHeading: Bool
+            let headingLevel: Int?
+            let nodePriority: Int
+            let payload: String
 
             if let heading = parseMarkdownHeading(trimmed) {
+                isHeading = true
+                headingLevel = heading.level
                 nodePriority = heading.level // 1...6
-                rawPayload = heading.content
+                payload = heading.content
             } else if let listItem = parseMarkdownListItem(rawLine) {
+                isHeading = false
+                headingLevel = nil
                 nodePriority = 100 + listItem.indentUnits
-                rawPayload = listItem.content
-            }
-
-            guard let priority = nodePriority, let payload = rawPayload else {
+                payload = listItem.content
+            } else {
                 continue
             }
 
             let meta = extractMarkdownInlineMetadata(from: payload)
-            let cleanTitle = meta.cleanTitle
-            if cleanTitle.isEmpty {
+            if meta.cleanTitle.isEmpty {
                 throw TechTreeImportError.missingRequiredField(
                     format: .markdown,
                     line: lineNumber,
@@ -548,11 +628,42 @@ public struct TechTreeOutlineImporter: Sendable {
                 )
             }
 
-            if detectedDocTitle == nil, priority == 1 {
-                detectedDocTitle = cleanTitle
-            }
+            entries.append(
+                ParsedMarkdownEntry(
+                    lineNumber: lineNumber,
+                    isHeading: isHeading,
+                    headingLevel: headingLevel,
+                    priority: nodePriority,
+                    meta: meta
+                )
+            )
+        }
 
-            while let top = hierarchyStack.last, top.priority >= priority {
+        guard !entries.isEmpty else {
+            throw TechTreeImportError.emptyInput
+        }
+
+        var detectedDocTitle: String?
+        let h1Count = entries.filter { $0.headingLevel == 1 }.count
+        var startEntryIndex = 0
+        if h1Count == 1,
+           entries.count > 1,
+           let first = entries.first,
+           first.headingLevel == 1,
+           !first.meta.hasAnyInlineTag {
+            detectedDocTitle = first.meta.cleanTitle
+            startEntryIndex = 1
+        } else if let firstH1 = entries.first(where: { $0.headingLevel == 1 }) {
+            detectedDocTitle = firstH1.meta.cleanTitle
+        }
+
+        var drafts: [DraftNode] = []
+        // 栈元素：(draftIndex, kindPriority)
+        // kindPriority: 标题 1...6；列表项 100 + indentLevel
+        var hierarchyStack: [(draftIndex: Int, priority: Int)] = []
+
+        for entry in entries[startEntryIndex...] {
+            while let top = hierarchyStack.last, top.priority >= entry.priority {
                 hierarchyStack.removeLast()
             }
             let parentDraftIndex = hierarchyStack.last?.draftIndex
@@ -561,23 +672,23 @@ public struct TechTreeOutlineImporter: Sendable {
 
             drafts.append(
                 DraftNode(
-                    lineNumber: lineNumber,
-                    explicitID: meta.explicitID,
-                    title: cleanTitle,
-                    subtitle: meta.subtitle ?? "",
-                    domainRaw: meta.domainRaw,
-                    tierRaw: meta.tierRaw,
-                    summary: meta.summary ?? "",
-                    concepts: meta.concepts,
-                    estimatedHours: meta.hours,
-                    explicitPrereqs: meta.prereqs,
+                    lineNumber: entry.lineNumber,
+                    explicitID: entry.meta.explicitID,
+                    title: entry.meta.cleanTitle,
+                    subtitle: entry.meta.subtitle ?? "",
+                    domainRaw: entry.meta.domainRaw,
+                    tierRaw: entry.meta.tierRaw,
+                    summary: entry.meta.summary ?? "",
+                    concepts: entry.meta.concepts,
+                    estimatedHours: entry.meta.hours,
+                    explicitPrereqs: entry.meta.prereqs,
                     implicitParentDraftIndex: parentDraftIndex,
                     depthHint: depthHint,
-                    isMilestone: meta.isMilestone,
+                    isMilestone: entry.meta.isMilestone,
                     customOrder: (newIndex + 1) * 10
                 )
             )
-            hierarchyStack.append((draftIndex: newIndex, priority: priority))
+            hierarchyStack.append((draftIndex: newIndex, priority: entry.priority))
         }
 
         guard !drafts.isEmpty else {
@@ -588,7 +699,7 @@ public struct TechTreeOutlineImporter: Sendable {
             drafts: drafts,
             format: .markdown,
             graphID: graphID,
-            graphTitle: graphTitle ?? detectedDocTitle ?? "导入的 Markdown 科技树",
+            graphTitle: explicitGraphTitle ?? Self.normalizedNonEmpty(detectedDocTitle) ?? fallbackTitle ?? "导入的 Markdown 科技树",
             graphSubtitle: "Markdown 大纲导入 · \(drafts.count) 个知识节点"
         )
     }
@@ -820,6 +931,7 @@ public struct TechTreeOutlineImporter: Sendable {
         let hours: Int?
         let prereqs: [String]
         let isMilestone: Bool?
+        let hasAnyInlineTag: Bool
     }
 
     private func decodeUTF8StrippingBOM(from data: Data) -> String? {
@@ -830,6 +942,35 @@ public struct TechTreeOutlineImporter: Sendable {
             text.removeFirst()
         }
         return text
+    }
+
+    private static func normalizedNonEmpty(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func isMarkdownOutlineLine(_ trimmedLine: String) -> Bool {
+        if parseMarkdownHeading(trimmedLine) != nil { return true }
+        return parseMarkdownListItem(trimmedLine) != nil
+    }
+
+    private func detectDelimitedHeaderSeparator(_ headerLine: String) -> Character? {
+        var inQuotes = false
+        var hasComma = false
+        var hasTab = false
+        for ch in headerLine {
+            if ch == "\"" {
+                inQuotes.toggle()
+            } else if !inQuotes {
+                if ch == "," { hasComma = true }
+                else if ch == "\t" { hasTab = true }
+            }
+        }
+        if hasComma { return "," }
+        if hasTab { return "\t" }
+        return nil
     }
 
     private static func cleanTitleFromFileName(_ hint: String?) -> String? {
@@ -1011,7 +1152,7 @@ public struct TechTreeOutlineImporter: Sendable {
             .filter { !$0.isEmpty }
     }
 
-    private func parseRFC4180CSVRows(_ text: String) throws -> [CSVRow] {
+    private func parseRFC4180CSVRows(_ text: String, delimiter: Character = ",") throws -> [CSVRow] {
         var rows: [CSVRow] = []
         var currentRow: [String] = []
         var currentField = ""
@@ -1043,7 +1184,7 @@ public struct TechTreeOutlineImporter: Sendable {
                     } else {
                         currentField.append(ch)
                     }
-                } else if ch == "," {
+                } else if ch == delimiter {
                     currentRow.append(currentField)
                     currentField = ""
                 } else if ch == "\r" {
@@ -1223,7 +1364,16 @@ public struct TechTreeOutlineImporter: Sendable {
             concepts: concepts,
             hours: hours,
             prereqs: prereqs,
-            isMilestone: isMilestone
+            isMilestone: isMilestone,
+            hasAnyInlineTag: explicitID != nil
+                || subtitle != nil
+                || domainRaw != nil
+                || tierRaw != nil
+                || summary != nil
+                || !concepts.isEmpty
+                || hours != nil
+                || !prereqs.isEmpty
+                || isMilestone != nil
         )
     }
 

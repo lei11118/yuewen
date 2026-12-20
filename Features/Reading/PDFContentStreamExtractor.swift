@@ -31,8 +31,25 @@ public enum PDFContentStreamExtractor {
         var rootResources: CGPDFDictionaryRef?
         CGPDFDictionaryGetDictionary(pageDict, "Resources", &rootResources)
 
-        // CoreGraphics 标准绘制矩阵：精确处理非零 /MediaBox 原点与 /Rotate (0/90/180/270)
-        let pageTransform = cgPage.getDrawingTransform(.mediaBox, rect: pageBounds, rotate: 0, preserveAspectRatio: true)
+        // 对齐至未旋转的 /MediaBox 原生空间（与 PDFPage.bounds(for: .mediaBox)、PDFSelection.bounds(for:) 及 PageCoordinateTransform 一致）
+        let mediaBox = cgPage.getBoxRect(.mediaBox).standardized
+        let pageTransform: CGAffineTransform
+        if mediaBox.width > 0.5, mediaBox.height > 0.5,
+           abs(pageBounds.width - mediaBox.width) > 0.01
+            || abs(pageBounds.height - mediaBox.height) > 0.01
+            || abs(pageBounds.minX - mediaBox.minX) > 0.01
+            || abs(pageBounds.minY - mediaBox.minY) > 0.01 {
+            let sx = pageBounds.width / mediaBox.width
+            let sy = pageBounds.height / mediaBox.height
+            pageTransform = CGAffineTransform(
+                a: sx, b: 0,
+                c: 0, d: sy,
+                tx: pageBounds.minX - mediaBox.minX * sx,
+                ty: pageBounds.minY - mediaBox.minY * sy
+            )
+        } else {
+            pageTransform = .identity
+        }
 
         let context = StreamScanContext(
             pageIndex: pageIndex,
@@ -41,8 +58,10 @@ public enum PDFContentStreamExtractor {
         )
 
         let rootStream = CGPDFContentStreamCreateWithPage(cgPage)
+        defer { CGPDFContentStreamRelease(rootStream) }
         let unmanaged = Unmanaged.passUnretained(context).toOpaque()
         let scanner = CGPDFScannerCreate(rootStream, SharedOperatorTable.table, unmanaged)
+        defer { CGPDFScannerRelease(scanner) }
 
         CGPDFScannerScan(scanner)
         context.finishPage()
@@ -53,14 +72,9 @@ public enum PDFContentStreamExtractor {
         )
     }
 
-    /// 若仅持有 `CGPDFPage` 而无 `PDFPage`，按 PDF `/MediaBox` 与 `/Rotate` 推导标准左下角原点矩形。
+    /// 若仅持有 `CGPDFPage` 而无 `PDFPage`，返回与 `PDFPage.bounds(for: .mediaBox)` 一致的未旋转 `/MediaBox` 矩形。
     public static func canonicalPageBounds(for cgPage: CGPDFPage) -> CGRect {
-        let mediaBox = cgPage.getBoxRect(.mediaBox).standardized
-        let angle = ((cgPage.rotationAngle % 360) + 360) % 360
-        if angle == 90 || angle == 270 {
-            return CGRect(x: mediaBox.minX, y: mediaBox.minY, width: mediaBox.height, height: mediaBox.width)
-        }
-        return mediaBox
+        cgPage.getBoxRect(.mediaBox).standardized
     }
 }
 
@@ -579,9 +593,11 @@ private final class StreamScanContext {
         guard let effectiveRes = resourceStack.last else { return }
         let parentStream = CGPDFScannerGetContentStream(parentScanner)
         let formStream = CGPDFContentStreamCreateWithStream(xobjStream, effectiveRes, parentStream)
+        defer { CGPDFContentStreamRelease(formStream) }
 
         let unmanaged = Unmanaged.passUnretained(self).toOpaque()
         let subScanner = CGPDFScannerCreate(formStream, SharedOperatorTable.table, unmanaged)
+        defer { CGPDFScannerRelease(subScanner) }
         CGPDFScannerScan(subScanner)
     }
 
@@ -755,8 +771,14 @@ private final class PDFFontDecoder {
                 }
             }
         }
-        if resolvedSpaceW == nil, let w32 = widths[32], w32 > 40 {
-            resolvedSpaceW = w32
+        if resolvedSpaceW == nil && !isType0 {
+            let code32ToUni = toUnicodeMap[Self.packCMapKey(byteLength: 1, code: 32)]
+            let code32Enc = simpleEncodingMap[32]
+            let mappedNonSpace = (code32ToUni != nil && code32ToUni != " " && code32ToUni != "\u{00A0}")
+                || (code32Enc != nil && code32Enc != " " && code32Enc != "\u{00A0}")
+            if !mappedNonSpace, let w32 = widths[32], w32 > 40 {
+                resolvedSpaceW = w32
+            }
         }
         self.spaceWidthThousandths = resolvedSpaceW ?? 250.0
     }

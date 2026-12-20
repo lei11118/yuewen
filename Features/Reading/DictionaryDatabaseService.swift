@@ -7,7 +7,7 @@ private let dictSqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.
 /// 译文纯净度过滤器：严禁任何非翻译的语法说明、词性标签（n./v./形容词/介词）、提示语或残缺括号混入展示层。
 public enum TranslationSanitizer {
     private static let posRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "(?:(?<=^)|(?<=[\\s；;，,]))(?:n\\./v\\.|vt\\./vi\\.|vi\\./vt\\.|prop\\.n\\.|(?:noun|verb|adj|adv|prep|conj|pron|art|num|interj|int|aux|modal|abbr|prop|phr|vt|vi|pl|n|v|a)\\.)\\s*",
+        pattern: "(?:(?<=^)|(?<=[\\s；;，,]))(?:n\\./v\\.|vt\\./vi\\.|vi\\./vt\\.|prop\\.n\\.|vbl\\.(?:[a-z]+(?=[\\s\\p{Han}]))?|pl(?=\\s)|(?:noun|verb|adj|adv|prep|conj|pron|art|num|interj|int|aux|modal|abbr|prop|phr|vbl|vt|vi|pl|n|v|a)\\s*\\.|&(?=\\s|[a-z]{1,4}\\.))\\s*",
         options: [.caseInsensitive]
     )
     private static let bracketRegex: NSRegularExpression? = try? NSRegularExpression(
@@ -17,14 +17,18 @@ public enum TranslationSanitizer {
         pattern: "[（(][^()（）]{0,64}(?:此处指|文中指|语境指|复数|单数|过去式|过去分词|现在分词|第三人称|词形|非正式|简称|缩写|俗|旧|古|方|喻|常配|后接|需结合|可点|支持点按|查询|例句|常见于|名词|动词|形容词|副词|介词|连词|冠词|代词|固定搭配)[()（）]*"
     )
     private static let leadingLabelRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "^(?:(?:固定搭配|高频搭配|学术/数学|学术搭配|微积分核心|微积分法则|数学术语|物理科学|物理术语|金融术语|教育学术|高频学术|常见表达|常用搭配|已收藏词典释义|语境释义|全大写专名/简称|专有名词|机构或地理专名|抽象概念名词|性质修饰形容词|方式或程度副词|词项|复合表达|英文词汇)\\s*[·:：\\-—]?\\s*)+"
+        pattern: "^(?:(?:固定搭配|高频搭配|学术/数学|学术搭配|微积分核心|微积分法则|数学术语|物理科学|物理术语|金融术语|教育学术|高频学术|常见表达|常用搭配|已收藏词典释义|语境释义|全大写专名/简称|专有名词|机构或地理专名|抽象概念名词|性质修饰形容词|方式或程度副词|词项|复合表达|英文词汇|不定冠词|定冠词|介词|系动词|助动词|情态动词|否定词)\\s*[·:：\\-—]?\\s*)+"
+    )
+    private static let grammarNoteSegmentRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "(?:的(?:名词)?复数(?:形式|形)?$|的过去式(?:或过去分词)?(?:形式)?$|的过去分词(?:形式)?$|的现在分词(?:及动名词|形式)?$|的动名词(?:形式)?$|的比较级(?:形式)?$|的最高级(?:形式)?$|第[123一二三、]+人称.*(?:单数|复数|现在式|现在时|直说法)|的单数第[123一二三]人称)"
     )
 
     private static let grammarWords: Set<String> = [
         "名词", "动词", "及物动词", "不及物动词", "形容词", "副词", "介词", "连词", "冠词",
-        "不定冠词", "定冠词", "代词", "数词", "感叹词", "助动词", "情态动词", "专有名词",
-        "缩略语", "缩写", "短语", "固定搭配", "过去式", "过去分词", "现在分词", "复数",
-        "第三人称单数", "抽象名词", "性质形容词", "方式副词", "saved", "word", "prop."
+        "不定冠词", "定冠词", "系动词", "否定词", "代词", "数词", "感叹词", "助动词", "情态动词", "专有名词",
+        "缩略语", "缩写", "短语", "固定搭配", "过去式", "过去分词", "现在分词", "动名词", "复数",
+        "复数形式", "比较级形式", "最高级形式", "第三人称单数", "抽象名词", "性质形容词", "方式副词",
+        "saved", "word", "prop.", "vbl."
     ]
 
     private static let noiseSubstrings: [String] = [
@@ -59,13 +63,18 @@ public enum TranslationSanitizer {
         var result: [String] = []
         var seen = Set<String>()
         for item in rawPieces {
-            let clean = replacingMatches(posRegex, in: item, with: "")
+            var clean = replacingMatches(posRegex, in: item, with: "")
+            clean = replacingMatches(leadingLabelRegex, in: clean, with: "")
+            clean = clean
                 .replacingOccurrences(of: "(", with: "")
                 .replacingOccurrences(of: ")", with: "")
                 .replacingOccurrences(of: "（", with: "")
                 .replacingOccurrences(of: "）", with: "")
                 .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":：.、·•—-")))
             if clean.isEmpty || grammarWords.contains(clean.lowercased()) {
+                continue
+            }
+            if isPureGrammarNoteSegment(clean) {
                 continue
             }
             if noiseSubstrings.contains(where: { clean.contains($0) }) {
@@ -101,6 +110,12 @@ public enum TranslationSanitizer {
     /// 彻底禁用机械字母拼读假音译：未命中词库与词干还原的英文词安全保留原词，绝不编造伪汉字音译。
     public static func transliterateEnglishToken(_ token: String) -> String {
         token.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isPureGrammarNoteSegment(_ segment: String) -> Bool {
+        guard let regex = grammarNoteSegmentRegex else { return false }
+        let range = NSRange(location: 0, length: (segment as NSString).length)
+        return regex.firstMatch(in: segment, range: range) != nil
     }
 
     private static func replacingMatches(_ regex: NSRegularExpression?, in text: String, with replacement: String) -> String {
@@ -560,8 +575,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         }
 
         if let direct = queryEntryRowLocked(key: key) {
-            let lemma = queryLemmaLocked(form: key)
-            if let lemma, lemma != key, let lemmaRow = queryEntryRowLocked(key: lemma) {
+            if let (lemma, lemmaRow) = resolveValidatedLemmaLocked(for: key, direct: direct) {
                 return buildFusedInflectionMatchLocked(
                     key: key,
                     direct: direct,
@@ -573,34 +587,35 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
 
             let chosen = selectMeaning(from: direct, pack: pack)
             let senses = mergeCandidateSenses(primary: chosen, row: direct)
-            let general = TranslationSanitizer.pureTranslation(direct.g)
-            let collocations = queryCollocationsLocked(bases: [direct.w])
-            let primarySense = TranslationSanitizer.firstPrimarySense(from: chosen)
-            let secondary = Array(senses.filter { $0 != primarySense }.prefix(5))
-            let details = StructuredDictionaryDetails(
-                headword: direct.w,
-                lemma: nil,
-                inflectionRelation: nil,
-                phonetic: nil,
-                domainBadge: resolveDomainBadge(row: direct, pack: pack),
-                frequencyOrLevel: deriveFrequencyOrLevel(row: direct),
-                primarySense: primarySense.isEmpty ? chosen : primarySense,
-                secondarySenses: secondary,
-                collocations: collocations,
-                examplePairs: []
-            )
-            return DictionaryEntryMatch(
-                word: direct.w,
-                resolvedLemma: nil,
-                packPrimaryMeaning: chosen,
-                generalMeaning: general,
-                candidateSenses: senses,
-                structuredDetails: details
-            )
+            if !chosen.isEmpty || !senses.isEmpty {
+                let general = TranslationSanitizer.pureTranslation(direct.g)
+                let collocations = queryCollocationsLocked(bases: [direct.w])
+                let primarySense = TranslationSanitizer.firstPrimarySense(from: chosen)
+                let secondary = Array(senses.filter { $0 != primarySense }.prefix(5))
+                let details = StructuredDictionaryDetails(
+                    headword: direct.w,
+                    lemma: nil,
+                    inflectionRelation: nil,
+                    phonetic: nil,
+                    domainBadge: resolveDomainBadge(row: direct, pack: pack),
+                    frequencyOrLevel: deriveFrequencyOrLevel(row: direct),
+                    primarySense: primarySense.isEmpty ? chosen : primarySense,
+                    secondarySenses: secondary,
+                    collocations: collocations,
+                    examplePairs: []
+                )
+                return DictionaryEntryMatch(
+                    word: direct.w,
+                    resolvedLemma: nil,
+                    packPrimaryMeaning: chosen,
+                    generalMeaning: general,
+                    candidateSenses: senses,
+                    structuredDetails: details
+                )
+            }
         }
 
-        if let lemma = queryLemmaLocked(form: key),
-           let lemmaRow = queryEntryRowLocked(key: lemma) {
+        if let (lemma, lemmaRow) = resolveValidatedLemmaLocked(for: key, direct: nil) {
             let chosen = selectMeaning(from: lemmaRow, pack: pack)
             let senses = mergeCandidateSenses(primary: chosen, row: lemmaRow)
             let general = TranslationSanitizer.pureTranslation(lemmaRow.g)
@@ -717,19 +732,78 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             effectiveRowForStats = lemmaRow
             resolvedBadge = pack.shortBadge
         } else {
-            // 通用或无目标专业列：检测当前屈折词形是否疑为冷门偏僻释义投毒
+            // 通用或无目标专业列：区分「简短同义保护词」与「偏门专业/缩写/冷门首义投毒」
             let firstDirectLen = directSenses.first?.count ?? 0
-            let directLooksPoisonedOrNarrow =
-                (!directHasA && lemmaHasA && directSenses.count <= 2)
-                || (directSenses.count == 1 && lemmaSenses.count >= 3 && (firstDirectLen >= 5 || lemmaDomains > directDomains))
-                || (directSenses.count <= 2 && lemmaSenses.count >= 3 && directDomains <= 1 && lemmaDomains >= 3)
+            let trustedClean = isTrustedCleanCore(directSenses: directSenses, lemmaSenses: lemmaSenses)
+            let directLooksPoisonedOrNarrow: Bool = {
+                if trustedClean { return false }
+                if directSenses.isEmpty && !lemmaSenses.isEmpty { return true }
+                guard let firstDirect = directSenses.first, !lemmaSenses.isEmpty else { return false }
+
+                let lemmaChars = Set(lemmaSenses.flatMap { meaningfulCJKChars($0) })
+                let firstOverlap = meaningfulCJKChars(firstDirect).intersection(lemmaChars).count
+                let laterOverlap = directSenses.dropFirst().contains {
+                    !meaningfulCJKChars($0).intersection(lemmaChars).isEmpty
+                }
+                let laterExact = directSenses.dropFirst().contains { lemmaSenses.contains($0) }
+
+                if !directHasA && lemmaHasA {
+                    let hasLongOrAbbr = directSenses.contains {
+                        $0.count >= 5 || isAbbreviationOrJargonGloss($0)
+                    }
+                    return directSenses.count <= 2
+                        || firstOverlap == 0
+                        || hasLongOrAbbr
+                        || lemmaDomains > directDomains
+                }
+
+                if directHasA && lemmaHasA {
+                    guard lemmaDomains >= directDomains else { return false }
+                    let isRegularSuffix = key.hasSuffix("s") || key.hasSuffix("ing") || key.hasSuffix("ed")
+                    guard isRegularSuffix || (directSenses.count == 1 && firstDirectLen >= 5) else {
+                        return false
+                    }
+                    let lemmaFirstLen = lemmaSenses.first?.count ?? 99
+                    if firstDirectLen >= 5
+                        && (!firstDirect.hasSuffix("的") || (directSenses.count >= 2 && directSenses[1].count <= 4 && firstOverlap == 0))
+                        && (firstOverlap == 0
+                            || lemmaDomains > directDomains
+                            || isAbbreviationOrJargonGloss(firstDirect)
+                            || (directSenses.count >= 2 && directSenses[1].count <= 4 && laterOverlap)) {
+                        return true
+                    }
+                    if firstDirectLen >= 4
+                        && !firstDirect.hasSuffix("的")
+                        && firstOverlap == 0
+                        && lemmaFirstLen <= 2
+                        && (directSenses.count >= 2 || lemmaDomains > directDomains) {
+                        return true
+                    }
+                    if !lemmaSenses.contains(firstDirect)
+                        && !firstDirect.hasSuffix("的")
+                        && laterExact
+                        && lemmaDomains > directDomains
+                        && lemmaFirstLen < firstDirectLen {
+                        return true
+                    }
+                    return false
+                }
+
+                return (directSenses.count == 1 && lemmaSenses.count >= 3 && (firstDirectLen >= 5 || lemmaDomains > directDomains))
+                    || (directSenses.count <= 2 && lemmaSenses.count >= 3 && directDomains <= 1 && lemmaDomains >= 3)
+            }()
 
             if directLooksPoisonedOrNarrow {
                 var primaryParts = Array(lemmaSenses.prefix(4))
+                let lemmaChars = Set(lemmaSenses.flatMap { meaningfulCJKChars($0) })
                 let isLongSingleOutlier = (directSenses.count == 1 && firstDirectLen >= 5)
-                if !isLongSingleOutlier && (key.hasSuffix("ing") || key.hasSuffix("ed")) {
-                    for s in directSenses.prefix(2) where !primaryParts.contains(s) {
-                        primaryParts.append(s)
+                if !isLongSingleOutlier && (key.hasSuffix("ing") || key.hasSuffix("ed") || directHasA) {
+                    for (idx, s) in directSenses.prefix(3).enumerated() where !primaryParts.contains(s) {
+                        let cleanShort = s.count <= 4 && !isAbbreviationOrJargonGloss(s)
+                        let related = !meaningfulCJKChars(s).intersection(lemmaChars).isEmpty
+                        if cleanShort && (related || (directHasA && idx > 0)) {
+                            primaryParts.append(s)
+                        }
                     }
                 }
                 let primaryJoined = primaryParts.prefix(5).joined(separator: "；")
@@ -781,6 +855,127 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             candidateSenses: orderedCandidates,
             structuredDetails: details
         )
+    }
+
+    private static let inflectionStopCJK: Set<Character> = [
+        "的", "了", "是", "在", "和", "与", "地", "得", "着", "被", "把", "将", "向", "对", "于", "从", "为", "之", "而", "一", "个", "这", "那", "使", "让", "令", "人"
+    ]
+
+    private func meaningfulCJKChars(_ text: String) -> Set<Character> {
+        Set(text.unicodeScalars.compactMap { scalar in
+            guard (0x4E00...0x9FFF).contains(scalar.value) else { return nil }
+            let ch = Character(scalar)
+            return Self.inflectionStopCJK.contains(ch) ? nil : ch
+        })
+    }
+
+    private func isAbbreviationOrJargonGloss(_ sense: String) -> Bool {
+        if sense.count >= 6 {
+            let jargonSuffixes = ["系统", "装置", "协会", "学会", "中心", "机构", "综合征", "协议", "委员会", "公司", "学院", "大学", "医院", "研究所", "组织", "部队"]
+            if jargonSuffixes.contains(where: { sense.hasSuffix($0) }) {
+                return true
+            }
+        }
+        let noiseTags = ["人名", "地名", "号元素", "诺谟图", "综合征"]
+        if noiseTags.contains(where: { sense.contains($0) }) {
+            return true
+        }
+        if sense.unicodeScalars.allSatisfy({ $0.isASCII }) {
+            return true
+        }
+        return false
+    }
+
+    private func isTrustedCleanCore(directSenses: [String], lemmaSenses: [String]) -> Bool {
+        guard !directSenses.isEmpty, !lemmaSenses.isEmpty else { return false }
+        let allShortClean = directSenses.allSatisfy {
+            $0.count <= 4 && !isAbbreviationOrJargonGloss($0) && !$0.contains("、") && !$0.contains("/") && !$0.contains(" ")
+        }
+        guard allShortClean else { return false }
+        return directSenses.allSatisfy { lemmaSenses.contains($0) }
+    }
+
+    private func totalDomainCount(_ row: RawDictRow) -> Int {
+        var count = specializedDomainCount(row)
+        if row.a?.isEmpty == false { count += 1 }
+        return count
+    }
+
+    private func isASCIIConsonant(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+        guard (0x0061...0x007A).contains(scalar.value) else { return false }
+        return !"aeiou".contains(ch)
+    }
+
+    /// 对 `lemmas` 表映射结果进行通用形态学与词频合法性校验：
+    /// - 修正双写辅音 `+ ing/ed`（`putting -> putt -> put`）、`-ies`（`dies -> dy -> die`）、嘶音 `+ es`（`masses -> masse -> mass`）、`-cking/-cked`（`mimicking -> mimick -> mimic`）等高频词原形丢失；
+    /// - 拒绝核心常用词误映到低频噪声词（`less -> les`、`mass -> mas`、`ass -> as`）。
+    private func resolveValidatedLemmaLocked(for key: String, direct: RawDictRow?) -> (lemma: String, row: RawDictRow)? {
+        let rawLemma = queryLemmaLocked(form: key)
+        var candidateLemma = (rawLemma != key) ? rawLemma : nil
+        var candidateRow = candidateLemma.flatMap { queryEntryRowLocked(key: $0) }
+
+        if candidateRow == nil || candidateRow?.a?.isEmpty != false {
+            var altCandidates: [String] = []
+            if key.hasSuffix("ing"), key.count > 5 {
+                let base = String(key.dropLast(3))
+                if base.count >= 3, let last = base.last, last == base.dropLast().last, isASCIIConsonant(last),
+                   candidateLemma == nil || candidateLemma == base {
+                    altCandidates.append(String(base.dropLast()))
+                }
+            }
+            if key.hasSuffix("ed"), key.count > 4 {
+                let base = String(key.dropLast(2))
+                if base.count >= 3, let last = base.last, last == base.dropLast().last, isASCIIConsonant(last),
+                   candidateLemma == nil || candidateLemma == base {
+                    altCandidates.append(String(base.dropLast()))
+                }
+            }
+            if key.hasSuffix("ies"), key.count >= 4 {
+                altCandidates.append(String(key.dropLast(3)) + "ie")
+                altCandidates.append(String(key.dropLast(3)) + "y")
+            }
+            if (key.hasSuffix("sses") || key.hasSuffix("xes") || key.hasSuffix("zes") || key.hasSuffix("ches") || key.hasSuffix("shes")),
+               key.count > 4,
+               candidateLemma == nil || candidateLemma == String(key.dropLast(1)) {
+                altCandidates.append(String(key.dropLast(2)))
+            }
+            if (key.hasSuffix("cking") || key.hasSuffix("cked")), key.count > 5,
+               let cur = candidateLemma, cur.hasSuffix("ck") {
+                altCandidates.append(String(cur.dropLast(1)))
+            }
+
+            for alt in altCandidates where alt != key {
+                if let altRow = queryEntryRowLocked(key: alt), altRow.a?.isEmpty == false {
+                    candidateLemma = alt
+                    candidateRow = altRow
+                    break
+                }
+            }
+        }
+
+        guard let lemma = candidateLemma, let lemmaRow = candidateRow else {
+            return nil
+        }
+
+        if key.hasSuffix("ss") && lemma == String(key.dropLast(1)) {
+            return nil
+        }
+
+        if let direct {
+            let directHasA = (direct.a?.isEmpty == false)
+            let lemmaHasA = (lemmaRow.a?.isEmpty == false)
+            let directDomains = totalDomainCount(direct)
+            let lemmaDomains = totalDomainCount(lemmaRow)
+            if directHasA && !lemmaHasA && lemmaDomains < directDomains {
+                return nil
+            }
+            if directHasA && !lemmaHasA && directDomains >= 2 && lemmaDomains <= directDomains {
+                return nil
+            }
+        }
+
+        return (lemma, lemmaRow)
     }
 
     private func domainColumnMeaning(from row: RawDictRow, pack: DictionaryPackKind) -> String? {
@@ -1054,6 +1249,12 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         }
         if word.hasSuffix("ied"), word.count > 4 {
             stems.append(String(word.dropLast(3)) + "y")
+        }
+        if word.hasSuffix("cking"), word.count > 6 {
+            stems.append(String(word.dropLast(4)))
+        }
+        if word.hasSuffix("cked"), word.count > 5 {
+            stems.append(String(word.dropLast(3)))
         }
         if word.hasSuffix("ed"), word.count > 4 {
             let b2 = String(word.dropLast(2))

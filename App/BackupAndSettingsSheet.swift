@@ -65,11 +65,13 @@ struct BackupAndSettingsSheet: View {
             badge: "01 / PENCIL",
             accentTint: YuewenAtelierTokens.vermilionAmber
         ) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 settingsPickerRow(title: "轻捏手势 (Squeeze)") {
                     Picker("轻捏手势 (Squeeze)", selection: $model.gesturePreferences.squeezeAction) {
                         ForEach(PencilShortcutAction.allCases) { act in
-                            Text(act.title).tag(act)
+                            Text(shortShortcutLabel(act))
+                                .lineLimit(1)
+                                .tag(act)
                         }
                     }
                     .pickerStyle(.menu)
@@ -79,7 +81,9 @@ struct BackupAndSettingsSheet: View {
                 settingsPickerRow(title: "轻点两下 (Double-Tap)") {
                     Picker("轻点两下 (Double-Tap)", selection: $model.gesturePreferences.doubleTapAction) {
                         ForEach(PencilShortcutAction.allCases) { act in
-                            Text(act.title).tag(act)
+                            Text(shortShortcutLabel(act))
+                                .lineLimit(1)
+                                .tag(act)
                         }
                     }
                     .pickerStyle(.menu)
@@ -89,7 +93,9 @@ struct BackupAndSettingsSheet: View {
                 settingsPickerRow(title: "橡皮默认模式") {
                     Picker("橡皮默认模式", selection: $model.eraserMode) {
                         ForEach(EraserMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                            Text(mode.title)
+                                .lineLimit(1)
+                                .tag(mode)
                         }
                     }
                     .pickerStyle(.menu)
@@ -133,11 +139,13 @@ struct BackupAndSettingsSheet: View {
             badge: "02 / TRANSLATION",
             accentTint: YuewenTheme.Colors.botanicalEmerald
         ) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 settingsPickerRow(title: "默认翻译引擎") {
                     Picker("默认翻译引擎", selection: $model.engineKind) {
                         ForEach(TranslationEngineKind.allCases) { kind in
-                            Text(kind.displayName).tag(kind)
+                            Text(shortEngineLabel(kind))
+                                .lineLimit(1)
+                                .tag(kind)
                         }
                     }
                     .pickerStyle(.menu)
@@ -150,7 +158,9 @@ struct BackupAndSettingsSheet: View {
                         set: { model.setActiveDictionaryPack($0) }
                     )) {
                         ForEach(DictionaryPackKind.allCases) { pack in
-                            Text(pack.title).tag(pack)
+                            Text(pack.title)
+                                .lineLimit(1)
+                                .tag(pack)
                         }
                     }
                     .pickerStyle(.menu)
@@ -309,17 +319,50 @@ struct BackupAndSettingsSheet: View {
 
     // MARK: - 辅助行控件
 
+    private func shortShortcutLabel(_ act: PencilShortcutAction) -> String {
+        switch act {
+        case .followSystem:
+            return "跟随系统"
+        case .toggleArcPalette:
+            return "弧形工具盘"
+        case .switchPrevious:
+            return "切换上一工具"
+        case .switchEraser:
+            return "橡皮擦切换"
+        case .undo:
+            return "撤销上一笔"
+        case .ignore:
+            return "不响应"
+        }
+    }
+
+    private func shortEngineLabel(_ kind: TranslationEngineKind) -> String {
+        switch kind {
+        case .systemAppleTranslation:
+            return "设备端系统翻译"
+        case .openAICompatible:
+            return "兼容 API 云端"
+        }
+    }
+
     private func settingsPickerRow<PickerContent: View>(
         title: String,
         @ViewBuilder picker: () -> PickerContent
     ) -> some View {
-        HStack {
+        HStack(alignment: .center, spacing: 10) {
             Text(title)
                 .font(YuewenFonts.humanistUI(size: 13, weight: .medium))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 8)
             picker()
+                .labelsHidden()
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 195, alignment: .trailing)
         }
+        .frame(minHeight: 36)
     }
 
     private func atelierInputRow<FieldContent: View>(

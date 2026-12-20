@@ -137,7 +137,7 @@ public enum ContextualWordAligner {
         guard !pieces.isEmpty else { return (trimmed, 0.0) }
 
         enum RenderedUnit {
-            case text(zh: String, enLower: String, isResolved: Bool)
+            case text(zh: String, enLower: String, isResolved: Bool, isLiteralMath: Bool)
             case punct(String)
         }
 
@@ -154,7 +154,16 @@ public enum ContextualWordAligner {
                 continue
             }
 
-            // 4 -> 2 词最长短语/搭配匹配（不跨越标点）
+            if isMathSymbolToken(at: idx, in: pieces) {
+                let sym = piece.text
+                totalWords += 1
+                resolvedWords += 1
+                units.append(.text(zh: sym, enLower: sym.lowercased(), isResolved: true, isLiteralMath: true))
+                idx += 1
+                continue
+            }
+
+            // 4 -> 2 词最长短语/搭配匹配（不跨越标点与数学符号）
             var matchedPhraseLen = 0
             var matchedPhraseZh: String?
             for windowLen in stride(from: 4, through: 2, by: -1) {
@@ -162,6 +171,7 @@ public enum ContextualWordAligner {
                 guard endIdx < pieces.count else { continue }
                 let windowSlice = pieces[idx...endIdx]
                 if windowSlice.contains(where: { $0.isPunct }) { continue }
+                if (idx...endIdx).contains(where: { isMathSymbolToken(at: $0, in: pieces) }) { continue }
                 let candidate = windowSlice.map { $0.text.lowercased() }.joined(separator: " ")
                 if let col = HoverLookupEngine.knownCollocations[candidate] {
                     let s = TranslationSanitizer.firstPrimarySense(from: col.contextMeaning)
@@ -185,7 +195,7 @@ public enum ContextualWordAligner {
 
             if matchedPhraseLen >= 2, let phraseZh = matchedPhraseZh {
                 let enJoined = pieces[idx..<(idx + matchedPhraseLen)].map { $0.text.lowercased() }.joined(separator: " ")
-                units.append(.text(zh: phraseZh, enLower: enJoined, isResolved: true))
+                units.append(.text(zh: phraseZh, enLower: enJoined, isResolved: true, isLiteralMath: false))
                 totalWords += matchedPhraseLen
                 resolvedWords += matchedPhraseLen
                 idx += matchedPhraseLen
@@ -197,7 +207,7 @@ public enum ContextualWordAligner {
             totalWords += 1
 
             if word.allSatisfy({ $0.isNumber || $0 == "." || $0 == "," || $0 == "-" }) {
-                units.append(.text(zh: word, enLower: lowerWord, isResolved: true))
+                units.append(.text(zh: word, enLower: lowerWord, isResolved: true, isLiteralMath: true))
                 resolvedWords += 1
                 idx += 1
                 continue
@@ -213,7 +223,7 @@ public enum ContextualWordAligner {
                     pack: pack
                 )
                 if !aligned.isEmpty {
-                    units.append(.text(zh: aligned, enLower: lowerWord, isResolved: true))
+                    units.append(.text(zh: aligned, enLower: lowerWord, isResolved: true, isLiteralMath: false))
                     resolvedWords += 1
                     idx += 1
                     continue
@@ -223,7 +233,7 @@ public enum ContextualWordAligner {
             if let cat = BuiltInDictionaryCatalog.lookup(word: word, contextSentence: effectiveCtx) {
                 let sense = TranslationSanitizer.firstPrimarySense(from: cat.contextMeaning)
                 if !sense.isEmpty {
-                    units.append(.text(zh: sense, enLower: lowerWord, isResolved: true))
+                    units.append(.text(zh: sense, enLower: lowerWord, isResolved: true, isLiteralMath: false))
                     resolvedWords += 1
                     idx += 1
                     continue
@@ -231,7 +241,7 @@ public enum ContextualWordAligner {
             }
 
             // 未知英文词安全保留原词，绝不编造假汉字音译
-            units.append(.text(zh: word, enLower: lowerWord, isResolved: false))
+            units.append(.text(zh: word, enLower: lowerWord, isResolved: false, isLiteralMath: false))
             idx += 1
         }
 
@@ -239,21 +249,21 @@ public enum ContextualWordAligner {
         var smoothed: [RenderedUnit] = []
         var uIdx = 0
         while uIdx < units.count {
-            if case .text(_, let e0, _) = units[uIdx],
+            if case .text(_, let e0, _, false) = units[uIdx],
                e0 == "there",
                uIdx + 1 < units.count,
-               case .text(_, let e1, _) = units[uIdx + 1],
+               case .text(_, let e1, _, false) = units[uIdx + 1],
                (e1 == "is" || e1 == "are" || e1 == "was" || e1 == "were") {
                 let zh = (e1 == "was" || e1 == "were") ? "曾有" : "有"
-                smoothed.append(.text(zh: zh, enLower: "there \(e1)", isResolved: true))
+                smoothed.append(.text(zh: zh, enLower: "there \(e1)", isResolved: true, isLiteralMath: false))
                 uIdx += 2
                 continue
             }
 
-            if case .text(_, let e0, _) = units[uIdx],
+            if case .text(_, let e0, _, false) = units[uIdx],
                (e0 == "the" || e0 == "a" || e0 == "an"),
                uIdx + 1 < units.count,
-               case .text(_, _, let nextResolved) = units[uIdx + 1],
+               case .text(_, _, let nextResolved, false) = units[uIdx + 1],
                nextResolved {
                 uIdx += 1
                 continue
@@ -268,20 +278,20 @@ public enum ContextualWordAligner {
         var rIdx = 0
         while rIdx < smoothed.count {
             if rIdx + 2 < smoothed.count,
-               case .text(let xZh, let xEn, true) = smoothed[rIdx],
-               case .text(_, "of", true) = smoothed[rIdx + 1],
-               case .text(let yZh, let yEn, true) = smoothed[rIdx + 2],
+               case .text(let xZh, let xEn, true, false) = smoothed[rIdx],
+               case .text(_, "of", true, false) = smoothed[rIdx + 1],
+               case .text(let yZh, let yEn, true, false) = smoothed[rIdx + 2],
                !["is", "are", "was", "were", "produce", "produces", "have", "has"].contains(xEn) {
-                reordered.append(.text(zh: "\(yZh)的\(xZh)", enLower: "\(xEn) of \(yEn)", isResolved: true))
+                reordered.append(.text(zh: "\(yZh)的\(xZh)", enLower: "\(xEn) of \(yEn)", isResolved: true, isLiteralMath: false))
                 rIdx += 3
                 continue
             }
             if rIdx + 3 < smoothed.count,
-               case .text(_, "from", true) = smoothed[rIdx],
-               case .text(let xZh, let xEn, _) = smoothed[rIdx + 1],
-               case .text(_, "to", true) = smoothed[rIdx + 2],
-               case .text(let yZh, let yEn, _) = smoothed[rIdx + 3] {
-                reordered.append(.text(zh: "从\(xZh)到\(yZh)", enLower: "from \(xEn) to \(yEn)", isResolved: true))
+               case .text(_, "from", true, false) = smoothed[rIdx],
+               case .text(let xZh, let xEn, _, false) = smoothed[rIdx + 1],
+               case .text(_, "to", true, false) = smoothed[rIdx + 2],
+               case .text(let yZh, let yEn, _, false) = smoothed[rIdx + 3] {
+                reordered.append(.text(zh: "从\(xZh)到\(yZh)", enLower: "from \(xEn) to \(yEn)", isResolved: true, isLiteralMath: false))
                 rIdx += 4
                 continue
             }
@@ -290,41 +300,117 @@ public enum ContextualWordAligner {
         }
 
         let containsAnyCJK = reordered.contains {
-            if case .text(let zh, _, true) = $0 {
+            if case .text(let zh, _, true, _) = $0 {
                 return zh.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
             }
             return false
         }
 
+        let spacedOperators: Set<String> = ["=", "+", "<", ">", "<=", ">=", "!=", "==", "<>", "≤", "≥", "≠", "≈", "±", "×", "÷"]
+        let tightOperators: Set<String> = ["^", "/", "*", "%", "$"]
+        let openingBrackets: Set<String> = ["(", "[", "{", "“", "‘"]
+        let closingBrackets: Set<String> = [")", "]", "}", "”", "’"]
+
         var output = ""
-        var prevWasLatinOrDigit = false
+        var prevEndsASCIILetterOrDigit = false
+        var prevEndsASCIILetter = false
+        var prevEndsCJK = false
+        var prevWasValueOrCloseBracket = false
+        var prevEndedByNoSpacePunct = false
+        var prevWasLiteralMath = false
+
         for unit in reordered {
             switch unit {
             case .punct(let p):
-                let mapped: String
-                if containsAnyCJK {
-                    switch p {
-                    case ".": mapped = "。"
-                    case ",": mapped = "，"
-                    case ":": mapped = "："
-                    case ";": mapped = "；"
-                    case "?": mapped = "？"
-                    case "!": mapped = "！"
-                    default: mapped = p
+                let isBinaryMinus: Bool = (p == "-") && prevWasValueOrCloseBracket
+                if spacedOperators.contains(p) || isBinaryMinus {
+                    while output.hasSuffix(" ") {
+                        output.removeLast()
                     }
-                } else {
-                    mapped = p
-                }
-                output += mapped
-                prevWasLatinOrDigit = false
-            case .text(let zh, _, _):
-                let startsASCII = zh.unicodeScalars.first.map { $0.isASCII && $0.properties.isAlphabetic } ?? false
-                let endsASCII = zh.unicodeScalars.last.map { $0.isASCII && ($0.properties.isAlphabetic || CharacterSet.decimalDigits.contains($0)) } ?? false
-                if prevWasLatinOrDigit && startsASCII {
+                    if !output.isEmpty {
+                        output += " "
+                    }
+                    output += p
                     output += " "
+                    prevEndedByNoSpacePunct = true
+                    prevWasValueOrCloseBracket = false
+                } else if p == "-" {
+                    // 一元负号：紧接后续数字或变量（如 = -3, (-x), ^-2）
+                    output += p
+                    prevEndedByNoSpacePunct = true
+                    prevWasValueOrCloseBracket = false
+                } else if tightOperators.contains(p) {
+                    if p == "$", prevEndsCJK || prevEndsASCIILetterOrDigit, !output.hasSuffix(" ") {
+                        // 保留前导紧凑或空格，避免吞掉符号
+                    }
+                    output += p
+                    prevEndedByNoSpacePunct = true
+                    prevWasValueOrCloseBracket = (p == "%")
+                } else if openingBrackets.contains(p) {
+                    output += p
+                    prevEndedByNoSpacePunct = true
+                    prevWasValueOrCloseBracket = false
+                } else if closingBrackets.contains(p) {
+                    while output.hasSuffix(" ") {
+                        output.removeLast()
+                    }
+                    output += p
+                    prevEndedByNoSpacePunct = false
+                    prevWasValueOrCloseBracket = true
+                } else {
+                    while output.hasSuffix(" ") {
+                        output.removeLast()
+                    }
+                    let mapped: String
+                    if containsAnyCJK {
+                        switch p {
+                        case ".": mapped = "。"
+                        case ",": mapped = "，"
+                        case ":": mapped = "："
+                        case ";": mapped = "；"
+                        case "?": mapped = "？"
+                        case "!": mapped = "！"
+                        default: mapped = p
+                        }
+                    } else {
+                        mapped = p
+                    }
+                    output += mapped
+                    prevEndedByNoSpacePunct = false
+                    prevWasValueOrCloseBracket = false
+                }
+                prevEndsASCIILetterOrDigit = false
+                prevEndsASCIILetter = false
+                prevEndsCJK = false
+                prevWasLiteralMath = false
+
+            case .text(let zh, _, _, let isLiteralMath):
+                let firstScalar = zh.unicodeScalars.first
+                let lastScalar = zh.unicodeScalars.last
+                let startsASCIILetter = firstScalar.map { $0.isASCII && $0.properties.isAlphabetic } ?? false
+                let startsASCIILetterOrDigit = firstScalar.map { $0.isASCII && ($0.properties.isAlphabetic || CharacterSet.decimalDigits.contains($0)) } ?? false
+                let startsCJK = firstScalar.map { (0x4E00...0x9FFF).contains($0.value) } ?? false
+
+                let endsASCIILetter = lastScalar.map { $0.isASCII && $0.properties.isAlphabetic } ?? false
+                let endsASCIILetterOrDigit = lastScalar.map { $0.isASCII && ($0.properties.isAlphabetic || CharacterSet.decimalDigits.contains($0)) } ?? false
+                let endsCJK = lastScalar.map { (0x4E00...0x9FFF).contains($0.value) } ?? false
+
+                if !output.isEmpty && !output.hasSuffix(" ") && !prevEndedByNoSpacePunct {
+                    let needSpace = (prevEndsASCIILetterOrDigit && startsASCIILetterOrDigit)
+                        || (prevEndsCJK && startsASCIILetter)
+                        || (prevEndsASCIILetter && startsCJK)
+                        || (prevWasLiteralMath && prevEndsASCIILetterOrDigit && startsCJK)
+                    if needSpace {
+                        output += " "
+                    }
                 }
                 output += zh
-                prevWasLatinOrDigit = endsASCII
+                prevEndsASCIILetterOrDigit = endsASCIILetterOrDigit
+                prevEndsASCIILetter = endsASCIILetter
+                prevEndsCJK = endsCJK
+                prevWasValueOrCloseBracket = true
+                prevEndedByNoSpacePunct = false
+                prevWasLiteralMath = isLiteralMath
             }
         }
 
@@ -338,8 +424,38 @@ public enum ContextualWordAligner {
     }
 
     private static let offlinePieceRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "[A-Za-z0-9][A-Za-z0-9'\\-]*|[.,:;?!()\\[\\]\"“”‘’—]+"
+        pattern: "[A-Za-z0-9]+(?:['\\-][A-Za-z0-9]+|\\.[0-9]+)*|<=|>=|!=|==|<>|[=+*/<>^%$≤≥≠≈±×÷\\-]|[()\\[\\]{}\"“”‘’]|[.,:;?!—]+"
     )
+
+    private static let mathAdjacentPuncts: Set<String> = [
+        "=", "+", "-", "*", "/", "<", ">", "<=", ">=", "!=", "==", "<>",
+        "^", "%", "$", "(", ")", "[", "]", "{", "}", "≤", "≥", "≠", "≈", "±", "×", "÷"
+    ]
+
+    private static func isMathSymbolToken(at index: Int, in pieces: [TokenPiece]) -> Bool {
+        let text = pieces[index].text
+        let lower = text.lowercased()
+        let prevAdj = index > 0 && pieces[index - 1].isPunct && mathAdjacentPuncts.contains(pieces[index - 1].text)
+        let nextAdj = index + 1 < pieces.count && pieces[index + 1].isPunct && mathAdjacentPuncts.contains(pieces[index + 1].text)
+
+        if text.count == 2,
+           lower.hasPrefix("d"),
+           lower != "do",
+           text.unicodeScalars.allSatisfy({ $0.isASCII && $0.properties.isAlphabetic }),
+           (prevAdj || nextAdj) {
+            return true
+        }
+
+        guard text.count == 1,
+              let scalar = text.unicodeScalars.first,
+              (0x0041...0x005A).contains(scalar.value) || (0x0061...0x007A).contains(scalar.value) else {
+            return false
+        }
+        if lower != "a" && lower != "i" {
+            return true
+        }
+        return prevAdj || nextAdj
+    }
 
     private static func tokenizeForOfflineTranslation(_ text: String) -> [TokenPiece] {
         guard let regex = offlinePieceRegex else { return [] }
@@ -408,33 +524,76 @@ public enum ContextualWordAligner {
         }
     }
 
+    private static let wordBoundaryTokenRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "[a-z0-9]+"
+    )
+
+    private static func extractLowerWordTokens(from lowerText: String) -> Set<String> {
+        guard let regex = wordBoundaryTokenRegex else { return [] }
+        let ns = lowerText as NSString
+        var tokens = Set<String>()
+        for match in regex.matches(in: lowerText, range: NSRange(location: 0, length: ns.length)) {
+            tokens.insert(ns.substring(with: match.range))
+        }
+        return tokens
+    }
+
+    private static func matchesTriggerKeyword(_ keyword: String, in sentenceTokens: Set<String>) -> Bool {
+        if sentenceTokens.contains(keyword) {
+            return true
+        }
+        if !keyword.hasSuffix("s"), sentenceTokens.contains(keyword + "s") {
+            return true
+        }
+        return false
+    }
+
     private static func cooccurrenceAlignedSense(
         lowerWord: String,
         lowerSentence: String,
         candidates: [String],
         pack: DictionaryPackKind
     ) -> String? {
-        let domainClusters: [(triggerKeywords: [String], targetKeywords: [String])] = [
-            (["river", "stream", "lake", "shore", "water", "boat", "dusk", "coast"], ["河岸", "岸", "堤", "溪"]),
-            (["central", "monetary", "reserve", "credit", "loan", "fund", "market", "interest", "currency"], ["银行", "准备金", "储备", "金融", "股权", "权益", "央行"]),
-            (["coil", "elastic", "compress", "mechanical", "tension", "steel", "force", "calibration"], ["弹簧", "弹性"]),
-            (["flower", "season", "bloom", "summer", "winter", "autumn", "april"], ["春天", "春季"]),
-            (["electrical", "charge", "electron", "proton", "voltage", "conserved", "physics", "circuit"], ["电荷", "电流"]),
-            (["calculus", "derivative", "integral", "theorem", "equation", "matrix", "slope", "graph", "variable", "domain", "limit", "polynomial", "continuous", "quadratic", "linear", "tangent", "triangle", "area", "interval", "straight", "vector", "series", "sequence"], ["微积分", "导数", "积分", "函数", "图像", "直线", "区间", "斜率", "变量", "产生"]),
-            (["row", "column", "chart", "figure", "diagram", "completion", "appendix", "below", "summary", "schedule", "list", "database", "sql", "spreadsheet"], ["表格", "目录", "一览表", "附表", "工作簿"]),
-            (["patient", "clinic", "kidney", "gallbladder", "diagnos", "blood", "cell"], ["结石", "生物库", "血库", "诊断"]),
-            (["court", "plaintiff", "defendant", "statute", "contract", "liable", "crime"], ["原告", "股权", "衡平法", "控告"]),
-            (["algorithm", "memory", "cache", "token", "neural", "database", "compiler", "software"], ["算法", "存储", "函数", "表格", "澄清"])
+        let sentenceTokens = extractLowerWordTokens(from: lowerSentence)
+        let domainClusters: [(preferredPacks: [DictionaryPackKind], triggerKeywords: [String], targetKeywords: [String])] = [
+            ([], ["river", "stream", "lake", "shore", "water", "boat", "dusk", "coast"], ["河岸", "岸", "堤", "溪"]),
+            ([.finance], ["central", "monetary", "reserve", "credit", "loan", "fund", "market", "interest", "currency"], ["银行", "准备金", "储备", "金融", "股权", "权益", "央行"]),
+            ([.stem], ["coil", "elastic", "compress", "mechanical", "tension", "steel", "force", "calibration"], ["弹簧", "弹性"]),
+            ([], ["flower", "season", "bloom", "summer", "winter", "autumn", "april"], ["春天", "春季"]),
+            ([.stem], ["electrical", "charge", "electron", "proton", "voltage", "conserved", "physics", "circuit"], ["电荷", "电流"]),
+            ([.stem], ["calculus", "derivative", "integral", "theorem", "equation", "matrix", "slope", "graph", "variable", "domain", "limit", "polynomial", "continuous", "quadratic", "linear", "tangent", "triangle", "area", "interval", "straight", "vector", "series", "sequence"], ["微积分", "导数", "积分", "函数", "图像", "直线", "区间", "斜率", "变量", "产生"]),
+            ([.computerScience], ["row", "column", "chart", "figure", "diagram", "completion", "appendix", "below", "summary", "schedule", "list", "database", "sql", "spreadsheet"], ["表格", "目录", "一览表", "附表", "工作簿"]),
+            ([.medical], ["patient", "clinic", "kidney", "gallbladder", "diagnose", "diagnosed", "diagnoses", "diagnosis", "diagnostic", "blood", "cell"], ["结石", "生物库", "血库", "诊断"]),
+            ([.law], ["court", "plaintiff", "defendant", "statute", "contract", "liable", "crime"], ["原告", "股权", "衡平法", "控告"]),
+            ([.computerScience], ["algorithm", "memory", "cache", "token", "neural", "database", "compiler", "software", "data", "stored", "store", "storage", "register", "buffer", "byte", "ram", "server", "code"], ["算法", "存储", "函数", "表格", "澄清"])
         ]
 
+        var bestHitSense: String?
+        var bestScore: Double = 0
+        var bestHitCount: Int = 0
+
         for cluster in domainClusters {
-            let ctxMatch = cluster.triggerKeywords.contains(where: { lowerSentence.contains($0) })
-            guard ctxMatch else { continue }
-            if let hit = candidates.first(where: { cand in
-                cluster.targetKeywords.contains(where: { cand.contains($0) })
-            }) {
-                return TranslationSanitizer.pureTranslation(hit, maxSegments: 1)
+            let hitCount = cluster.triggerKeywords.reduce(0) { count, kw in
+                count + (matchesTriggerKeyword(kw, in: sentenceTokens) ? 1 : 0)
             }
+            guard hitCount > 0 else { continue }
+            guard let hit = candidates.first(where: { cand in
+                cluster.targetKeywords.contains(where: { cand.contains($0) })
+            }) else {
+                continue
+            }
+
+            let packBonus: Double = cluster.preferredPacks.contains(pack) ? 15.0 : 0.0
+            let score = Double(hitCount) * 10.0 + packBonus
+            if score > bestScore || (score == bestScore && hitCount > bestHitCount) {
+                bestScore = score
+                bestHitCount = hitCount
+                bestHitSense = TranslationSanitizer.pureTranslation(hit, maxSegments: 1)
+            }
+        }
+
+        if let bestHitSense, !bestHitSense.isEmpty {
+            return bestHitSense
         }
 
         if pack == .finance && lowerWord == "bank" { return "银行" }

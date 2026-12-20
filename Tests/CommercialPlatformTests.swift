@@ -311,6 +311,9 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertEqual(reloadedNodes.first?.title, "Testing Effect")
         let reloadedOcclusions = await restoredDB.loadOcclusions()
         XCTAssertEqual(reloadedOcclusions.first?.label, "Desirable Difficulty")
+
+        await db.close()
+        await restoredDB.close()
     }
 
     func testZIPDeflateMethod8AndWorkspaceModelEndToEndWorkflow() async throws {
@@ -386,6 +389,9 @@ final class CommercialPlatformTests: XCTestCase {
 
         await reloadedModel.performGlobalSearch("Synergistic")
         XCTAssertTrue(reloadedModel.searchResults.contains { $0.domain == .dictionary })
+
+        await model.shutdownForTeardown()
+        await reloadedModel.shutdownForTeardown()
     }
 
     private func encodeDeflateSingleEntryZIP(name: String, payload: Data) -> Data {
@@ -564,5 +570,7 @@ final class CommercialPlatformTests: XCTestCase {
         XCTAssertEqual(model.epubFontSize, 20.0)
         XCTAssertFalse(model.epubUseSerifFont)
         XCTAssertNotNil(model.currentPDFURL)
+
+        await model.shutdownForTeardown()
     }
 }
