@@ -303,7 +303,8 @@ final class R1DocumentEnginesTests: XCTestCase {
         XCTAssertEqual(mediaBounds, CGRect(x: 0, y: 0, width: 612, height: 792))
 
         let extractor = DocumentTextExtractor()
-        let layer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-rot90-synth", pageIndex: 0))
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-rot90-synth", pageIndex: 0)
+        let layer = try XCTUnwrap(rawLayer)
         XCTAssertEqual(layer.sourceKind, .nativePDF)
         XCTAssertTrue(layer.normalizedText.contains("Rotated mediaBox alignment check"))
 
@@ -378,7 +379,8 @@ final class R1DocumentEnginesTests: XCTestCase {
         XCTAssertFalse(streamTexts.contains("andb"), "CID 32 宽度 500 不得误当成空格宽度导致 'andb' 粘连：\(streamTexts)")
 
         let extractor = DocumentTextExtractor()
-        let layer = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-type0-cid32", pageIndex: 0))
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-type0-cid32", pageIndex: 0)
+        let layer = try XCTUnwrap(rawLayer)
         XCTAssertEqual(layer.sourceKind, .nativePDF)
         XCTAssertTrue(layer.normalizedText.contains("and b"), "实际 normalized=[\(layer.normalizedText)]")
         XCTAssertFalse(layer.normalizedText.contains("andb"))
