@@ -365,7 +365,15 @@ final class R1DocumentEnginesTests: XCTestCase {
             rootObjectID: 1
         )
 
-        let doc = try XCTUnwrap(PDFDocument(data: pdfData))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("r1_type0_cid32_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempURL = tempDir.appendingPathComponent("type0_cid32.pdf")
+        try pdfData.write(to: tempURL, options: .atomic)
+
+        let doc = try XCTUnwrap(PDFDocument(url: tempURL))
         let page = try XCTUnwrap(doc.page(at: 0))
         let cgPage = try XCTUnwrap(page.pageRef)
         let streamRes = PDFContentStreamExtractor.extract(
@@ -384,6 +392,16 @@ final class R1DocumentEnginesTests: XCTestCase {
         XCTAssertEqual(layer.sourceKind, .nativePDF)
         XCTAssertTrue(layer.normalizedText.contains("and b"), "实际 normalized=[\(layer.normalizedText)]")
         XCTAssertFalse(layer.normalizedText.contains("andb"))
+
+        let rawDataLayer = await extractor.pageTextLayer(
+            for: .data(pdfData),
+            documentFingerprint: "r1-type0-cid32-rawdata",
+            pageIndex: 0
+        )
+        let dataLayer = try XCTUnwrap(rawDataLayer)
+        XCTAssertEqual(dataLayer.sourceKind, .nativePDF)
+        XCTAssertTrue(dataLayer.normalizedText.contains("and b"), "rawData 路径实际 normalized=[\(dataLayer.normalizedText)]")
+        XCTAssertFalse(dataLayer.normalizedText.contains("andb"))
     }
 
     func testTextNormalizerEdgeCasesEquationLabelsHeaderBannerAndVerticalFraction() {

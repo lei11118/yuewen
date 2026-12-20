@@ -794,7 +794,28 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             }()
 
             if directLooksPoisonedOrNarrow {
-                var primaryParts = Array(lemmaSenses.prefix(4))
+                let hasCleanIngEdModifierFirst: Bool = {
+                    guard key.hasSuffix("ing") || key.hasSuffix("ed"),
+                          directSenses.count <= 2,
+                          let first = directSenses.first else {
+                        return false
+                    }
+                    return first.count >= 2
+                        && first.count <= 4
+                        && first.hasSuffix("的")
+                        && !isAbbreviationOrJargonGloss(first)
+                        && !first.contains("、")
+                        && !first.contains("/")
+                        && !first.contains(" ")
+                }()
+
+                var primaryParts: [String] = []
+                if hasCleanIngEdModifierFirst, let firstDirect = directSenses.first {
+                    primaryParts.append(firstDirect)
+                }
+                for s in lemmaSenses.prefix(4) where !primaryParts.contains(s) {
+                    primaryParts.append(s)
+                }
                 let lemmaChars = Set(lemmaSenses.flatMap { meaningfulCJKChars($0) })
                 let isLongSingleOutlier = (directSenses.count == 1 && firstDirectLen >= 5)
                 if !isLongSingleOutlier && (key.hasSuffix("ing") || key.hasSuffix("ed") || directHasA) {
