@@ -636,7 +636,7 @@ public struct TechTreeAtlasView: View {
                         descendantIDs: pathCtx.descendants,
                         searchMatchedIDs: searchMatchedIDs,
                         domainFilter: domainFilter,
-                        isDark: isDark || snapshot.direction == .concentricCloud,
+                        isDark: (colorScheme == .dark) || snapshot.direction == .concentricCloud,
                         onSelectNode: { nodeID in
                             withAnimation(YuewenMotion.snappyTap) {
                                 selectedNodeID = (selectedNodeID == nodeID) ? nil : nodeID
@@ -1883,11 +1883,14 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
         let coreCircle = CGRect(x: center.x - 95, y: center.y - 95, width: 190, height: 190)
         ctx.fill(Path(ellipseIn: coreCircle), with: .color(horizonColor.opacity(0.08)))
         ctx.stroke(Path(ellipseIn: coreCircle), with: .color(horizonColor.opacity(0.45)), lineWidth: 1.4)
-        let coreTitle = Text("启蒙原点\nCORE SPARK")
+        let coreZh = Text("启蒙原点")
             .font(.system(size: 14, weight: .bold, design: .serif))
-            .multilineTextAlignment(.center)
             .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
-        ctx.draw(coreTitle, at: center, anchor: .center)
+        let coreEn = Text("CORE SPARK")
+            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .foregroundStyle(YuewenAtelierTokens.warmApricotMuted)
+        ctx.draw(coreZh, at: CGPoint(x: center.x, y: center.y - 9), anchor: .center)
+        ctx.draw(coreEn, at: CGPoint(x: center.x, y: center.y + 9), anchor: .center)
     }
 
     private func drawTierBands(in ctx: inout GraphicsContext, canvasSize: CGSize) {

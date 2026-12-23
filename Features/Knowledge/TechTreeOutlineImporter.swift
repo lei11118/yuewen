@@ -1091,29 +1091,6 @@ public struct TechTreeOutlineImporter: Sendable {
         }
     }
 
-    private static func parseStage(_ raw: String?) -> TechTreeTextbookStage? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        let lower = raw.lowercased()
-        switch lower {
-        case "elementary", "primary", "k6", "k1-k6", "小学", "小学筑基":
-            return .elementary
-        case "middle", "middleschool", "middle_school", "初中", "初中通识":
-            return .middleSchool
-        case "high", "highschool", "high_school", "高中", "高中分科":
-            return .highSchool
-        case "undergraduate", "undergrad", "college", "本科", "大学":
-            return .undergraduate
-        case "graduate", "graduateresearch", "graduate_research", "research", "研博", "硕士", "博士":
-            return .graduateResearch
-        case "frontier_horizon", "horizon", "frontierhorizon", "已知边界", "最外层":
-            return .frontierHorizon
-        default:
-            return nil
-        }
-    }
-
     private func extractJSONNodeDicts(_ array: [Any], format: TechTreeImportFormat) throws -> [[String: Any]] {
         var result: [[String: Any]] = []
         result.reserveCapacity(array.count)
