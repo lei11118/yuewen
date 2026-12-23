@@ -748,20 +748,20 @@ public enum TextNormalizer {
                 let minH = min(lastLine[0].bounds.height, frag.bounds.height)
                 let tolerance = max(5.0, min(14.0, minH * 0.65))
                 if abs(frag.bounds.cgRect.midY - avgMidY) <= tolerance {
-                    // 垂直紧凑分式/上下堆叠保护：若两碎片横向存在重叠（非左右紧邻的上下标 x^2 / A_1）
-                    // 且垂直几乎无重叠、中心 Y 差超过紧凑阈值，严禁强行合并为同一行
+                    // 垂直紧凑分式/上下堆叠保护：若两碎片横向存在实质重叠（非左右紧邻的上下标 x^2 / A_1）
+                    // 且垂直重叠比 <= 0.30、中心 Y 差超过紧凑阈值，严禁强行合并为同一行
                     let fragRect = frag.bounds.cgRect
                     let hasStackedVerticalConflict = lastLine.contains { existing in
                         let existingRect = existing.bounds.cgRect
                         let pairMinH = min(existingRect.height, fragRect.height)
-                        guard pairMinH < 12.0 else { return false }
+                        guard pairMinH <= 18.0 else { return false }
                         let pairMinW = min(existingRect.width, fragRect.width)
                         let hOverlap = max(0.0, min(existingRect.maxX, fragRect.maxX) - max(existingRect.minX, fragRect.minX))
-                        guard pairMinW > 0, hOverlap > max(1.0, pairMinW * 0.25) else { return false }
+                        guard pairMinW > 0, hOverlap > max(1.0, pairMinW * 0.30) else { return false }
                         let vOverlap = max(0.0, min(existingRect.maxY, fragRect.maxY) - max(existingRect.minY, fragRect.minY))
                         let vOverlapRatio = pairMinH > 0 ? (vOverlap / pairMinH) : 0.0
                         let midYDiff = abs(fragRect.midY - existingRect.midY)
-                        return vOverlapRatio < 0.20 && midYDiff > max(2.5, pairMinH * 0.45)
+                        return vOverlapRatio <= 0.30 && midYDiff > max(2.5, pairMinH * 0.42)
                     }
                     if !hasStackedVerticalConflict {
                         lastLine.append(frag)

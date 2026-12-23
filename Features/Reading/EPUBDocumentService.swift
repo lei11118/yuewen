@@ -853,18 +853,26 @@ public enum EPUBDocumentService {
                         activeHeadingAttrTitle = nil
                     } else {
                         flushBuffer()
-                        activeHeadingLevel = lvl
                         let attrT = extractAttribute("title", from: attrString)
                             ?? extractAttribute("aria-label", from: attrString)
                         let cleanAttr = attrT.map { collapseInlineWhitespace(decodeHTMLEntities($0)) }
-                        activeHeadingAttrTitle = cleanAttr
                         if let cleanAttr, !cleanAttr.isEmpty, lvl <= 3, attrHeadingTitle == nil {
                             attrHeadingTitle = cleanAttr
+                        }
+                        if isSelfClosing {
+                            activeHeadingLevel = nil
+                            activeHeadingAttrTitle = nil
+                        } else {
+                            activeHeadingLevel = lvl
+                            activeHeadingAttrTitle = cleanAttr
                         }
                     }
 
                 case "p", "div", "li", "tr":
                     if isClosing {
+                        flushBuffer()
+                        if tagName == "li" { listItemActive = false }
+                    } else if isSelfClosing {
                         flushBuffer()
                         if tagName == "li" { listItemActive = false }
                     } else {
@@ -882,8 +890,10 @@ public enum EPUBDocumentService {
                         if quoteDepth == 0 { activeBlockquoteHasInnerParagraph = false }
                     } else {
                         flushBuffer()
-                        quoteDepth += 1
-                        activeBlockquoteHasInnerParagraph = false
+                        if !isSelfClosing {
+                            quoteDepth += 1
+                            activeBlockquoteHasInnerParagraph = false
+                        }
                     }
 
                 case "br":

@@ -442,7 +442,7 @@ final class R1DocumentEnginesTests: XCTestCase {
             XCTFail("缺失多栏文本：\(fullText)")
         }
 
-        // (c) 垂直紧凑上下分式行不误合并为同行（midY 差 <= 5.0 容差但垂直重叠率 < 20% 且横向重叠）
+        // (c) 垂直紧凑上下分式行不误合并为同行（midY 差 <= 容差但垂直重叠率 <= 0.30 且横向重叠）
         let fractionFrags: [RawTextFragment] = [
             RawTextFragment(pageIndex: 0, text: "x+1", bounds: PDFPageRect(x: 120, y: 500.0, width: 22, height: 5.0)),
             RawTextFragment(pageIndex: 0, text: "2", bounds: PDFPageRect(x: 126, y: 495.5, width: 10, height: 5.0))
@@ -451,6 +451,26 @@ final class R1DocumentEnginesTests: XCTestCase {
         XCTAssertEqual(fractionLines.count, 2, "垂直紧凑上下分式不得误合并为同一行，实际=\(fractionLines.map { $0.map(\.text) })")
         XCTAssertEqual(fractionLines[0].map(\.text), ["x+1"])
         XCTAssertEqual(fractionLines[1].map(\.text), ["2"])
+
+        // (d) 14.5pt 数学分式（垂直重叠 ~0.21）：opp / hyp 与 1 / 100 严禁合并为 "opphyp" / "1001" / "1100"
+        let oppHypFrags: [RawTextFragment] = [
+            RawTextFragment(pageIndex: 0, text: "=", bounds: PDFPageRect(x: 80, y: 400.0, width: 10, height: 14.5)),
+            RawTextFragment(pageIndex: 0, text: "opp", bounds: PDFPageRect(x: 100, y: 406.0, width: 26, height: 14.5)),
+            RawTextFragment(pageIndex: 0, text: "hyp", bounds: PDFPageRect(x: 100, y: 394.55, width: 26, height: 14.5))
+        ]
+        let oppHypLayer = TextNormalizer.buildPageTextLayer(pageIndex: 0, sourceKind: .nativePDF, fragments: oppHypFrags, pageWidth: 595)
+        XCTAssertFalse(oppHypLayer.normalizedText.contains("opphyp"), "14.5pt 垂直分式 opp/hyp 不得合并为 opphyp，实际=[\(oppHypLayer.normalizedText)]")
+        XCTAssertTrue(oppHypLayer.normalizedText.contains("opp") && oppHypLayer.normalizedText.contains("hyp"))
+
+        let numDenFrags: [RawTextFragment] = [
+            RawTextFragment(pageIndex: 0, text: "=", bounds: PDFPageRect(x: 148, y: 320.0, width: 10, height: 14.5)),
+            RawTextFragment(pageIndex: 0, text: "1", bounds: PDFPageRect(x: 174, y: 326.0, width: 12, height: 14.5)),
+            RawTextFragment(pageIndex: 0, text: "100", bounds: PDFPageRect(x: 168, y: 314.55, width: 24, height: 14.5))
+        ]
+        let numDenLayer = TextNormalizer.buildPageTextLayer(pageIndex: 0, sourceKind: .nativePDF, fragments: numDenFrags, pageWidth: 595)
+        XCTAssertFalse(numDenLayer.normalizedText.contains("1001"), "14.5pt 垂直分式 1/100 不得合并为 1001，实际=[\(numDenLayer.normalizedText)]")
+        XCTAssertFalse(numDenLayer.normalizedText.contains("1100"), "14.5pt 垂直分式 1/100 不得合并为 1100，实际=[\(numDenLayer.normalizedText)]")
+        XCTAssertTrue(numDenLayer.normalizedText.contains("1") && numDenLayer.normalizedText.contains("100"))
     }
 
     func testAdjacentHyphenFragmentsSplitRightGluedWordWhilePreservingCrossLineHyphen() async throws {
@@ -474,6 +494,111 @@ final class R1DocumentEnginesTests: XCTestCase {
         ]
         let processedCrossLine = DocumentTextExtractor.postProcessExtractedFragments(crossLineFragments, dictionaryService: dict)
         XCTAssertEqual(processedCrossLine.map(\.text), ["repre-", "sentation"])
+    }
+
+    func testNativeExtractionPreservesLongMathWordsWithoutSplitting() async throws {
+        let content = """
+        BT
+        /F1 11 Tf
+        1 0 0 1 72 700 Tm
+        (Trigonometric antiderivatives and extrema) Tj
+        ET
+        """
+        let pdfData = buildMinimalPDF(
+            objects: [
+                1: Data("<< /Type /Catalog /Pages 2 0 R >>".utf8),
+                2: Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8),
+                3: Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".utf8),
+                4: Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8),
+                5: makePDFStreamObject(content)
+            ],
+            rootObjectID: 1
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("r1_long_math_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let pdfURL = tempDir.appendingPathComponent("math_words.pdf")
+        try pdfData.write(to: pdfURL, options: .atomic)
+
+        let doc = try XCTUnwrap(PDFDocument(url: pdfURL))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let cgPage = try XCTUnwrap(page.pageRef)
+        let streamRes = PDFContentStreamExtractor.extract(
+            cgPage: cgPage,
+            pageBounds: page.bounds(for: .mediaBox),
+            pageIndex: 0
+        )
+        let streamWords = streamRes.fragments.map(\.text)
+        XCTAssertTrue(streamWords.contains("Trigonometric"), "原生流不应切碎 Trigonometric，实际=\(streamWords)")
+        XCTAssertTrue(streamWords.contains("antiderivatives"), "原生流不应切碎 antiderivatives，实际=\(streamWords)")
+        XCTAssertTrue(streamWords.contains("extrema"), "原生流不应切碎 extrema，实际=\(streamWords)")
+
+        let extractor = DocumentTextExtractor()
+        let rawLayer = await extractor.pageTextLayer(for: doc, documentFingerprint: "r1-long-math", pageIndex: 0)
+        let layer = try XCTUnwrap(rawLayer)
+        XCTAssertEqual(layer.sourceKind, .nativePDF)
+        for intact in ["Trigonometric", "antiderivatives", "extrema"] {
+            XCTAssertTrue(layer.normalizedText.contains(intact), "缺失完整长词 '\(intact)'，实际=[\(layer.normalizedText)]")
+        }
+        for broken in ["Tri go no metric", "ant i derivatives", "ext rem a"] {
+            XCTAssertFalse(layer.normalizedText.contains(broken), "长数学词被错误切碎为 '\(broken)'：[\(layer.normalizedText)]")
+        }
+    }
+
+    func testEPUBSelfClosingHeadingParagraphAndBlockquoteDoNotPolluteSubsequentParagraphs() async throws {
+        let mimetype = Data("application/epub+zip".utf8)
+        let container = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+        </container>
+        """.utf8)
+        let opf = Data("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <package version="2.0" unique-identifier="id" xmlns="http://www.idpf.org/2007/opf">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Self Closing Tags Book</dc:title>
+            <dc:creator>Tester</dc:creator>
+          </metadata>
+          <manifest>
+            <item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine>
+            <itemref idref="c1"/>
+          </spine>
+        </package>
+        """.utf8)
+        let ch1 = Data("""
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><title></title></head>
+          <body>
+            <h1 title="ONE"/>
+            <p/>
+            <blockquote/>
+            <p>The afternoon sun slanted across the wooden desk.</p>
+          </body>
+        </html>
+        """.utf8)
+        let epubData = PureZIPArchive.encode(entries: [
+            ("mimetype", mimetype),
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/Text/ch1.xhtml", ch1)
+        ])
+
+        let book = try await EPUBDocumentService.parseBookAsync(from: epubData, fallbackTitle: "Self Closing Tags Book")
+        XCTAssertEqual(book.chapters.count, 1)
+        let ch = book.chapters[0]
+        XCTAssertEqual(ch.title, "ONE", "自闭合 <h1 title=\"ONE\"/> 应作为章节标题而不吞并后续段落")
+        XCTAssertEqual(ch.paragraphs, ["The afternoon sun slanted across the wooden desk."])
+        XCTAssertEqual(
+            ch.blocks,
+            [.paragraph(text: "The afternoon sun slanted across the wooden desk.", isQuote: false)],
+            "自闭合 <p/> / <blockquote/> 绝不能污染后续正文段落为 heading 或 quote"
+        )
     }
 
     private func makePDFStreamObject(_ body: String) -> Data {

@@ -180,6 +180,7 @@ public actor VisionOCRService: OCRRecognizing {
         let mean: Double
         let stdDev: Double
         let dynamicRange: Double
+        let p10: Double
     }
 
     private func adaptiveEnhanceForOCR(_ image: CGImage) -> CGImage? {
@@ -187,13 +188,23 @@ public actor VisionOCRService: OCRRecognizing {
             return image
         }
 
-        // 常规清晰书籍扫描件（动态范围充足、白底可读）直接跳过锐化与高对比拉伸，完整保留紧凑词间细白隙与反白表头
-        let isCleanBalancedScan = stats.dynamicRange >= 0.35 && stats.stdDev >= 0.14 && stats.mean >= 0.45
-        if isCleanBalancedScan {
+        // 白底清晰扫描书页（大面积白纸致标准差偏小但黑字边界锐利）及常规均衡扫描件均直接跳过对比拉伸，100% 保护词间细白隙
+        let isWhitePaperCleanScan = stats.mean >= 0.85
+            && stats.p10 <= 0.72
+            && stats.dynamicRange >= 0.12
+            && stats.stdDev >= 0.045
+        let isClassicBalancedScan = stats.dynamicRange >= 0.35
+            && stats.stdDev >= 0.14
+            && stats.mean >= 0.45
+        if isWhitePaperCleanScan || isClassicBalancedScan {
             return image
         }
 
-        // 仅对低对比或偏暗底纹扫描件应用温和局部色调平衡（绝不施加会产生白晕的 CIUnsharpMask）
+        // 仅对真正灰暗/低对比扫描页（p10 > 0.72 或 mean < 0.85 && dynRange < 0.35）施加强度温和的局部色调平衡（绝不用 CIUnsharpMask）
+        let needsContrastEnhance = stats.p10 > 0.72 || (stats.mean < 0.85 && stats.dynamicRange < 0.35)
+        guard needsContrastEnhance else {
+            return image
+        }
         let input = CIImage(cgImage: image)
         guard let colorCtrl = CIFilter(name: "CIColorControls") else { return image }
         colorCtrl.setValue(input, forKey: kCIInputImageKey)
@@ -242,16 +253,23 @@ public actor VisionOCRService: OCRRecognizing {
         let stdDev = sqrt(variance)
 
         let p05Target = Int(Double(count) * 0.05)
+        let p10Target = Int(Double(count) * 0.10)
         let p95Target = Int(Double(count) * 0.95)
         var cumulative = 0
         var p05 = 0
+        var p10 = 0
         var p95 = 255
         var foundP05 = false
+        var foundP10 = false
         for level in 0..<256 {
             cumulative += histogram[level]
             if !foundP05 && cumulative >= p05Target {
                 p05 = level
                 foundP05 = true
+            }
+            if !foundP10 && cumulative >= p10Target {
+                p10 = level
+                foundP10 = true
             }
             if cumulative >= p95Target {
                 p95 = level
@@ -259,7 +277,8 @@ public actor VisionOCRService: OCRRecognizing {
             }
         }
         let dynamicRange = Double(max(0, p95 - p05)) / 255.0
-        return LuminanceStats(mean: mean, stdDev: stdDev, dynamicRange: dynamicRange)
+        let p10Normalized = Double(p10) / 255.0
+        return LuminanceStats(mean: mean, stdDev: stdDev, dynamicRange: dynamicRange, p10: p10Normalized)
     }
 
     nonisolated private static func splitLineIntoWordRanges(_ text: String) -> [Range<String.Index>] {

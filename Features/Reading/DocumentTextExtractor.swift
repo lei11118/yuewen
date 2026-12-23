@@ -1,6 +1,7 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
+import os
 import PDFKit
 
 /// 评估原生 PDF 文字层可靠性（ADR-002），避免盲目提取乱码或重复识别干净文档。
@@ -131,11 +132,46 @@ public actor PageExtractionPipeline {
         var accessTick: UInt64
     }
 
+    private final class InFlightCancelGate: Sendable {
+        private let lock = OSAllocatedUnfairLock(initialState: Set<UUID>())
+        let task: Task<ExtractionOutput, Never>
+
+        init(task: Task<ExtractionOutput, Never>, initialWaiter: UUID) {
+            self.task = task
+            lock.withLock { _ = $0.insert(initialWaiter) }
+        }
+
+        func addWaiter(_ waiterID: UUID) {
+            lock.withLock { _ = $0.insert(waiterID) }
+        }
+
+        /// 取消事件触发时移除当前等待者；仅当活跃等待者计数归零时同步立即取消底层 Task，避免共享等待者被连带取消或异步排队延迟。
+        func cancelWaiter(_ waiterID: UUID) -> Bool {
+            let shouldCancel = lock.withLock { waiters -> Bool in
+                waiters.remove(waiterID)
+                return waiters.isEmpty
+            }
+            if shouldCancel {
+                task.cancel()
+            }
+            return shouldCancel
+        }
+
+        /// 正常返回时移除当前等待者（不触发取消），返回是否已无活跃等待者。
+        func finishWaiter(_ waiterID: UUID) -> Bool {
+            lock.withLock { waiters -> Bool in
+                waiters.remove(waiterID)
+                return waiters.isEmpty
+            }
+        }
+    }
+
     private struct InFlightEntry {
         let token: UUID
         let fingerprint: String
         let pageIndex: Int
-        let task: Task<ExtractionOutput, Never>
+        let prefetchWaiterID: UUID?
+        let gate: InFlightCancelGate
     }
 
     private let maxCachedDocuments = 2
@@ -160,6 +196,10 @@ public actor PageExtractionPipeline {
         ocrService: any OCRRecognizing,
         priority: TaskPriority = .userInitiated
     ) async -> ExtractionOutput {
+        if Task.isCancelled {
+            return ExtractionOutput(layer: nil, didInvokeOCR: false)
+        }
+
         let key = Self.pageCacheKey(fingerprint: documentFingerprint, pageIndex: logicalPageIndex)
         let targetPageIndex = sourcePageIndex ?? logicalPageIndex
 
@@ -169,43 +209,58 @@ public actor PageExtractionPipeline {
             return ExtractionOutput(layer: cached.layer, didInvokeOCR: false)
         }
 
+        let taskToken: UUID
+        let waiterID = UUID()
+        let gate: InFlightCancelGate
+
         if !forceOCR, let existing = inFlightTasks[key] {
-            return await existing.task.value
-        }
+            taskToken = existing.token
+            gate = existing.gate
+            gate.addWaiter(waiterID)
+        } else {
+            if forceOCR, let existing = inFlightTasks[key] {
+                existing.gate.task.cancel()
+                inFlightTasks.removeValue(forKey: key)
+            }
 
-        if forceOCR, let existing = inFlightTasks[key] {
-            existing.task.cancel()
-            inFlightTasks.removeValue(forKey: key)
-        }
-
-        let taskToken = UUID()
-        let task = Task(priority: priority) { [self] () -> ExtractionOutput in
-            await self.performExtraction(
-                source: source,
-                documentFingerprint: documentFingerprint,
-                logicalPageIndex: logicalPageIndex,
-                sourcePageIndex: targetPageIndex,
-                isSinglePageSlice: isSinglePageSlice,
-                recognitionLanguages: recognitionLanguages,
-                forceOCR: forceOCR,
-                ocrService: ocrService
+            let newToken = UUID()
+            let task = Task(priority: priority) { [self] () -> ExtractionOutput in
+                await self.performExtraction(
+                    source: source,
+                    documentFingerprint: documentFingerprint,
+                    logicalPageIndex: logicalPageIndex,
+                    sourcePageIndex: targetPageIndex,
+                    isSinglePageSlice: isSinglePageSlice,
+                    recognitionLanguages: recognitionLanguages,
+                    forceOCR: forceOCR,
+                    ocrService: ocrService
+                )
+            }
+            let newGate = InFlightCancelGate(task: task, initialWaiter: waiterID)
+            inFlightTasks[key] = InFlightEntry(
+                token: newToken,
+                fingerprint: documentFingerprint,
+                pageIndex: logicalPageIndex,
+                prefetchWaiterID: nil,
+                gate: newGate
             )
+            taskToken = newToken
+            gate = newGate
         }
-        inFlightTasks[key] = InFlightEntry(
-            token: taskToken,
-            fingerprint: documentFingerprint,
-            pageIndex: logicalPageIndex,
-            task: task
-        )
 
         let output = await withTaskCancellationHandler {
-            await task.value
+            await gate.task.value
         } onCancel: {
-            Task(priority: .userInitiated) { [self] in
-                await self.cancelInFlightIfMatching(key: key, token: taskToken)
+            if gate.cancelWaiter(waiterID) {
+                Task(priority: .userInitiated) { [self] in
+                    await self.removeInFlightIfMatching(key: key, token: taskToken)
+                }
             }
         }
-        removeInFlightIfMatching(key: key, token: taskToken)
+
+        if gate.finishWaiter(waiterID) {
+            removeInFlightIfMatching(key: key, token: taskToken)
+        }
 
         if let layer = output.layer, !Task.isCancelled {
             storeLayerInLRU(layer, key: key)
@@ -231,6 +286,7 @@ public actor PageExtractionPipeline {
                 continue
             }
             let taskToken = UUID()
+            let prefetchWaiter = UUID()
             let task = Task(priority: .utility) { [self] () -> ExtractionOutput in
                 let out = await self.performExtraction(
                     source: source,
@@ -242,14 +298,16 @@ public actor PageExtractionPipeline {
                     forceOCR: false,
                     ocrService: ocrService
                 )
-                self.finishPrefetch(key: key, token: taskToken, output: out)
+                self.finishPrefetch(key: key, token: taskToken, waiterID: prefetchWaiter, output: out)
                 return out
             }
+            let gate = InFlightCancelGate(task: task, initialWaiter: prefetchWaiter)
             inFlightTasks[key] = InFlightEntry(
                 token: taskToken,
                 fingerprint: documentFingerprint,
                 pageIndex: pageIdx,
-                task: task
+                prefetchWaiterID: prefetchWaiter,
+                gate: gate
             )
         }
     }
@@ -260,29 +318,37 @@ public actor PageExtractionPipeline {
             return abs(entry.pageIndex - centerPage) > radius ? key : nil
         }
         for key in keysToCancel {
-            inFlightTasks[key]?.task.cancel()
-            inFlightTasks.removeValue(forKey: key)
+            guard let entry = inFlightTasks[key] else { continue }
+            if let pfWaiter = entry.prefetchWaiterID {
+                if entry.gate.cancelWaiter(pfWaiter) {
+                    inFlightTasks.removeValue(forKey: key)
+                }
+            }
         }
     }
 
     public func invalidate(documentFingerprint: String, pageIndex: Int) {
         let key = Self.pageCacheKey(fingerprint: documentFingerprint, pageIndex: pageIndex)
         layerCache.removeValue(forKey: key)
-        inFlightTasks[key]?.task.cancel()
+        inFlightTasks[key]?.gate.task.cancel()
         inFlightTasks.removeValue(forKey: key)
     }
 
     public func clearCache() {
         for entry in inFlightTasks.values {
-            entry.task.cancel()
+            entry.gate.task.cancel()
         }
         inFlightTasks.removeAll()
         layerCache.removeAll()
         documentCache.removeAll()
     }
 
-    private func finishPrefetch(key: String, token: UUID, output: ExtractionOutput) {
-        removeInFlightIfMatching(key: key, token: token)
+    private func finishPrefetch(key: String, token: UUID, waiterID: UUID, output: ExtractionOutput) {
+        if let entry = inFlightTasks[key], entry.token == token {
+            if entry.gate.finishWaiter(waiterID) {
+                inFlightTasks.removeValue(forKey: key)
+            }
+        }
         if let layer = output.layer, !Task.isCancelled {
             storeLayerInLRU(layer, key: key)
         }
@@ -290,13 +356,6 @@ public actor PageExtractionPipeline {
 
     private func removeInFlightIfMatching(key: String, token: UUID) {
         if inFlightTasks[key]?.token == token {
-            inFlightTasks.removeValue(forKey: key)
-        }
-    }
-
-    private func cancelInFlightIfMatching(key: String, token: UUID) {
-        if let entry = inFlightTasks[key], entry.token == token {
-            entry.task.cancel()
             inFlightTasks.removeValue(forKey: key)
         }
     }
@@ -412,7 +471,10 @@ public actor PageExtractionPipeline {
                     pageIndex: logicalPageIndex
                 )
                 primaryVisualSplitCount = streamResult.visualGapSplitCount
-                primaryFragments = DocumentTextExtractor.postProcessExtractedFragments(streamResult.fragments)
+                primaryFragments = DocumentTextExtractor.postProcessExtractedFragments(
+                    streamResult.fragments,
+                    allowShortDictionarySplitting: false
+                )
             }
 
             let primaryEval = Self.evaluateFragments(primaryFragments, hasImageXObject: hasImageXObject)
@@ -449,7 +511,10 @@ public actor PageExtractionPipeline {
                 pageIndex: logicalPageIndex,
                 probeBudget: secondaryProbeBudget
             )
-            let secondaryFragments = DocumentTextExtractor.postProcessExtractedFragments(secondaryRaw)
+            let secondaryFragments = DocumentTextExtractor.postProcessExtractedFragments(
+                secondaryRaw,
+                allowShortDictionarySplitting: false
+            )
             let secondaryEval = Self.evaluateFragments(
                 secondaryFragments,
                 rawPDFKitString: pdfPage.string,
@@ -501,7 +566,10 @@ public actor PageExtractionPipeline {
                 pageIndex: logicalPageIndex,
                 languages: recognitionLanguages
             )) ?? []
-            ocrFragments = DocumentTextExtractor.postProcessExtractedFragments(rawOCR)
+            ocrFragments = DocumentTextExtractor.postProcessExtractedFragments(
+                rawOCR,
+                allowShortDictionarySplitting: true
+            )
         } else {
             ocrFragments = []
         }
@@ -984,9 +1052,12 @@ public final class DocumentTextExtractor {
     }
 
     /// 统一后处理管道（原生文字层与 OCR 共用）：展开连字、切分项目符号与数字粘连、并按词典 DP 拆分破损无空格长串及单行连字符右半粘连。
+    /// - Parameter allowShortDictionarySplitting: OCR 传 `true` 以拆分 6–16 字符粘连词（如 `Bookinga`、`theworld`）；
+    ///   原生文字层（Tier 1/2）传 `false`，仅拆分 `> 16` 字符的真正无空格长串，保护未收录数学/专业长词（如 `Trigonometric`、`extrema`、`antiderivative`）。
     nonisolated public static func postProcessExtractedFragments(
         _ fragments: [RawTextFragment],
-        dictionaryService: DictionaryDatabaseService = .shared
+        dictionaryService: DictionaryDatabaseService = .shared,
+        allowShortDictionarySplitting: Bool = true
     ) -> [RawTextFragment] {
         var out: [RawTextFragment] = []
         out.reserveCapacity(fragments.count)
@@ -1009,16 +1080,28 @@ public final class DocumentTextExtractor {
                 let cr = base.bounds.cgRect
                 let yTol = max(6.0, min(pr.height, cr.height) * 0.70)
                 let isSameLineAdjacent = abs(pr.midY - cr.midY) <= yTol && cr.minX >= pr.minX
-                if isSameLineAdjacent && shouldSplitAfterHyphenFragment(normalized, dictionaryService: dictionaryService) {
+                if isSameLineAdjacent && shouldSplitAfterHyphenFragment(
+                    normalized,
+                    dictionaryService: dictionaryService,
+                    allowShortDictionarySplitting: allowShortDictionarySplitting
+                ) {
                     for piece in splitMixedBoundaryTokens(base) {
-                        out.append(contentsOf: splitGluedASCIITokenIfNeeded(piece, dictionaryService: dictionaryService))
+                        out.append(contentsOf: splitGluedASCIITokenIfNeeded(
+                            piece,
+                            dictionaryService: dictionaryService,
+                            allowShortDictionarySplitting: allowShortDictionarySplitting
+                        ))
                     }
                 } else {
                     out.append(base)
                 }
             } else {
                 for piece in splitMixedBoundaryTokens(base) {
-                    out.append(contentsOf: splitGluedASCIITokenIfNeeded(piece, dictionaryService: dictionaryService))
+                    out.append(contentsOf: splitGluedASCIITokenIfNeeded(
+                        piece,
+                        dictionaryService: dictionaryService,
+                        allowShortDictionarySplitting: allowShortDictionarySplitting
+                    ))
                 }
             }
         }
@@ -1027,7 +1110,8 @@ public final class DocumentTextExtractor {
 
     nonisolated private static func shouldSplitAfterHyphenFragment(
         _ text: String,
-        dictionaryService: DictionaryDatabaseService
+        dictionaryService: DictionaryDatabaseService,
+        allowShortDictionarySplitting: Bool = true
     ) -> Bool {
         let punctSet = CharacterSet(charactersIn: "()[]{},.;:!?'\"“”‘’")
         let core = text.trimmingCharacters(in: punctSet)
@@ -1038,8 +1122,13 @@ public final class DocumentTextExtractor {
         if !isPureASCIIAlpha {
             return splitBoundaryGroups(in: core, trailingSpaceAtEnd: false).count > 1
         }
+        guard allowShortDictionarySplitting || core.count > 16 else { return false }
         guard !dictionaryService.exactWordSegmentationMeta(core).exists else { return false }
-        guard let ranges = splitASCIIWordRangesIfGlued(core, dictionaryService: dictionaryService), ranges.count >= 2 else {
+        guard let ranges = splitASCIIWordRangesIfGlued(
+            core,
+            dictionaryService: dictionaryService,
+            allowShortDictionarySplitting: allowShortDictionarySplitting
+        ), ranges.count >= 2 else {
             return false
         }
         let chars = Array(core.lowercased())
@@ -1234,9 +1323,11 @@ public final class DocumentTextExtractor {
     /// 对纯 ASCII 字母串做词典学术频次加权 DP 拆分（或超长驼峰标题切分），返回各词在 `text` 内的字符索引区间。
     nonisolated private static func splitASCIIWordRangesIfGlued(
         _ text: String,
-        dictionaryService: DictionaryDatabaseService
+        dictionaryService: DictionaryDatabaseService,
+        allowShortDictionarySplitting: Bool = true
     ) -> [Range<Int>]? {
-        guard text.count >= 6, text.count <= 400 else { return nil }
+        let minLen = allowShortDictionarySplitting ? 6 : 17
+        guard text.count >= minLen, text.count <= 400 else { return nil }
         let scalars = Array(text.unicodeScalars)
         guard scalars.allSatisfy({ (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value) }) else {
             return nil
@@ -1253,6 +1344,7 @@ public final class DocumentTextExtractor {
             // 短驼峰品牌/专名（<= 16，如 OpenStax / PDFKit / YouTube / GitHub）若不含“可再拆的粘连子段”，保持原样；
             // 但对于如 BookingaRoom（12 字符，其中 "Bookinga" 不在词典且可被 DP 拆为 "Booking"+"a"，"Room" 在词典）允许拆分！
             if text.count <= 16 {
+                guard allowShortDictionarySplitting else { return nil }
                 if dictionaryService.exactWordSegmentationMeta(text).exists {
                     return nil
                 }
@@ -1264,7 +1356,11 @@ public final class DocumentTextExtractor {
                     totalLen += m.range.length
                     let chunkStart = m.range.location
                     let chunk = ns.substring(with: m.range)
-                    if let subRanges = splitLowerOrTitleCaseASCII(chunk, dictionaryService: dictionaryService) {
+                    if let subRanges = splitLowerOrTitleCaseASCII(
+                        chunk,
+                        dictionaryService: dictionaryService,
+                        allowShortDictionarySplitting: allowShortDictionarySplitting
+                    ) {
                         hasGluedSubchunk = true
                         for sr in subRanges {
                             subExpanded.append((chunkStart + sr.lowerBound)..<(chunkStart + sr.upperBound))
@@ -1280,7 +1376,8 @@ public final class DocumentTextExtractor {
                         subExpanded.append(chunkStart..<(chunkStart + m.range.length))
                     }
                 }
-                if totalLen == text.count && hasGluedSubchunk && allPartsValid && subExpanded.count >= 2 {
+                if totalLen == text.count && hasGluedSubchunk && allPartsValid && subExpanded.count >= 2,
+                   isHighQualitySegmentSplit(subExpanded, in: text) {
                     return subExpanded
                 }
                 return nil
@@ -1292,7 +1389,11 @@ public final class DocumentTextExtractor {
                 totalLen += m.range.length
                 let chunkStart = m.range.location
                 let chunk = ns.substring(with: m.range)
-                if let subRanges = splitLowerOrTitleCaseASCII(chunk, dictionaryService: dictionaryService) {
+                if let subRanges = splitLowerOrTitleCaseASCII(
+                    chunk,
+                    dictionaryService: dictionaryService,
+                    allowShortDictionarySplitting: allowShortDictionarySplitting
+                ) {
                     for sr in subRanges {
                         expanded.append((chunkStart + sr.lowerBound)..<(chunkStart + sr.upperBound))
                     }
@@ -1300,19 +1401,97 @@ public final class DocumentTextExtractor {
                     expanded.append(chunkStart..<(chunkStart + m.range.length))
                 }
             }
-            return totalLen == text.count && expanded.count >= 2 ? expanded : nil
+            if totalLen == text.count && expanded.count >= 2 && isHighQualitySegmentSplit(expanded, in: text) {
+                return expanded
+            }
+            return nil
         }
-        return splitLowerOrTitleCaseASCII(text, dictionaryService: dictionaryService)
+        guard let ranges = splitLowerOrTitleCaseASCII(
+            text,
+            dictionaryService: dictionaryService,
+            allowShortDictionarySplitting: allowShortDictionarySplitting
+        ), isHighQualitySegmentSplit(ranges, in: text) else {
+            return nil
+        }
+        return ranges
+    }
+
+    nonisolated private static let commonCorePrepositionsAndGlue: Set<String> = [
+        "of", "to", "in", "on", "at", "by", "as", "is", "it", "be", "an", "or", "if", "us", "we"
+    ]
+
+    nonisolated private static let protectedDerivativePrefixes: Set<String> = [
+        "anti", "extra", "tri", "semi", "multi", "inter", "super", "under", "over", "counter", "sub", "pre"
+    ]
+
+    /// 质量保护：防止未收录长词（如 `Trigonometric` / `extrema` / `antiderivative`）被 DP 误切成连续短碎片（`Tri go no metric` / `ext rem a` / `ant i derivative`）。
+    nonisolated private static func isHighQualitySegmentSplit(_ ranges: [Range<Int>], in text: String) -> Bool {
+        guard ranges.count >= 2 else { return false }
+        let rawChars = Array(text)
+        let lowerChars = Array(text.lowercased())
+        let segments = ranges.map { String(lowerChars[$0]) }
+
+        // 单字母碎片仅允许 "a" 或原串为大写的 "I"
+        for (idx, r) in ranges.enumerated() where r.count == 1 {
+            let seg = segments[idx]
+            if seg == "a" { continue }
+            if seg == "i" && r.lowerBound < rawChars.count && rawChars[r.lowerBound] == "I" { continue }
+            return false
+        }
+
+        if segments.count >= 3 {
+            func isTrustedShortGlue(_ seg: String) -> Bool {
+                coreHighFrequencyWords.contains(seg) || commonCorePrepositionsAndGlue.contains(seg) || seg == "a"
+            }
+
+            let shortSegments = segments.filter { $0.count <= 3 }
+            let nonGlueShortCount = shortSegments.filter { !isTrustedShortGlue($0) }.count
+
+            // 禁止出现 >= 2 个非高频/非虚词短碎片，或同时存在多个 <=3 碎片且含不可信短碎片
+            if nonGlueShortCount >= 2 { return false }
+            if nonGlueShortCount >= 1 && shortSegments.count >= 2 { return false }
+
+            // 禁止连续 <= 3 字符碎片把词根/派生前缀拆散（如 tri+go+no、ext+rem+a、ant+i）
+            for k in 0..<(segments.count - 1) {
+                let s1 = segments[k]
+                let s2 = segments[k + 1]
+                if s1.count <= 3 && s2.count <= 3 {
+                    if protectedDerivativePrefixes.contains(s1 + s2) {
+                        return false
+                    }
+                    if !isTrustedShortGlue(s1) || !isTrustedShortGlue(s2) {
+                        return false
+                    }
+                }
+            }
+            if segments.count >= 4 {
+                for k in 0..<(segments.count - 2) {
+                    if segments[k].count <= 3 && segments[k + 1].count <= 3 && segments[k + 2].count <= 3 {
+                        let allCore = [segments[k], segments[k + 1], segments[k + 2]].allSatisfy { isTrustedShortGlue($0) }
+                        if !allCore { return false }
+                    }
+                }
+            }
+
+            let longCount = segments.filter { $0.count >= 4 }.count
+            if longCount * 2 < segments.count && nonGlueShortCount >= 1 {
+                return false
+            }
+        }
+        return true
     }
 
     nonisolated private static func splitLowerOrTitleCaseASCII(
         _ text: String,
-        dictionaryService: DictionaryDatabaseService
+        dictionaryService: DictionaryDatabaseService,
+        allowShortDictionarySplitting: Bool = true
     ) -> [Range<Int>]? {
-        guard text.count >= 6, text.count <= 400 else { return nil }
+        let minLen = allowShortDictionarySplitting ? 6 : 17
+        guard text.count >= minLen, text.count <= 400 else { return nil }
         if dictionaryService.exactWordSegmentationMeta(text).exists {
             return nil
         }
+        let rawChars = Array(text)
         let lowerChars = Array(text.lowercased())
         let n = lowerChars.count
         let inf = -1_000_000_000.0
@@ -1330,7 +1509,7 @@ public final class DocumentTextExtractor {
 
                 let score: Double
                 if len == 1 {
-                    guard piece == "a" || piece == "i" else { continue }
+                    guard piece == "a" || (piece == "i" && rawChars[start] == "I") else { continue }
                     score = 2.0
                 } else if len == 2 {
                     guard validTwoLetterEnglishWords.contains(piece) else { continue }
@@ -1385,10 +1564,12 @@ public final class DocumentTextExtractor {
     /// 2. 结合词典学术频次加权 DP 拆分破损无空格长串，保留首尾标点细节与驼峰专名。
     nonisolated public static func splitGluedASCIITokenIfNeeded(
         _ fragment: RawTextFragment,
-        dictionaryService: DictionaryDatabaseService = .shared
+        dictionaryService: DictionaryDatabaseService = .shared,
+        allowShortDictionarySplitting: Bool = true
     ) -> [RawTextFragment] {
         let raw = fragment.text
-        guard raw.count >= 6, raw.count <= 420 else { return [fragment] }
+        let minRawLen = allowShortDictionarySplitting ? 6 : 10
+        guard raw.count >= minRawLen, raw.count <= 420 else { return [fragment] }
         let punctSet = CharacterSet(charactersIn: "()[]{},.;:!?'\"“”‘’")
         let scalars = Array(raw.unicodeScalars)
         var leadCount = 0
@@ -1409,12 +1590,17 @@ public final class DocumentTextExtractor {
             trailCount: trailCount,
             totalScalarCount: scalars.count,
             fragment: fragment,
-            dictionaryService: dictionaryService
+            dictionaryService: dictionaryService,
+            allowShortDictionarySplitting: allowShortDictionarySplitting
         ) {
             return hyphenResult
         }
 
-        guard let ranges = splitASCIIWordRangesIfGlued(text, dictionaryService: dictionaryService) else {
+        guard let ranges = splitASCIIWordRangesIfGlued(
+            text,
+            dictionaryService: dictionaryService,
+            allowShortDictionarySplitting: allowShortDictionarySplitting
+        ) else {
             return [fragment]
         }
 
@@ -1478,7 +1664,8 @@ public final class DocumentTextExtractor {
         trailCount: Int,
         totalScalarCount: Int,
         fragment: RawTextFragment,
-        dictionaryService: DictionaryDatabaseService
+        dictionaryService: DictionaryDatabaseService,
+        allowShortDictionarySplitting: Bool = true
     ) -> [RawTextFragment]? {
         guard let lastHyphenIdx = coreText.lastIndex(of: "-"),
               lastHyphenIdx > coreText.startIndex,
@@ -1488,10 +1675,15 @@ public final class DocumentTextExtractor {
 
         let leftPrefix = String(coreText[...lastHyphenIdx]) // 含 '-'，例如 "Short-"
         let rightPart = String(coreText[coreText.index(after: lastHyphenIdx)...])
-        guard rightPart.count >= 10,
+        let minRightLen = allowShortDictionarySplitting ? 10 : 17
+        guard rightPart.count >= minRightLen,
               rightPart.unicodeScalars.allSatisfy({ (0x0041...0x005A).contains($0.value) || (0x0061...0x007A).contains($0.value) }),
               !dictionaryService.exactWordSegmentationMeta(rightPart).exists,
-              let rightRanges = splitASCIIWordRangesIfGlued(rightPart, dictionaryService: dictionaryService),
+              let rightRanges = splitASCIIWordRangesIfGlued(
+                  rightPart,
+                  dictionaryService: dictionaryService,
+                  allowShortDictionarySplitting: allowShortDictionarySplitting
+              ),
               rightRanges.count >= 2 else {
             return nil
         }

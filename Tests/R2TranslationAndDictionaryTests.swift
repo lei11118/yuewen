@@ -410,4 +410,86 @@ final class R2TranslationAndDictionaryTests: XCTestCase {
 
         await model.shutdownForTeardown()
     }
+
+    func testDictionaryMultiHopSanitizerAndDomainStemGuards() async throws {
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dict = DictionaryDatabaseService(workingDirectory: tempDir)
+        await dict.prewarmAsync()
+
+        // 1) 二跳空释义穿透：tyings -> tie、bivouackings -> bivouac、wots -> wit、greyers -> grey
+        let multiHopCases: [(word: String, expectedLemma: String)] = [
+            ("tyings", "tie"),
+            ("bivouackings", "bivouac"),
+            ("wots", "wit"),
+            ("greyers", "grey")
+        ]
+        for (word, expectedLemma) in multiHopCases {
+            let match = try XCTUnwrap(dict.lookup(wordOrPhrase: word, pack: .general), "\(word) 必须通过二跳还原成功命中")
+            XCTAssertEqual(match.resolvedLemma?.lowercased(), expectedLemma, "\(word) 应穿透还原至 \(expectedLemma)")
+            XCTAssertFalse(match.packPrimaryMeaning.isEmpty, "\(word) 穿透后释义不得为空")
+        }
+
+        // 2) "的变形" / "的变体" 与残缺括号 []<> 清除
+        let blearier = try XCTUnwrap(dict.lookup(wordOrPhrase: "blearier", pack: .general))
+        XCTAssertEqual(blearier.resolvedLemma?.lowercased(), "bleary")
+        XCTAssertFalse(blearier.packPrimaryMeaning.contains("的变形"))
+        XCTAssertTrue(
+            blearier.packPrimaryMeaning.contains("模糊") || blearier.packPrimaryMeaning.contains("朦胧"),
+            "blearier 应还原至 bleary 核心义项，实际=\(blearier.packPrimaryMeaning)"
+        )
+
+        XCTAssertEqual(TranslationSanitizer.pureTranslation("Africanize的变形"), "")
+        XCTAssertEqual(TranslationSanitizer.pureTranslation("sample的变体"), "")
+        if let africanizedMatch = dict.lookup(wordOrPhrase: "africanized", pack: .general) {
+            XCTAssertFalse(africanizedMatch.packPrimaryMeaning.contains("的变形"))
+            XCTAssertFalse(africanizedMatch.packPrimaryMeaning.contains("的变体"))
+        }
+        let africanizedDual = HoverLookupEngine.dualMeanings(
+            for: "africanized",
+            contextSentence: "Africanized bees spread rapidly.",
+            dictionaryPack: .general,
+            dictionaryService: dict
+        )
+        XCTAssertFalse(africanizedDual.contextMeaning.contains("的变形"))
+        XCTAssertFalse(africanizedDual.dictionarySummary.contains("的变形"))
+
+        for bracketedWord in ["aaas", "aahe", "amos"] {
+            let match = try XCTUnwrap(dict.lookup(wordOrPhrase: bracketedWord, pack: .general), "词典必须查到 \(bracketedWord)")
+            XCTAssertFalse(match.packPrimaryMeaning.isEmpty, "\(bracketedWord) 清洗后不得为空")
+            for text in [match.packPrimaryMeaning, match.generalMeaning] + match.candidateSenses {
+                for ch in ["[", "]", "<", ">"] {
+                    XCTAssertFalse(text.contains(ch), "\(bracketedWord) 不得残留括号 '\(ch)': \(text)")
+                }
+            }
+        }
+
+        // 3) 专业词形保护与丢 e 修正：routing / accessing / arguments / assembling
+        let routing = try XCTUnwrap(dict.lookup(wordOrPhrase: "routing", pack: .general))
+        XCTAssertTrue(routing.packPrimaryMeaning.contains("路由"), "routing 应保留「路由」，实际=\(routing.packPrimaryMeaning)")
+        XCTAssertFalse(routing.packPrimaryMeaning.contains("溃败"), "routing 不得被 rout（溃败）污染：\(routing.packPrimaryMeaning)")
+
+        let accessing = try XCTUnwrap(dict.lookup(wordOrPhrase: "accessing", pack: .general))
+        XCTAssertTrue(accessing.packPrimaryMeaning.contains("访问"), "accessing 应包含「访问」，实际=\(accessing.packPrimaryMeaning)")
+
+        let arguments = try XCTUnwrap(dict.lookup(wordOrPhrase: "arguments", pack: .general))
+        XCTAssertTrue(arguments.packPrimaryMeaning.contains("参数"), "arguments 应包含「参数」，实际=\(arguments.packPrimaryMeaning)")
+
+        let assembling = try XCTUnwrap(dict.lookup(wordOrPhrase: "assembling", pack: .general))
+        XCTAssertTrue(assembling.packPrimaryMeaning.contains("汇编"), "assembling 应包含「汇编」，实际=\(assembling.packPrimaryMeaning)")
+
+        // 4) -er 窄义消歧：higher 含 "高"，user / teacher 保留原义
+        let higher = try XCTUnwrap(dict.lookup(wordOrPhrase: "higher", pack: .general))
+        XCTAssertTrue(higher.packPrimaryMeaning.contains("高"), "higher 应合并 high 核心义含「高」，实际=\(higher.packPrimaryMeaning)")
+
+        let user = try XCTUnwrap(dict.lookup(wordOrPhrase: "user", pack: .general))
+        XCTAssertTrue(user.packPrimaryMeaning.contains("使用者"), "user 必须保留原义「使用者」，实际=\(user.packPrimaryMeaning)")
+
+        let teacher = try XCTUnwrap(dict.lookup(wordOrPhrase: "teacher", pack: .general))
+        XCTAssertTrue(
+            teacher.packPrimaryMeaning.contains("教师") || teacher.packPrimaryMeaning.contains("老师"),
+            "teacher 必须保留原义「教师/老师」，实际=\(teacher.packPrimaryMeaning)"
+        )
+    }
 }

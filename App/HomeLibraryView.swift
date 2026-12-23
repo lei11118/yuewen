@@ -1000,22 +1000,25 @@ public struct HomeLibraryView: View {
 
             // 4) 前封图文内容层：统一单行顶栏 + 诗签正反拓印 + 底左单行微雕章阵列
             VStack(alignment: .leading, spacing: 0) {
-                // 单行整合天眉：日期与硬壳印铭 + 透明铜绿工具三键
-                HStack(alignment: .center, spacing: 10) {
-                    HStack(spacing: 6) {
+                // 单行整合天眉：日期与硬壳印铭 + 透明铜绿工具四键
+                let isCompactHeader = stageSize.width < 600
+                HStack(alignment: .center, spacing: isCompactHeader ? 8 : 10) {
+                    HStack(spacing: isCompactHeader ? 5 : 6) {
                         Rectangle()
                             .fill(tokens.sparkColor)
                             .frame(width: 5, height: 5)
                         Text("\(dateSeal.monthLabel) · \(dateSeal.dayNumber)日 · \(dateSeal.weekdayLabel)")
                             .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
-                            .tracking(0.8)
+                            .tracking(isCompactHeader ? 0.5 : 0.8)
                             .foregroundStyle(tokens.secondaryColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         Text("|")
                             .font(.system(size: 11, weight: .light))
                             .foregroundStyle(tokens.hairlineColor)
-                        Text("HARDCOVER FOLIO · 黄金 φ × √2 静读室")
+                        Text(isCompactHeader ? "FOLIO · φ × √2" : "HARDCOVER FOLIO · φ × √2")
                             .font(YuewenFonts.humanistUI(size: 10, weight: .bold))
-                            .tracking(1.1)
+                            .tracking(isCompactHeader ? 0.7 : 0.9)
                             .foregroundStyle(tokens.sparkColor.opacity(0.90))
                             .lineLimit(1)
                             .minimumScaleFactor(0.82)
@@ -1023,7 +1026,7 @@ public struct HomeLibraryView: View {
 
                     Spacer(minLength: 8)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: isCompactHeader ? 5 : 6) {
                         techTreeAtlasEntryPill(tokens: tokens)
                         monolithGlassUtilityPill(
                             title: "光影",

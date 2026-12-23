@@ -184,9 +184,14 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 5.0), "Interactive PDF sheaf preview in left ledger should render")
         XCTAssertTrue(epubPreview.waitForExistence(timeout: 3.0), "Interactive EPUB hardcover preview in left ledger should render")
         multiPagePreview.swipeLeft()
-        Thread.sleep(forTimeInterval: 0.3)
+        Thread.sleep(forTimeInterval: 0.55)
         let sampleBtn = app.buttons["home.sample.multiPage"]
         XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
+        let hittableDeadline = Date().addingTimeInterval(2.5)
+        while !sampleBtn.isHittable && Date() < hittableDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertTrue(sampleBtn.isHittable, "home.sample.multiPage must be hittable after swipeLeft")
         sampleBtn.tap()
         Thread.sleep(forTimeInterval: 0.18)
         attachScreenshot(named: "02b_book_opening_3d")
@@ -295,8 +300,22 @@ final class YuewenUITests: XCTestCase {
 
         // 场景 A：Pencil 悬停单词 -> 上下双自适应窗（语境翻译 + 词典翻译）
         XCTAssertTrue(app.descendants(matching: .any)["hover.popupContainer"].firstMatch.waitForExistence(timeout: 6.0))
-        XCTAssertTrue(app.descendants(matching: .any)["hover.contextPopup"].firstMatch.waitForExistence(timeout: 2.0))
+        let contextPopup = app.descendants(matching: .any)["hover.contextPopup"].firstMatch
+        XCTAssertTrue(contextPopup.waitForExistence(timeout: 2.0))
         XCTAssertTrue(app.descendants(matching: .any)["hover.dictionaryPopup"].firstMatch.exists)
+        let singleSaveBtn = app.buttons["hover.saveDictBtn"].firstMatch
+        let singleSpeakBtn = app.buttons["hover.speakBtn"].firstMatch
+        XCTAssertTrue(singleSaveBtn.waitForExistence(timeout: 2.0), "Single-word hover card must expose hover.saveDictBtn")
+        XCTAssertTrue(singleSpeakBtn.waitForExistence(timeout: 2.0), "Single-word hover card must expose hover.speakBtn")
+        let paddedContextFrame = contextPopup.frame.insetBy(dx: -2.0, dy: -2.0)
+        XCTAssertTrue(
+            paddedContextFrame.contains(singleSaveBtn.frame),
+            "hover.saveDictBtn frame \(singleSaveBtn.frame) overflowed hover.contextPopup frame \(contextPopup.frame)"
+        )
+        XCTAssertTrue(
+            paddedContextFrame.contains(singleSpeakBtn.frame),
+            "hover.speakBtn frame \(singleSpeakBtn.frame) overflowed hover.contextPopup frame \(contextPopup.frame)"
+        )
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "07_hover_single_word_dual_popups")
 
@@ -318,9 +337,12 @@ final class YuewenUITests: XCTestCase {
         let phraseTrigger = app.buttons["test.scene.phraseHover"]
         XCTAssertTrue(phraseTrigger.waitForExistence(timeout: 3.0))
         phraseTrigger.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["hover.phraseSummaryPopup"].firstMatch.waitForExistence(timeout: 4.0))
+        let phrasePopup = app.descendants(matching: .any)["hover.phraseSummaryPopup"].firstMatch
+        XCTAssertTrue(phrasePopup.waitForExistence(timeout: 4.0))
         XCTAssertTrue(app.descendants(matching: .any)["hover.miniWord.0"].firstMatch.exists)
         XCTAssertTrue(app.descendants(matching: .any)["hover.miniWord.1"].firstMatch.exists)
+        let riverBankTitle = phrasePopup.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "river bank")).firstMatch
+        XCTAssertTrue(riverBankTitle.waitForExistence(timeout: 2.0), "hover.phraseSummaryPopup must display 'river bank' title without clipping")
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "08_hover_phrase_multi_popups")
 
