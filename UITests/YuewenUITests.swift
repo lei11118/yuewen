@@ -311,6 +311,7 @@ final class YuewenUITests: XCTestCase {
         let singleSpeakBtn = app.buttons["hover.speakBtn"].firstMatch
         XCTAssertTrue(singleSaveBtn.waitForExistence(timeout: 2.0), "Single-word hover card must expose hover.saveDictBtn")
         XCTAssertTrue(singleSpeakBtn.waitForExistence(timeout: 2.0), "Single-word hover card must expose hover.speakBtn")
+        Thread.sleep(forTimeInterval: 0.55)
         let paddedContextFrame = contextPopup.frame.insetBy(dx: -2.0, dy: -2.0)
         XCTAssertTrue(
             paddedContextFrame.contains(singleSaveBtn.frame),

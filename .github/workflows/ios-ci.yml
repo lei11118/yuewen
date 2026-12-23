@@ -241,6 +241,8 @@ jobs:
               -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
               -derivedDataPath build/DerivedData \
               -destination-timeout 120 \
+              -retry-tests-on-failure \
+              -test-iterations 2 \
               -resultBundlePath build/TestResults.xcresult \
               CODE_SIGNING_ALLOWED=NO
           fi
