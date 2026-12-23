@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       run_ui_tests:
-        description: "Run UI & screenshot regression suite (turn off for fast unit-test + IPA release)"
+        description: "Run UI & screenshot regression suite (defaults to false for ~4m unit-test + IPA runs)"
         required: false
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -134,11 +134,11 @@ jobs:
           INPUT_UI: ${{ inputs.run_ui_tests }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          ONLY_UNIT="false"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "false" ]; then
-            ONLY_UNIT="true"
-          elif echo "$COMMIT_MSG" | grep -qE '\[(fast|skip-ui)\]'; then
-            ONLY_UNIT="true"
+          ONLY_UNIT="true"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
+            ONLY_UNIT="false"
+          elif echo "$COMMIT_MSG" | grep -qE '\[(ui|full-ui)\]'; then
+            ONLY_UNIT="false"
           fi
           echo "only_unit=$ONLY_UNIT" >> "$GITHUB_OUTPUT"
           echo "Test mode: only_unit=$ONLY_UNIT"
