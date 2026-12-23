@@ -1074,6 +1074,14 @@ public final class PrototypeWorkspaceModel {
 
         guard !Task.isCancelled, token == documentLoadToken else { return }
         isLoadingDocument = true
+        currentDocumentTitle = title
+        currentMediaFormat = .epub
+        pdfOutlineItems = []
+        currentPageLayer = nil
+        activeSelection = nil
+        hoverLookupTarget = nil
+        translationResult = nil
+        translationErrorMessage = nil
         loadingStageDescription = "正在解析精装书卷与目录…"
         loadingProgress = 0.08
 
@@ -1082,6 +1090,11 @@ public final class PrototypeWorkspaceModel {
             let book = try await EPUBDocumentService.parseBookAsync(at: url)
             try Task.checkCancellation()
             guard token == documentLoadToken else { return }
+            if !book.chapters.isEmpty {
+                pdfOutlineItems = book.chapters.enumerated().map { idx, ch in
+                    PDFOutlineNode(id: "epub_\(idx)_\(ch.id)", title: ch.title, pageIndex: 0, level: ch.level)
+                }
+            }
 
             let fingerprint: String
             if let precomputedFingerprint, !precomputedFingerprint.isEmpty {
@@ -1535,6 +1548,14 @@ public final class PrototypeWorkspaceModel {
     ) async {
         guard !Task.isCancelled, token == documentLoadToken else { return }
         isLoadingDocument = true
+        currentDocumentTitle = title
+        currentMediaFormat = .pdf
+        pdfOutlineItems = []
+        currentPageLayer = nil
+        activeSelection = nil
+        hoverLookupTarget = nil
+        translationResult = nil
+        translationErrorMessage = nil
         loadingStageDescription = "正在载入 PDF 文档与目录…"
         loadingProgress = 0.15
 

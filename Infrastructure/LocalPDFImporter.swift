@@ -288,7 +288,7 @@ public enum LocalPDFImporter {
 
     public static func computeSHA256HexAsync(for url: URL) async throws -> String {
         try Task.checkCancellation()
-        return try await Task.detached(priority: .utility) {
+        return try await Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             return try computeSHA256Hex(for: url)
         }.value

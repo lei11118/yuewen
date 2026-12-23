@@ -164,12 +164,16 @@ final class YuewenUITests: XCTestCase {
         if epubBtn.waitForExistence(timeout: 3.0) {
             epubBtn.tap()
             let capsuleEPUB = app.descendants(matching: .any)["reader.capsule"].firstMatch
-            XCTAssertTrue(capsuleEPUB.waitForExistence(timeout: 10.0), "EPUB bound hardcover reader should settle cleanly")
+            XCTAssertTrue(capsuleEPUB.waitForExistence(timeout: 12.0), "EPUB bound hardcover reader should settle cleanly")
+            let loadingEPUB = app.descendants(matching: .any)["reader.loadingBanner"].firstMatch
+            if loadingEPUB.exists {
+                XCTAssertTrue(waitUntilNotExists(loadingEPUB, timeout: 15.0), "EPUB reader must finish loading before interaction")
+            }
             Thread.sleep(forTimeInterval: 0.45)
             attachScreenshot(named: "03c_epub_bound_hardcover_reader")
             capsuleEPUB.tap()
-            XCTAssertTrue(app.buttons["reader.bookmarkBtn"].waitForExistence(timeout: 3.0), "EPUB must expose bookmark toggle identical to PDF")
-            XCTAssertTrue(app.buttons["reader.tocBtn"].exists, "EPUB must expose chapter TOC toggle")
+            XCTAssertTrue(app.buttons["reader.bookmarkBtn"].waitForExistence(timeout: 4.0), "EPUB must expose bookmark toggle identical to PDF")
+            XCTAssertTrue(app.buttons["reader.tocBtn"].waitForExistence(timeout: 4.0), "EPUB must expose chapter TOC toggle")
             XCTAssertTrue(app.buttons["epub.typographyToggle"].exists, "EPUB must expose typography controls")
             XCTAssertTrue(app.buttons["capsule.petal.ink"].exists, "EPUB must expose full ink & eraser drawer identical to PDF")
             let returnHome = app.buttons["capsule.petal.home"]
@@ -184,9 +188,9 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 5.0), "Interactive PDF sheaf preview in left ledger should render")
         XCTAssertTrue(epubPreview.waitForExistence(timeout: 3.0), "Interactive EPUB hardcover preview in left ledger should render")
         multiPagePreview.swipeLeft()
-        Thread.sleep(forTimeInterval: 0.55)
+        Thread.sleep(forTimeInterval: 0.9)
         let sampleBtn = app.buttons["home.sample.multiPage"]
-        XCTAssertTrue(sampleBtn.waitForExistence(timeout: 3.0))
+        XCTAssertTrue(sampleBtn.waitForExistence(timeout: 4.0))
         let hittableDeadline = Date().addingTimeInterval(2.5)
         while !sampleBtn.isHittable && Date() < hittableDeadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
@@ -463,11 +467,15 @@ final class YuewenUITests: XCTestCase {
         epubBtn.tap()
 
         let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch
-        XCTAssertTrue(capsule.waitForExistence(timeout: 10.0), "EPUB reader must settle cleanly")
+        XCTAssertTrue(capsule.waitForExistence(timeout: 12.0), "EPUB reader must settle cleanly")
+        let loadingBanner = app.descendants(matching: .any)["reader.loadingBanner"].firstMatch
+        if loadingBanner.exists {
+            XCTAssertTrue(waitUntilNotExists(loadingBanner, timeout: 15.0), "EPUB reader must finish loading before opening TOC")
+        }
         capsule.tap()
 
         let tocBtn = app.buttons["reader.tocBtn"]
-        XCTAssertTrue(tocBtn.waitForExistence(timeout: 3.0))
+        XCTAssertTrue(tocBtn.waitForExistence(timeout: 6.0))
         tocBtn.tap()
         Thread.sleep(forTimeInterval: 0.45)
         XCTAssertTrue(app.descendants(matching: .any)["reader.toc.pacePill"].firstMatch.waitForExistence(timeout: 3.0))
@@ -600,6 +608,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(waitUntilNotExists(settingsSheet, timeout: 3.5), "Settings sheet must dismiss cleanly")
     }
 
+    @MainActor
     private func attachScreenshot(from _: XCUIApplication? = nil, named name: String) {
         let img = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: img)

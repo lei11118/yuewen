@@ -957,14 +957,10 @@ public struct BookCover3DPreview: View {
                                 return
                             }
 
-                            let feedback = UISelectionFeedbackGenerator()
-                            feedback.prepare()
-
                             if kind == .sheafOfPages {
                                 if abs(dx) > 10 {
                                     let delta = dx < 0 ? 1 : -1
                                     let nextIdx = max(0, activePreviewPageIndex + delta)
-                                    feedback.selectionChanged()
                                     withAnimation(YuewenMotion.fluidMorph) {
                                         activePreviewPageIndex = nextIdx
                                     }
@@ -978,7 +974,6 @@ public struct BookCover3DPreview: View {
                                 }
                             } else {
                                 if abs(dx) > 12 {
-                                    feedback.selectionChanged()
                                     if dx < -12 {
                                         if isHingedOpen {
                                             let nextCh = max(1, activePreviewPageIndex + 1)
@@ -1002,6 +997,7 @@ public struct BookCover3DPreview: View {
                             }
                         }
                 )
+                .sensoryFeedback(.selection, trigger: activePreviewPageIndex)
                 .task(id: request?.cacheKey ?? title) {
                     if let req = request {
                         if let cachedCount = BookCoverService.shared.cachedPageCount(for: req) {
