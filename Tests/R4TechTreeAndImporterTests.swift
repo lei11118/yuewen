@@ -251,6 +251,8 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(dictAfter, dictBefore)
 
         // 知识点级逐条打卡 + 自动晋升 mastered + 全域通关 Lv.100 未至境检查
+        // 先将 rootNode 重置为 available（因为上文 218 行曾将其作为 nextNode 前置设为 mastered）
+        try await treeStore.setNodeStatus(.available, nodeID: rootNode.id, in: graph.id)
         let rootUnits = rootNode.resolvedKnowledgeUnits
         XCTAssertEqual(rootUnits.count, 6)
         for u in rootUnits.dropLast() {

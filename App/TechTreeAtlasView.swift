@@ -211,6 +211,7 @@ public struct TechTreeAtlasView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("techtree.atlas")
+        .preferredColorScheme(layoutDirection == .concentricCloud ? .dark : nil)
     }
 
     // MARK: - 顶部命令栏（切换树 · 搜索定位 · 导入 · 视角控制）
@@ -236,8 +237,10 @@ public struct TechTreeAtlasView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 11.5, weight: .bold))
-                        Text("返回书斋")
+                        Text("返回")
                             .font(YuewenFonts.humanistUI(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(titleColor)
                     .padding(.horizontal, 11)
@@ -392,7 +395,7 @@ public struct TechTreeAtlasView: View {
                 // 4. 升级雷达 + 星云/横脉/纵梯切换 + 全图 + 未至境碑铭 + 导入
                 HStack(spacing: 6) {
                     toolbarActionButton(
-                        title: isDashboardOpen ? "收起雷达" : "升级雷达",
+                        title: isDashboardOpen ? "收起" : "雷达",
                         icon: "gauge.with.dots.needle.67percent",
                         id: "techtree.dashboardToggleBtn"
                     ) {
@@ -442,7 +445,7 @@ public struct TechTreeAtlasView: View {
 
                     if metrics.isAllKnowledgeConquered {
                         toolbarActionButton(
-                            title: "未至境碑铭",
+                            title: "未至境",
                             icon: "sparkles",
                             id: "techtree.frontierCertBtn"
                         ) {
@@ -459,8 +462,10 @@ public struct TechTreeAtlasView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "square.and.arrow.down")
                                 .font(.system(size: 11, weight: .bold))
-                            Text("导入大纲")
+                            Text("导入")
                                 .font(YuewenFonts.humanistUI(size: 11.5, weight: .bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
                         .padding(.horizontal, 11)
@@ -495,6 +500,8 @@ public struct TechTreeAtlasView: View {
                     .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                 Text(title)
                     .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(isDark ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.deepAtelierEmerald)
             }
             .padding(.horizontal, 9)
@@ -2105,7 +2112,6 @@ private struct TechTreeStarDotButton: View {
                         Circle()
                             .stroke(Color.white.opacity(status == .locked ? 0.22 : 0.65), lineWidth: 0.9)
                     )
-                    .shadow(color: domainAccent.opacity(status == .mastered ? 0.85 : 0.45), radius: status == .mastered ? 7 : 3)
 
                 if status == .mastered {
                     Circle()
