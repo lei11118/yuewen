@@ -84,18 +84,18 @@ public enum TechTreeDomain: String, CaseIterable, Codable, Identifiable, Hashabl
         }
     }
 
-    /// 遵循精装书斋双色棱角规范的领域点缀色阶（十六进制与语义描述）。
+    /// 遵循天文星图分区星云色阶（9 大领域在深色宇宙底布与暖杏纸面上皆清晰可辨）。
     public var accentHex: String {
         switch self {
-        case .foundations: return "#33A271"
-        case .computingAI: return "#2B8A7E"
-        case .naturalSciences: return "#4C8C6B"
-        case .lifeMedicine: return "#D96B38"
-        case .engineeringTech: return "#E67E37"
-        case .economicsBusiness: return "#C5922C"
-        case .societyLaw: return "#5C8A6D"
-        case .humanitiesArts: return "#CF6631"
-        case .agricultureServices: return "#3E8E58"
+        case .foundations: return "#3ECF8E"       // 翠玉星辉
+        case .computingAI: return "#2CD4D9"       // 青瓷星云
+        case .naturalSciences: return "#5B9EFF"   // 天枢星蓝
+        case .lifeMedicine: return "#FF786B"      // 朱砂丹辉
+        case .engineeringTech: return "#F59E3F"   // 琥珀铜辉
+        case .economicsBusiness: return "#E5C158" // 珀金天秤
+        case .societyLaw: return "#A78BFA"        // 紫微星纬
+        case .humanitiesArts: return "#E879A6"    // 茜红文脉
+        case .agricultureServices: return "#84CC5C"// 竹青生息
         }
     }
 
@@ -146,6 +146,93 @@ public enum TechTreeTier: Int, CaseIterable, Comparable, Codable, Identifiable, 
     }
 }
 
+/// 真实教科书教育学段分阶（从义务教育一路直达人类已知学科最外层边界）。
+public enum TechTreeTextbookStage: Int, CaseIterable, Comparable, Codable, Identifiable, Hashable, Sendable {
+    case elementary = 0
+    case middleSchool = 1
+    case highSchool = 2
+    case undergraduate = 3
+    case graduateResearch = 4
+    case frontierHorizon = 5
+
+    public var id: Int { rawValue }
+
+    public static func < (lhs: TechTreeTextbookStage, rhs: TechTreeTextbookStage) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    public var title: String {
+        switch self {
+        case .elementary: return "小学筑基 · K1–K6"
+        case .middleSchool: return "初中通识 · 初一至初三"
+        case .highSchool: return "高中分科 · 必修选修"
+        case .undergraduate: return "本科核心 · 专业教材"
+        case .graduateResearch: return "研博前沿 · 专著创新"
+        case .frontierHorizon: return "已知边界 · 最外层合流"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .elementary: return "小学"
+        case .middleSchool: return "初中"
+        case .highSchool: return "高中"
+        case .undergraduate: return "本科"
+        case .graduateResearch: return "研博"
+        case .frontierHorizon: return "最外层边界"
+        }
+    }
+
+    public var englishLabel: String {
+        switch self {
+        case .elementary: return "Stage I · Primary"
+        case .middleSchool: return "Stage II · Middle School"
+        case .highSchool: return "Stage III · High School"
+        case .undergraduate: return "Stage IV · Undergraduate"
+        case .graduateResearch: return "Stage V · Graduate & Frontier"
+        case .frontierHorizon: return "Horizon · Edge of Known"
+        }
+    }
+
+    public var defaultTier: TechTreeTier {
+        switch self {
+        case .elementary: return .literacy
+        case .middleSchool, .highSchool: return .core
+        case .undergraduate: return .specialization
+        case .graduateResearch, .frontierHorizon: return .frontier
+        }
+    }
+
+    public static func fallbackStage(for tier: TechTreeTier) -> TechTreeTextbookStage {
+        switch tier {
+        case .literacy: return .elementary
+        case .core: return .highSchool
+        case .specialization: return .undergraduate
+        case .frontier: return .graduateResearch
+        }
+    }
+}
+
+/// 单个具体教科书知识点/章回单元（挂在某知识类别节点下，支持逐条打勾积累 XP 与通关率）。
+public struct TechTreeKnowledgeUnit: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let textbookRef: String
+    public let xp: Int
+
+    public init(
+        id: String,
+        title: String,
+        textbookRef: String = "",
+        xp: Int = 20
+    ) {
+        self.id = id
+        self.title = title
+        self.textbookRef = textbookRef
+        self.xp = max(5, xp)
+    }
+}
+
 /// 单个知识节点的当前解锁与掌握状态。
 public enum TechTreeNodeStatus: String, CaseIterable, Codable, Hashable, Sendable {
     case locked = "locked"
@@ -163,19 +250,25 @@ public enum TechTreeNodeStatus: String, CaseIterable, Codable, Hashable, Sendabl
     }
 }
 
-/// 学习科技树节点模型：每步均明确刻画前置依赖 (`prerequisiteIDs`) 与结构定位。
+/// 学习科技树节点模型：代表一个包含多个具体教科书知识点的课程类别，明确刻画学段 (`stage`) 与前置依赖 (`prerequisiteIDs`)。
 public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let title: String
     public let subtitle: String
     public let domain: TechTreeDomain
     public let tier: TechTreeTier
+    public let stage: TechTreeTextbookStage
     public let summary: String
     public let keyConcepts: [String]
+    public let knowledgeUnits: [TechTreeKnowledgeUnit]
     public let estimatedHours: Int
     public let prerequisiteIDs: [String]
     public let isMilestone: Bool
     public let customOrder: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, subtitle, domain, tier, stage, summary, keyConcepts, knowledgeUnits, estimatedHours, prerequisiteIDs, isMilestone, customOrder
+    }
 
     public init(
         id: String,
@@ -183,8 +276,10 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         subtitle: String = "",
         domain: TechTreeDomain,
         tier: TechTreeTier,
+        stage: TechTreeTextbookStage? = nil,
         summary: String = "",
         keyConcepts: [String] = [],
+        knowledgeUnits: [TechTreeKnowledgeUnit] = [],
         estimatedHours: Int = 12,
         prerequisiteIDs: [String] = [],
         isMilestone: Bool = false,
@@ -195,12 +290,62 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         self.subtitle = subtitle
         self.domain = domain
         self.tier = tier
+        self.stage = stage ?? TechTreeTextbookStage.fallbackStage(for: tier)
         self.summary = summary
         self.keyConcepts = keyConcepts
+        self.knowledgeUnits = knowledgeUnits
         self.estimatedHours = max(1, estimatedHours)
         self.prerequisiteIDs = prerequisiteIDs
         self.isMilestone = isMilestone
         self.customOrder = customOrder
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        domain = try c.decode(TechTreeDomain.self, forKey: .domain)
+        tier = try c.decode(TechTreeTier.self, forKey: .tier)
+        stage = try c.decodeIfPresent(TechTreeTextbookStage.self, forKey: .stage)
+            ?? TechTreeTextbookStage.fallbackStage(for: tier)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        keyConcepts = try c.decodeIfPresent([String].self, forKey: .keyConcepts) ?? []
+        knowledgeUnits = try c.decodeIfPresent([TechTreeKnowledgeUnit].self, forKey: .knowledgeUnits) ?? []
+        estimatedHours = max(1, try c.decodeIfPresent(Int.self, forKey: .estimatedHours) ?? 12)
+        prerequisiteIDs = try c.decodeIfPresent([String].self, forKey: .prerequisiteIDs) ?? []
+        isMilestone = try c.decodeIfPresent(Bool.self, forKey: .isMilestone) ?? false
+        customOrder = try c.decodeIfPresent(Int.self, forKey: .customOrder) ?? 0
+    }
+
+    /// 实际参与量化统计的具体教科书知识点条目（优先使用显式 `knowledgeUnits`，导入图谱自动按核心概念生成可勾选单元）。
+    public var resolvedKnowledgeUnits: [TechTreeKnowledgeUnit] {
+        if !knowledgeUnits.isEmpty {
+            return knowledgeUnits
+        }
+        if !keyConcepts.isEmpty {
+            let eachXP = max(12, (estimatedHours * 10) / max(1, keyConcepts.count))
+            return keyConcepts.enumerated().map { idx, concept in
+                TechTreeKnowledgeUnit(
+                    id: "\(id)::u\(idx)",
+                    title: concept,
+                    textbookRef: subtitle.isEmpty ? stage.shortTitle : subtitle,
+                    xp: eachXP
+                )
+            }
+        }
+        return [
+            TechTreeKnowledgeUnit(
+                id: "\(id)::u0",
+                title: title,
+                textbookRef: stage.shortTitle,
+                xp: max(20, estimatedHours * 10)
+            )
+        ]
+    }
+
+    public var totalXP: Int {
+        resolvedKnowledgeUnits.reduce(0) { $0 + $1.xp } + (isMilestone ? 60 : 0)
     }
 }
 
@@ -618,14 +763,19 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-/// 单棵科技树独立学习进度状态（完全独立于文档/生词/书签，支持原子持久化）。
+/// 单棵科技树独立学习进度状态（完全独立于文档/生词/书签，支持原子持久化与知识点级量化进度）。
 public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
     public let graphID: String
     public var masteredNodeIDs: Set<String>
     public var inProgressNodeIDs: Set<String>
     public var bookmarkedGoalNodeIDs: Set<String>
     public var personalNotes: [String: String]
+    public var completedUnitIDsByNode: [String: Set<String>]
     public var updatedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case graphID, masteredNodeIDs, inProgressNodeIDs, bookmarkedGoalNodeIDs, personalNotes, completedUnitIDsByNode, updatedAt
+    }
 
     public init(
         graphID: String,
@@ -633,6 +783,7 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         inProgressNodeIDs: Set<String> = [],
         bookmarkedGoalNodeIDs: Set<String> = [],
         personalNotes: [String: String] = [:],
+        completedUnitIDsByNode: [String: Set<String>] = [:],
         updatedAt: Date = Date()
     ) {
         self.graphID = graphID
@@ -640,6 +791,318 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         self.inProgressNodeIDs = inProgressNodeIDs
         self.bookmarkedGoalNodeIDs = bookmarkedGoalNodeIDs
         self.personalNotes = personalNotes
+        self.completedUnitIDsByNode = completedUnitIDsByNode
         self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        graphID = try c.decode(String.self, forKey: .graphID)
+        masteredNodeIDs = try c.decodeIfPresent(Set<String>.self, forKey: .masteredNodeIDs) ?? []
+        inProgressNodeIDs = try c.decodeIfPresent(Set<String>.self, forKey: .inProgressNodeIDs) ?? []
+        bookmarkedGoalNodeIDs = try c.decodeIfPresent(Set<String>.self, forKey: .bookmarkedGoalNodeIDs) ?? []
+        personalNotes = try c.decodeIfPresent([String: String].self, forKey: .personalNotes) ?? [:]
+        completedUnitIDsByNode = try c.decodeIfPresent([String: Set<String>].self, forKey: .completedUnitIDsByNode) ?? [:]
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public func completedUnitIDs(for node: TechTreeNode) -> Set<String> {
+        let validIDs = Set(node.resolvedKnowledgeUnits.map(\.id))
+        if masteredNodeIDs.contains(node.id) {
+            return validIDs
+        }
+        return (completedUnitIDsByNode[node.id] ?? []).intersection(validIDs)
+    }
+}
+
+/// 分学段进度汇总。
+public struct TechTreeStageBreakdown: Identifiable, Equatable, Hashable, Sendable {
+    public var id: TechTreeTextbookStage { stage }
+    public let stage: TechTreeTextbookStage
+    public let totalNodes: Int
+    public let masteredNodes: Int
+    public let totalUnits: Int
+    public let completedUnits: Int
+
+    public var ratio: Double {
+        guard totalUnits > 0 else { return 0 }
+        return Double(completedUnits) / Double(totalUnits)
+    }
+}
+
+/// 分领域进度汇总。
+public struct TechTreeDomainBreakdown: Identifiable, Equatable, Hashable, Sendable {
+    public var id: TechTreeDomain { domain }
+    public let domain: TechTreeDomain
+    public let totalNodes: Int
+    public let masteredNodes: Int
+    public let totalUnits: Int
+    public let completedUnits: Int
+
+    public var ratio: Double {
+        guard totalUnits > 0 else { return 0 }
+        return Double(completedUnits) / Double(totalUnits)
+    }
+}
+
+/// 推荐下一战学习任务（"该向哪里努力"）。
+public struct TechTreeQuestRecommendation: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { node.id }
+    public let node: TechTreeNode
+    public let status: TechTreeNodeStatus
+    public let completedUnits: Int
+    public let totalUnits: Int
+    public let remainingXP: Int
+    public let isBookmarked: Bool
+    public let reason: String
+}
+
+/// 可量化全系统打怪升级总览模型。
+public struct TechTreeQuantifiedMetrics: Equatable, Hashable, Sendable {
+    public let totalNodes: Int
+    public let masteredNodes: Int
+    public let inProgressNodes: Int
+    public let availableNodes: Int
+    public let lockedNodes: Int
+    public let totalKnowledgeUnits: Int
+    public let completedKnowledgeUnits: Int
+    public let totalHours: Int
+    public let completedHours: Int
+    public let earnedXP: Int
+    public let totalXP: Int
+    public let level: Int
+    public let xpIntoCurrentLevel: Int
+    public let xpNeededForNextLevel: Int
+    public let rankTitle: String
+    public let rankEnglishTitle: String
+    public let frontierHorizonNodesTotal: Int
+    public let frontierHorizonNodesMastered: Int
+    public let stageBreakdowns: [TechTreeStageBreakdown]
+    public let domainBreakdowns: [TechTreeDomainBreakdown]
+    public let recommendedQuests: [TechTreeQuestRecommendation]
+
+    public var masteryRatio: Double {
+        guard totalKnowledgeUnits > 0 else { return 0 }
+        return Double(completedKnowledgeUnits) / Double(totalKnowledgeUnits)
+    }
+
+    public var levelProgressRatio: Double {
+        guard xpNeededForNextLevel > 0 else { return 1.0 }
+        return min(1.0, max(0.0, Double(xpIntoCurrentLevel) / Double(xpNeededForNextLevel)))
+    }
+
+    /// 当全部已知教科书类别与最外层知识单元均被征服时，宣告踏入「真正人类未至区域」。
+    public var isAllKnowledgeConquered: Bool {
+        totalNodes > 0 && masteredNodes == totalNodes && completedKnowledgeUnits == totalKnowledgeUnits
+    }
+}
+
+extension TechTreeGraph {
+    /// 计算整棵科技树的精确可量化升级数据、分学段/分学科分布与下一步推进推荐。
+    public func computeQuantifiedMetrics(progress: TechTreeProgressState) -> TechTreeQuantifiedMetrics {
+        let totalNodes = nodes.count
+        var masteredNodes = 0
+        var inProgressNodes = 0
+        var availableNodes = 0
+        var lockedNodes = 0
+
+        var totalUnits = 0
+        var completedUnits = 0
+        var totalHours = 0
+        var completedHours = 0
+        var earnedXP = 0
+        var totalXP = 0
+
+        var horizonTotal = 0
+        var horizonMastered = 0
+
+        var stageAgg: [TechTreeTextbookStage: (tn: Int, mn: Int, tu: Int, cu: Int)] = [:]
+        var domainAgg: [TechTreeDomain: (tn: Int, mn: Int, tu: Int, cu: Int)] = [:]
+        var quests: [(score: Int, rec: TechTreeQuestRecommendation)] = []
+
+        var outgoingCounts: [String: Int] = [:]
+        for n in nodes {
+            for p in Set(n.prerequisiteIDs) {
+                outgoingCounts[p, default: 0] += 1
+            }
+        }
+
+        for node in nodes {
+            let status = unlockState(
+                for: node.id,
+                masteredIDs: progress.masteredNodeIDs,
+                inProgressIDs: progress.inProgressNodeIDs
+            )
+            switch status {
+            case .mastered: masteredNodes += 1
+            case .inProgress: inProgressNodes += 1
+            case .available: availableNodes += 1
+            case .locked: lockedNodes += 1
+            }
+
+            let units = node.resolvedKnowledgeUnits
+            let completedSet = progress.completedUnitIDs(for: node)
+            let nodeTotalUnits = units.count
+            let nodeDoneUnits = (status == .mastered) ? nodeTotalUnits : completedSet.count
+
+            totalUnits += nodeTotalUnits
+            completedUnits += nodeDoneUnits
+            totalHours += node.estimatedHours
+
+            let nodeUnitTotalXP = units.reduce(0) { $0 + $1.xp }
+            let milestoneBonus = node.isMilestone ? 60 : 0
+            let nodeTotalXP = nodeUnitTotalXP + milestoneBonus
+            totalXP += nodeTotalXP
+
+            let nodeEarnedXP: Int
+            if status == .mastered {
+                nodeEarnedXP = nodeTotalXP
+                completedHours += node.estimatedHours
+            } else {
+                nodeEarnedXP = units.reduce(0) { partial, unit in
+                    completedSet.contains(unit.id) ? (partial + unit.xp) : partial
+                }
+                if nodeTotalUnits > 0 {
+                    completedHours += Int((Double(node.estimatedHours) * Double(nodeDoneUnits) / Double(nodeTotalUnits)).rounded(.down))
+                }
+            }
+            earnedXP += nodeEarnedXP
+
+            if node.stage == .frontierHorizon {
+                horizonTotal += 1
+                if status == .mastered { horizonMastered += 1 }
+            }
+
+            var sCur = stageAgg[node.stage] ?? (0, 0, 0, 0)
+            sCur.tn += 1
+            if status == .mastered { sCur.mn += 1 }
+            sCur.tu += nodeTotalUnits
+            sCur.cu += nodeDoneUnits
+            stageAgg[node.stage] = sCur
+
+            var dCur = domainAgg[node.domain] ?? (0, 0, 0, 0)
+            dCur.tn += 1
+            if status == .mastered { dCur.mn += 1 }
+            dCur.tu += nodeTotalUnits
+            dCur.cu += nodeDoneUnits
+            domainAgg[node.domain] = dCur
+
+            if status == .inProgress || status == .available {
+                let isBookmarked = progress.bookmarkedGoalNodeIDs.contains(node.id)
+                let impact = outgoingCounts[node.id] ?? 0
+                let score =
+                    (isBookmarked ? 10_000 : 0)
+                    + (status == .inProgress ? 2_500 : 0)
+                    + (5 - node.stage.rawValue) * 300
+                    + min(6, impact) * 60
+                    + (nodeDoneUnits * 40)
+                let reason: String
+                if isBookmarked {
+                    reason = "关注目标 · 已解锁待攻克"
+                } else if status == .inProgress {
+                    reason = "研习推进中（\(nodeDoneUnits)/\(nodeTotalUnits) 知识点）"
+                } else if node.stage == .frontierHorizon {
+                    reason = "最外层人类边界总攻关"
+                } else if impact >= 2 {
+                    reason = "枢纽节点 · 解锁 \(impact) 项后续学科"
+                } else {
+                    reason = "前置已齐 · \(node.stage.shortTitle)推荐"
+                }
+                quests.append((
+                    score,
+                    TechTreeQuestRecommendation(
+                        node: node,
+                        status: status,
+                        completedUnits: nodeDoneUnits,
+                        totalUnits: nodeTotalUnits,
+                        remainingXP: max(0, nodeTotalXP - nodeEarnedXP),
+                        isBookmarked: isBookmarked,
+                        reason: reason
+                    )
+                ))
+            }
+        }
+
+        let ratio = totalUnits > 0 ? min(1.0, max(0.0, Double(completedUnits) / Double(totalUnits))) : 0.0
+        let isAllConquered = totalNodes > 0 && masteredNodes == totalNodes && completedUnits == totalUnits
+
+        let level: Int
+        let xpInto: Int
+        let xpNeeded: Int
+        if isAllConquered {
+            level = 100
+            xpInto = 0
+            xpNeeded = 0
+        } else {
+            let scaledLevel = min(99, max(1, 1 + Int((pow(ratio, 0.78) * 98.0).rounded(.down))))
+            let prevRatio = scaledLevel <= 1 ? 0.0 : pow(Double(scaledLevel - 1) / 98.0, 1.0 / 0.78)
+            let nextRatio = scaledLevel >= 99 ? 1.0 : pow(Double(scaledLevel) / 98.0, 1.0 / 0.78)
+            let floorXP = Int((prevRatio * Double(max(1, totalXP))).rounded(.down))
+            let ceilXP = max(floorXP + 50, Int((nextRatio * Double(max(1, totalXP))).rounded(.up)))
+            level = scaledLevel
+            xpInto = max(0, earnedXP - floorXP)
+            xpNeeded = max(1, ceilXP - floorXP)
+        }
+
+        let (rankTitle, rankEnglishTitle): (String, String) = {
+            if isAllConquered {
+                return ("人类未至区域触碰者 · Frontier Pioneer", "Uncharted Frontier Pioneer")
+            }
+            if ratio >= 0.85 {
+                return ("已知边界守望者", "Known Horizon Pathfinder")
+            }
+            if ratio >= 0.62 {
+                return ("跨学科大宗师", "Interdisciplinary Master")
+            }
+            if ratio >= 0.38 {
+                return ("大学博识学者", "Polymath Scholar")
+            }
+            if ratio >= 0.18 {
+                return ("高中破壁行者", "Curriculum Voyager")
+            }
+            if ratio >= 0.05 {
+                return ("义务筑基学徒", "Foundation Apprentice")
+            }
+            return ("启蒙执灯人", "Knowledge Seeker")
+        }()
+
+        let stageBreakdowns = TechTreeTextbookStage.allCases.compactMap { st -> TechTreeStageBreakdown? in
+            guard let agg = stageAgg[st], agg.tn > 0 else { return nil }
+            return TechTreeStageBreakdown(stage: st, totalNodes: agg.tn, masteredNodes: agg.mn, totalUnits: agg.tu, completedUnits: agg.cu)
+        }
+
+        let domainBreakdowns = TechTreeDomain.allCases.compactMap { dom -> TechTreeDomainBreakdown? in
+            guard let agg = domainAgg[dom], agg.tn > 0 else { return nil }
+            return TechTreeDomainBreakdown(domain: dom, totalNodes: agg.tn, masteredNodes: agg.mn, totalUnits: agg.tu, completedUnits: agg.cu)
+        }
+
+        let topQuests = quests.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            return $0.rec.node.customOrder < $1.rec.node.customOrder
+        }.prefix(5).map(\.rec)
+
+        return TechTreeQuantifiedMetrics(
+            totalNodes: totalNodes,
+            masteredNodes: masteredNodes,
+            inProgressNodes: inProgressNodes,
+            availableNodes: availableNodes,
+            lockedNodes: lockedNodes,
+            totalKnowledgeUnits: totalUnits,
+            completedKnowledgeUnits: completedUnits,
+            totalHours: totalHours,
+            completedHours: completedHours,
+            earnedXP: earnedXP,
+            totalXP: totalXP,
+            level: level,
+            xpIntoCurrentLevel: xpInto,
+            xpNeededForNextLevel: xpNeeded,
+            rankTitle: rankTitle,
+            rankEnglishTitle: rankEnglishTitle,
+            frontierHorizonNodesTotal: horizonTotal,
+            frontierHorizonNodesMastered: horizonMastered,
+            stageBreakdowns: stageBreakdowns,
+            domainBreakdowns: domainBreakdowns,
+            recommendedQuests: topQuests
+        )
     }
 }

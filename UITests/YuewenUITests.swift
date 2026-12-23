@@ -386,26 +386,49 @@ final class YuewenUITests: XCTestCase {
 
         let atlas = app.descendants(matching: .any)["techtree.atlas"].firstMatch
         XCTAssertTrue(atlas.waitForExistence(timeout: 6.0), "TechTreeAtlasView must present cleanly")
-        Thread.sleep(forTimeInterval: 0.65)
+        Thread.sleep(forTimeInterval: 0.75)
         attachScreenshot(named: "11_tech_tree_full_atlas")
 
-        // 领域过滤 + 打开节点详情抽屉 + 标记学习状态/前驱后继跳转
+        // 打开量化升级雷达仪表盘 + 一键认领小学筑基学段 + 推荐任务验证
+        let dashboardToggle = app.buttons["techtree.dashboardToggleBtn"]
+        if dashboardToggle.waitForExistence(timeout: 3.0) {
+            dashboardToggle.tap()
+            let dashboard = app.descendants(matching: .any)["techtree.dashboardSheet"].firstMatch
+            XCTAssertTrue(dashboard.waitForExistence(timeout: 3.0), "Quantified RPG dashboard must open")
+            let claimPrimary = app.buttons["techtree.claim.elementary"]
+            if claimPrimary.waitForExistence(timeout: 2.0) {
+                claimPrimary.tap()
+                Thread.sleep(forTimeInterval: 0.35)
+            }
+            let closeDashboard = app.buttons["techtree.dashboardCloseBtn"]
+            if closeDashboard.exists {
+                closeDashboard.tap()
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+        }
+
+        // 领域过滤 + 打开计算星点 + 逐条勾选教科书知识点打卡得 XP
         let computingDomain = app.buttons["techtree.domain.computing_ai"]
         if computingDomain.waitForExistence(timeout: 3.0) {
             computingDomain.tap()
-            Thread.sleep(forTimeInterval: 0.45)
+            Thread.sleep(forTimeInterval: 0.55)
         }
 
-        let firstNodeBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.node.'")).firstMatch
-        XCTAssertTrue(firstNodeBtn.waitForExistence(timeout: 4.0), "At least one TechTree node must be hittable")
-        firstNodeBtn.tap()
+        let targetNodeBtn = app.buttons["techtree.node.cmp.k6_digital_spark"]
+        if targetNodeBtn.waitForExistence(timeout: 4.0) && targetNodeBtn.isHittable {
+            targetNodeBtn.tap()
+        } else {
+            let anyComputingBtn = app.buttons["techtree.node.cmp.computational_thinking"]
+            XCTAssertTrue(anyComputingBtn.waitForExistence(timeout: 4.0), "Computing star dot must be hittable")
+            anyComputingBtn.tap()
+        }
 
         let drawer = app.descendants(matching: .any)["techtree.detailDrawer"].firstMatch
         XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Node detail drawer must open")
 
-        let inProgressBtn = app.buttons["techtree.status.inProgress"]
-        if inProgressBtn.waitForExistence(timeout: 2.0) {
-            inProgressBtn.tap()
+        let firstUnitBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.unit.'")).firstMatch
+        if firstUnitBtn.waitForExistence(timeout: 3.0) {
+            firstUnitBtn.tap()
             Thread.sleep(forTimeInterval: 0.25)
         }
         let bookmarkGoalBtn = app.buttons["techtree.detail.bookmarkBtn"]
@@ -426,6 +449,13 @@ final class YuewenUITests: XCTestCase {
         if closeDrawer.exists {
             closeDrawer.tap()
             Thread.sleep(forTimeInterval: 0.25)
+        }
+
+        // 切换「横脉」布局再切回「星云」验证三态无卡顿切换
+        let dirBtn = app.buttons["techtree.directionBtn"]
+        if dirBtn.exists && dirBtn.isHittable {
+            dirBtn.tap()
+            Thread.sleep(forTimeInterval: 0.4)
         }
 
         // 打开大纲导入向导 -> 点击 Markdown 示例 -> 预览校验 -> 确认导入
@@ -455,6 +485,32 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(closeAtlas.waitForExistence(timeout: 3.0))
         closeAtlas.tap()
         Thread.sleep(forTimeInterval: 0.35)
+    }
+
+    @MainActor
+    func testTechTreeFrontierHorizonAscensionCeremony() throws {
+        let app = launchApp(arguments: ["-YUEWEN_SCENE_TECHTREE_NEAR_COMPLETE"])
+
+        let atlas = app.descendants(matching: .any)["techtree.atlas"].firstMatch
+        XCTAssertTrue(atlas.waitForExistence(timeout: 8.0), "Near-complete TechTree must present cleanly")
+        Thread.sleep(forTimeInterval: 0.65)
+
+        let quickQuest = app.buttons["techtree.quickQuestBtn"]
+        XCTAssertTrue(quickQuest.waitForExistence(timeout: 5.0), "Final frontier horizon quest button must appear")
+        quickQuest.tap()
+
+        let masterBtn = app.buttons["techtree.status.mastered"]
+        XCTAssertTrue(masterBtn.waitForExistence(timeout: 4.0), "Final horizon drawer must open")
+        masterBtn.tap()
+
+        let ceremony = app.descendants(matching: .any)["techtree.frontierAscensionOverlay"].firstMatch
+        XCTAssertTrue(ceremony.waitForExistence(timeout: 5.0), "Conquering all 199 categories must trigger Uncharted Frontier ceremony")
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "13b_tech_tree_uncharted_frontier")
+
+        let closeCeremony = app.buttons["techtree.frontierAscension.closeBtn"]
+        XCTAssertTrue(closeCeremony.waitForExistence(timeout: 3.0))
+        closeCeremony.tap()
     }
 
     @MainActor

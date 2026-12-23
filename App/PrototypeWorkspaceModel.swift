@@ -249,9 +249,13 @@ public final class PrototypeWorkspaceModel {
     public var techTreeGraphs: [TechTreeGraph] = [BuiltInAllIndustryTechTree.graph]
     public var activeTechTreeID: String = BuiltInAllIndustryTechTree.graphID
     public var techTreeProgress: TechTreeProgressState = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
+    public private(set) var techTreeMetrics: TechTreeQuantifiedMetrics = BuiltInAllIndustryTechTree.graph.computeQuantifiedMetrics(
+        progress: TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
+    )
     public var techTreeValidationWarnings: [String] = []
     public var techTreeImportError: String?
     public var isPresentingTechTreeAtlas: Bool = false
+    public var isShowingFrontierAscensionOverlay: Bool = false
 
     public var showTechTreeAtlas: Bool {
         get { isPresentingTechTreeAtlas }
@@ -3142,6 +3146,16 @@ public final class PrototypeWorkspaceModel {
         activeTechTreeID = resolvedActiveID
         techTreeProgressByID = snapshot.progressByGraphID
         techTreeProgress = snapshot.progressByGraphID[resolvedActiveID] ?? TechTreeProgressState(graphID: resolvedActiveID)
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+    }
+
+    private func refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: Bool = true) {
+        let wasConquered = techTreeMetrics.isAllKnowledgeConquered
+        let next = activeTechTree.computeQuantifiedMetrics(progress: techTreeProgress)
+        techTreeMetrics = next
+        if triggerCeremonyIfNewlyConquered, !wasConquered, next.isAllKnowledgeConquered {
+            isShowingFrontierAscensionOverlay = true
+        }
     }
 
     public func selectTechTree(id: String) {
@@ -3154,6 +3168,7 @@ public final class PrototypeWorkspaceModel {
         } else {
             techTreeProgress = TechTreeProgressState(graphID: id)
         }
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
         let store = techTreeStore
         Task { @MainActor [weak self] in
             try? await store.setActiveGraphID(id)
@@ -3161,6 +3176,7 @@ public final class PrototypeWorkspaceModel {
             guard let self, self.activeTechTreeID == id else { return }
             self.techTreeProgressByID[id] = state
             self.techTreeProgress = state
+            self.refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
         }
     }
 
@@ -3192,6 +3208,7 @@ public final class PrototypeWorkspaceModel {
             activeTechTreeID = result.graph.id
             techTreeProgressByID[result.graph.id] = freshProgress
             techTreeProgress = freshProgress
+            refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
             techTreeValidationWarnings = result.warnings
             techTreeImportError = nil
             return .success(result.graph)
@@ -3208,6 +3225,7 @@ public final class PrototypeWorkspaceModel {
         if activeTechTreeID == id {
             activeTechTreeID = BuiltInAllIndustryTechTree.graphID
             techTreeProgress = techTreeProgressByID[activeTechTreeID] ?? TechTreeProgressState(graphID: activeTechTreeID)
+            refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
         }
         let store = techTreeStore
         Task {
@@ -3226,24 +3244,142 @@ public final class PrototypeWorkspaceModel {
     public func setTechTreeNodeStatus(_ status: TechTreeNodeStatus, nodeID: String) {
         let graphID = activeTechTreeID
         var updated = techTreeProgress
+        let targetNode = activeTechTree.node(for: nodeID)
+        let allUnitIDs = targetNode.map { Set($0.resolvedKnowledgeUnits.map(\.id)) }
         switch status {
         case .mastered:
             updated.masteredNodeIDs.insert(nodeID)
             updated.inProgressNodeIDs.remove(nodeID)
+            if let allUnitIDs, !allUnitIDs.isEmpty {
+                updated.completedUnitIDsByNode[nodeID] = allUnitIDs
+            }
         case .inProgress:
             updated.masteredNodeIDs.remove(nodeID)
             updated.inProgressNodeIDs.insert(nodeID)
         case .available, .locked:
             updated.masteredNodeIDs.remove(nodeID)
             updated.inProgressNodeIDs.remove(nodeID)
+            updated.completedUnitIDsByNode.removeValue(forKey: nodeID)
         }
         updated.updatedAt = Date()
         techTreeProgress = updated
         techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics()
 
         let store = techTreeStore
         Task { @MainActor [weak self] in
-            if let persisted = try? await store.setNodeStatus(status, nodeID: nodeID, in: graphID),
+            if let persisted = try? await store.setNodeStatus(status, nodeID: nodeID, allUnitIDs: allUnitIDs, in: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
+            }
+        }
+    }
+
+    public func toggleTechTreeKnowledgeUnit(_ unitID: String, in node: TechTreeNode) {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        let validIDs = Set(node.resolvedKnowledgeUnits.map(\.id))
+        var completed = updated.masteredNodeIDs.contains(node.id)
+            ? validIDs
+            : (updated.completedUnitIDsByNode[node.id] ?? []).intersection(validIDs)
+
+        if completed.contains(unitID) {
+            completed.remove(unitID)
+        } else {
+            completed.insert(unitID)
+        }
+
+        let prerequisitesMet = node.prerequisiteIDs.allSatisfy { updated.masteredNodeIDs.contains($0) }
+        if completed.isEmpty {
+            updated.completedUnitIDsByNode.removeValue(forKey: node.id)
+            updated.masteredNodeIDs.remove(node.id)
+            updated.inProgressNodeIDs.remove(node.id)
+        } else if completed.count >= validIDs.count && prerequisitesMet {
+            updated.completedUnitIDsByNode[node.id] = validIDs
+            updated.masteredNodeIDs.insert(node.id)
+            updated.inProgressNodeIDs.remove(node.id)
+        } else {
+            updated.completedUnitIDsByNode[node.id] = completed
+            updated.masteredNodeIDs.remove(node.id)
+            updated.inProgressNodeIDs.insert(node.id)
+        }
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics()
+
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.toggleKnowledgeUnit(unitID, for: node, prerequisitesMet: prerequisitesMet, in: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
+            }
+        }
+    }
+
+    /// 认领指定节点的全部前置知识类别为已掌握（适合已有前置学历的学习者直达高阶课程）。
+    public func unlockTechTreeAncestors(for nodeID: String) {
+        let graphID = activeTechTreeID
+        let ancestorIDs = activeTechTree.ancestors(of: nodeID)
+        guard !ancestorIDs.isEmpty else { return }
+
+        var unitsMap: [String: Set<String>] = [:]
+        var updated = techTreeProgress
+        for aid in ancestorIDs {
+            updated.masteredNodeIDs.insert(aid)
+            updated.inProgressNodeIDs.remove(aid)
+            if let n = activeTechTree.node(for: aid) {
+                let ids = Set(n.resolvedKnowledgeUnits.map(\.id))
+                updated.completedUnitIDsByNode[aid] = ids
+                unitsMap[aid] = ids
+            }
+        }
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics()
+
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.claimStageOrAncestorsMastered(nodeIDs: ancestorIDs, allUnitIDsByNode: unitsMap, in: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
+            }
+        }
+    }
+
+    /// 学段资质认定：一键点亮不高于指定学段（如小学 K1-K6 / 初中 / 高中）及其前置祖先。
+    public func claimTextbookStageMastered(_ maxStage: TechTreeTextbookStage) {
+        let graphID = activeTechTreeID
+        let stageNodes = activeTechTree.nodes.filter { $0.stage <= maxStage }
+        var toMaster = Set(stageNodes.map(\.id))
+        for n in stageNodes {
+            for aid in activeTechTree.ancestors(of: n.id) {
+                toMaster.insert(aid)
+            }
+        }
+        guard !toMaster.isEmpty else { return }
+
+        var unitsMap: [String: Set<String>] = [:]
+        var updated = techTreeProgress
+        for id in toMaster {
+            updated.masteredNodeIDs.insert(id)
+            updated.inProgressNodeIDs.remove(id)
+            if let n = activeTechTree.node(for: id) {
+                let ids = Set(n.resolvedKnowledgeUnits.map(\.id))
+                updated.completedUnitIDsByNode[id] = ids
+                unitsMap[id] = ids
+            }
+        }
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics()
+
+        let orderedIDs = Array(toMaster)
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.claimStageOrAncestorsMastered(nodeIDs: orderedIDs, allUnitIDsByNode: unitsMap, in: graphID),
                let self, self.activeTechTreeID == graphID {
                 self.techTreeProgressByID[graphID] = persisted
             }
@@ -3277,6 +3413,7 @@ public final class PrototypeWorkspaceModel {
         updated.updatedAt = Date()
         techTreeProgress = updated
         techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
 
         let store = techTreeStore
         Task { @MainActor [weak self] in
@@ -3314,6 +3451,8 @@ public final class PrototypeWorkspaceModel {
         let fresh = TechTreeProgressState(graphID: graphID, updatedAt: Date())
         techTreeProgress = fresh
         techTreeProgressByID[graphID] = fresh
+        isShowingFrontierAscensionOverlay = false
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
 
         let store = techTreeStore
         Task { @MainActor [weak self] in
@@ -3322,5 +3461,24 @@ public final class PrototypeWorkspaceModel {
                 self.techTreeProgressByID[graphID] = persisted
             }
         }
+    }
+
+    /// 仅供 UI 自动化回归场景使用：将进度预置为「198/199 已通关（仅剩最后 1 个最外层边界节点）」，
+    /// 以便实测在点亮最后 1 个最外层节点时完整触发「人类未至区域」升格仪式。
+    public func prepareVerificationTechTreeNearComplete() async {
+        await bootstrapTask?.value
+        activeTechTreeID = BuiltInAllIndustryTechTree.graphID
+        let graph = activeTechTree
+        var updated = TechTreeProgressState(graphID: graph.id, updatedAt: Date())
+        let horizonNodes = graph.nodes.filter { $0.stage == .frontierHorizon }
+        let lastHorizonID = horizonNodes.last?.id
+        for node in graph.nodes where node.id != lastHorizonID {
+            updated.masteredNodeIDs.insert(node.id)
+            updated.completedUnitIDsByNode[node.id] = Set(node.resolvedKnowledgeUnits.map(\.id))
+        }
+        techTreeProgress = updated
+        techTreeProgressByID[graph.id] = updated
+        isShowingFrontierAscensionOverlay = false
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
     }
 }

@@ -830,13 +830,17 @@ public struct TechTreeOutlineImporter: Sendable {
 
         for (index, draft) in drafts.enumerated() {
             let domain = Self.parseDomain(draft.domainRaw) ?? .foundations
+            let explicitStage = Self.parseStage(draft.tierRaw)
             let tier: TechTreeTier
             if let explicitTier = Self.parseTier(draft.tierRaw) {
                 tier = explicitTier
+            } else if let explicitStage {
+                tier = explicitStage.defaultTier
             } else {
                 let depth = computeTopologicalDepth(index)
                 tier = TechTreeTier(rawValue: min(3, max(0, depth))) ?? .frontier
             }
+            let stage: TechTreeTextbookStage = explicitStage ?? TechTreeTextbookStage.fallbackStage(for: tier)
 
             let defaultHours: Int
             switch tier {
@@ -853,6 +857,7 @@ public struct TechTreeOutlineImporter: Sendable {
                     subtitle: draft.subtitle,
                     domain: domain,
                     tier: tier,
+                    stage: stage,
                     summary: draft.summary,
                     keyConcepts: draft.concepts,
                     estimatedHours: draft.estimatedHours ?? defaultHours,
@@ -1041,6 +1046,29 @@ public struct TechTreeOutlineImporter: Sendable {
         }
     }
 
+    private static func parseStage(_ raw: String?) -> TechTreeTextbookStage? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        switch lower {
+        case "elementary", "primary", "k6", "k1-k6", "小学", "小学筑基":
+            return .elementary
+        case "middle", "middleschool", "middle_school", "初中", "初中通识":
+            return .middleSchool
+        case "high", "highschool", "high_school", "高中", "高中分科":
+            return .highSchool
+        case "undergraduate", "undergrad", "college", "本科", "大学":
+            return .undergraduate
+        case "graduate", "graduateresearch", "graduate_research", "research", "研博", "硕士", "博士":
+            return .graduateResearch
+        case "frontier_horizon", "horizon", "frontierhorizon", "已知边界", "最外层":
+            return .frontierHorizon
+        default:
+            return nil
+        }
+    }
+
     private static func parseTier(_ raw: String?) -> TechTreeTier? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
@@ -1058,6 +1086,29 @@ public struct TechTreeOutlineImporter: Sendable {
             return .specialization
         case "frontier", "tier3", "t3", "交叉前沿", "前沿", "终局":
             return .frontier
+        default:
+            return nil
+        }
+    }
+
+    private static func parseStage(_ raw: String?) -> TechTreeTextbookStage? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        switch lower {
+        case "elementary", "primary", "k6", "k1-k6", "小学", "小学筑基":
+            return .elementary
+        case "middle", "middleschool", "middle_school", "初中", "初中通识":
+            return .middleSchool
+        case "high", "highschool", "high_school", "高中", "高中分科":
+            return .highSchool
+        case "undergraduate", "undergrad", "college", "本科", "大学":
+            return .undergraduate
+        case "graduate", "graduateresearch", "graduate_research", "research", "研博", "硕士", "博士":
+            return .graduateResearch
+        case "frontier_horizon", "horizon", "frontierhorizon", "已知边界", "最外层":
+            return .frontierHorizon
         default:
             return nil
         }

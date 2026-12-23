@@ -12,21 +12,28 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         return dir
     }
 
-    // MARK: - 1. 内置 135 节点全行业科技树严格连通性与 DAG 校验
+    // MARK: - 1. 内置 199 节点全教科书知识云严格连通性与 DAG 校验
 
     func testBuiltInAllIndustryTechTreeStrictDAGAndSingleConnectedComponent() throws {
         let graph = BuiltInAllIndustryTechTree.graph
-        XCTAssertEqual(graph.nodes.count, 135)
-        XCTAssertGreaterThanOrEqual(graph.nodes.count, 126)
+        XCTAssertEqual(graph.nodes.count, 199)
+        XCTAssertGreaterThanOrEqual(graph.nodes.count, 180)
 
         let coveredDomains = Set(graph.nodes.map(\.domain))
         XCTAssertEqual(coveredDomains, Set(TechTreeDomain.allCases), "必须覆盖全部 9 大全行业领域")
 
+        let coveredStages = Set(graph.nodes.map(\.stage))
+        XCTAssertEqual(coveredStages, Set(TechTreeTextbookStage.allCases), "必须完整覆盖小学至最外层边界全部 6 大教育学段")
+
         let stats = BuiltInAllIndustryTechTree.summaryStatistics()
         for domain in TechTreeDomain.allCases {
-            XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 12, "领域 \(domain.title) 至少包含 12 个节点")
+            XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 22, "领域 \(domain.title) 至少包含 22 个课程类别节点")
         }
-        XCTAssertGreaterThan(stats.totalEdges, 180)
+        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 1100, "全库具体可量化教科书知识点应大于 1,100 条")
+        for node in graph.nodes {
+            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 6, "节点 \(node.id) 应至少含 6 条具体教科书知识点")
+        }
+        XCTAssertGreaterThan(stats.totalEdges, 350)
         XCTAssertGreaterThan(stats.crossDomainEdges, 0, "必须包含跨学科桥梁依赖边")
 
         // 严格模式校验：零环路、零悬空、除 Tier 0 外均有前置、除 Tier 3 外均有下一步路线
@@ -243,7 +250,43 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(assetsAfter, assetsBefore)
         XCTAssertEqual(dictAfter, dictBefore)
 
+        // 知识点级逐条打卡 + 自动晋升 mastered + 全域通关 Lv.100 未至境检查
+        let rootUnits = rootNode.resolvedKnowledgeUnits
+        XCTAssertEqual(rootUnits.count, 6)
+        for u in rootUnits.dropLast() {
+            try await treeStore.toggleKnowledgeUnit(u.id, for: rootNode, prerequisitesMet: true, in: graph.id)
+        }
+        let partialState = await treeStore.progressState(for: graph.id)
+        XCTAssertEqual(partialState.completedUnitIDs(for: rootNode).count, 5)
+        XCTAssertEqual(
+            graph.unlockState(for: rootNode.id, masteredIDs: partialState.masteredNodeIDs, inProgressIDs: partialState.inProgressNodeIDs),
+            .inProgress
+        )
+        let lastUnit = try XCTUnwrap(rootUnits.last)
+        try await treeStore.toggleKnowledgeUnit(lastUnit.id, for: rootNode, prerequisitesMet: true, in: graph.id)
+        let completedState = await treeStore.progressState(for: graph.id)
+        XCTAssertTrue(completedState.masteredNodeIDs.contains(rootNode.id))
+
+        let metricsPartial = graph.computeQuantifiedMetrics(progress: completedState)
+        XCTAssertGreaterThan(metricsPartial.earnedXP, 0)
+        XCTAssertFalse(metricsPartial.isAllKnowledgeConquered)
+
+        // 模拟全部 199 个节点与 1,194 个知识点全部通关
+        var fullProgress = TechTreeProgressState(graphID: graph.id)
+        for n in graph.nodes {
+            fullProgress.masteredNodeIDs.insert(n.id)
+        }
+        let fullMetrics = graph.computeQuantifiedMetrics(progress: fullProgress)
+        XCTAssertTrue(fullMetrics.isAllKnowledgeConquered)
+        XCTAssertEqual(fullMetrics.level, 100)
+        XCTAssertEqual(fullMetrics.completedKnowledgeUnits, statsTotalUnits(graph))
+        XCTAssertTrue(fullMetrics.rankTitle.contains("人类未至区域触碰者"))
+
         await userDB.close()
+    }
+
+    private func statsTotalUnits(_ graph: TechTreeGraph) -> Int {
+        graph.nodes.reduce(0) { $0 + $1.resolvedKnowledgeUnits.count }
     }
 
     // MARK: - 4. R4 回归补充：OPML 缺字段、Markdown CRLF 精确行号、无扩展名有序列表/别名 CSV/TSV 导入与千节点深链布局性能
@@ -368,7 +411,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         let denseGraph = TechTreeGraph(id: "dense-60", title: "Dense 60", nodes: denseNodes)
         let engine = TechTreeLayoutEngine()
 
-        for dir in [TechTreeLayoutDirection.leftToRight, .topToBottom] {
+        for dir in [TechTreeLayoutDirection.concentricCloud, .leftToRight, .topToBottom] {
             let snap = await engine.layout(for: denseGraph, direction: dir)
             XCTAssertEqual(snap.nodeLayouts.count, denseNodes.count)
             let frames = snap.nodeLayouts.map(\.frame)
@@ -376,6 +419,18 @@ final class R4TechTreeAndImporterTests: XCTestCase {
                 for j in (i + 1)..<frames.count {
                     XCTAssertFalse(frames[i].intersects(frames[j]), "密集布局(\(dir.rawValue)) 节点 \(i) 与 \(j) 发生重叠")
                 }
+            }
+        }
+
+        // 1b) 内置 199 节点全教科书知识云 .concentricCloud 零重叠及最外层边界验证
+        let builtInCloudSnap = await engine.layout(for: BuiltInAllIndustryTechTree.graph, direction: .concentricCloud)
+        XCTAssertEqual(builtInCloudSnap.nodeLayouts.count, BuiltInAllIndustryTechTree.graph.nodes.count)
+        XCTAssertEqual(builtInCloudSnap.cloudSectors.count, 9)
+        XCTAssertGreaterThan(builtInCloudSnap.outerHorizonRadius, 400)
+        let builtInFrames = builtInCloudSnap.nodeLayouts.map(\.frame)
+        for i in 0..<builtInFrames.count {
+            for j in (i + 1)..<builtInFrames.count {
+                XCTAssertFalse(builtInFrames[i].intersects(builtInFrames[j]), "内置知识云星点 \(i) 与 \(j) 发生重叠")
             }
         }
 

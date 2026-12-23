@@ -304,6 +304,9 @@ public struct PrototypeRootView: View {
             await applyVerificationScene("RULER_CROSSPAGE")
         } else if args.contains("-YUEWEN_SCENE_ARC_EXTENDED") {
             await applyVerificationScene("ARC_EXTENDED")
+        } else if args.contains("-YUEWEN_SCENE_TECHTREE_NEAR_COMPLETE") {
+            await model.prepareVerificationTechTreeNearComplete()
+            model.showTechTreeAtlas = true
         }
     }
 

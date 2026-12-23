@@ -118,6 +118,7 @@ public actor TechTreeStore {
     public func setNodeStatus(
         _ status: TechTreeNodeStatus,
         nodeID: String,
+        allUnitIDs: Set<String>? = nil,
         in graphID: String
     ) throws -> TechTreeProgressState {
         var snapshot = loadSnapshot()
@@ -126,12 +127,76 @@ public actor TechTreeStore {
         case .mastered:
             state.masteredNodeIDs.insert(nodeID)
             state.inProgressNodeIDs.remove(nodeID)
+            if let allUnitIDs, !allUnitIDs.isEmpty {
+                state.completedUnitIDsByNode[nodeID] = allUnitIDs
+            }
         case .inProgress:
             state.masteredNodeIDs.remove(nodeID)
             state.inProgressNodeIDs.insert(nodeID)
         case .available, .locked:
             state.masteredNodeIDs.remove(nodeID)
             state.inProgressNodeIDs.remove(nodeID)
+            state.completedUnitIDsByNode.removeValue(forKey: nodeID)
+        }
+        state.updatedAt = Date()
+        snapshot.progressByGraphID[graphID] = state
+        try persist(snapshot)
+        return state
+    }
+
+    @discardableResult
+    public func toggleKnowledgeUnit(
+        _ unitID: String,
+        for node: TechTreeNode,
+        prerequisitesMet: Bool = true,
+        in graphID: String
+    ) throws -> TechTreeProgressState {
+        var snapshot = loadSnapshot()
+        var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
+        let validIDs = Set(node.resolvedKnowledgeUnits.map(\.id))
+        var completed = state.masteredNodeIDs.contains(node.id)
+            ? validIDs
+            : (state.completedUnitIDsByNode[node.id] ?? []).intersection(validIDs)
+
+        if completed.contains(unitID) {
+            completed.remove(unitID)
+        } else {
+            completed.insert(unitID)
+        }
+
+        if completed.isEmpty {
+            state.completedUnitIDsByNode.removeValue(forKey: node.id)
+            state.masteredNodeIDs.remove(node.id)
+            state.inProgressNodeIDs.remove(node.id)
+        } else if completed.count >= validIDs.count && prerequisitesMet {
+            state.completedUnitIDsByNode[node.id] = validIDs
+            state.masteredNodeIDs.insert(node.id)
+            state.inProgressNodeIDs.remove(node.id)
+        } else {
+            state.completedUnitIDsByNode[node.id] = completed
+            state.masteredNodeIDs.remove(node.id)
+            state.inProgressNodeIDs.insert(node.id)
+        }
+        state.updatedAt = Date()
+        snapshot.progressByGraphID[graphID] = state
+        try persist(snapshot)
+        return state
+    }
+
+    @discardableResult
+    public func claimStageOrAncestorsMastered(
+        nodeIDs: [String],
+        allUnitIDsByNode: [String: Set<String>],
+        in graphID: String
+    ) throws -> TechTreeProgressState {
+        var snapshot = loadSnapshot()
+        var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
+        for id in nodeIDs {
+            state.masteredNodeIDs.insert(id)
+            state.inProgressNodeIDs.remove(id)
+            if let units = allUnitIDsByNode[id], !units.isEmpty {
+                state.completedUnitIDsByNode[id] = units
+            }
         }
         state.updatedAt = Date()
         snapshot.progressByGraphID[graphID] = state

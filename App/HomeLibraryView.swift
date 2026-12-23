@@ -1211,10 +1211,10 @@ public struct HomeLibraryView: View {
     }
 
     private func techTreeAtlasEntryPill(tokens: YuewenPaletteTokens) -> some View {
-        let total = model.activeTechTree.nodes.count
-        let mastered = model.activeTechTree.nodes.filter {
-            model.techTreeProgress.masteredNodeIDs.contains($0.id)
-        }.count
+        let metrics = model.techTreeMetrics
+        let badgeText = metrics.isAllKnowledgeConquered
+            ? "MAX · 未至境"
+            : "Lv.\(metrics.level) · \(metrics.completedKnowledgeUnits)/\(metrics.totalKnowledgeUnits)"
         let pillShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
         let btnID = "home.techTreeButton"
 
@@ -1226,13 +1226,13 @@ public struct HomeLibraryView: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
+                Image(systemName: metrics.isAllKnowledgeConquered ? "sparkles" : "point.3.connected.trianglepath.dotted")
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(tokens.sparkColor)
-                Text("星图")
+                Text("知识云")
                     .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
                     .foregroundStyle(tokens.primaryColor)
-                Text("\(mastered)/\(total)")
+                Text(badgeText)
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(tokens.groundColor)
                     .padding(.horizontal, 5)
@@ -1253,7 +1253,7 @@ public struct HomeLibraryView: View {
         }
         .buttonStyle(.plain)
         .trackYuewenAnchor(btnID)
-        .accessibilityLabel("知识星图科技树，已掌握 \(mastered) 共 \(total) 节点")
+        .accessibilityLabel("全教科书知识节点云，等级 \(metrics.level)，已掌握 \(metrics.completedKnowledgeUnits) 共 \(metrics.totalKnowledgeUnits) 知识点")
         .accessibilityIdentifier(btnID)
     }
 

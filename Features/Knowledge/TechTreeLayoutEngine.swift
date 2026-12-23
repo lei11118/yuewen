@@ -1,10 +1,67 @@
 import CoreGraphics
 import Foundation
 
-/// 科技树分层布局主轴方向。
+/// 科技树排版布局模式：同心扩圈知识云（默认）、横向学段脉络、纵向梯阶。
 public enum TechTreeLayoutDirection: String, CaseIterable, Codable, Hashable, Sendable {
+    case concentricCloud = "concentric_cloud"
     case leftToRight = "left_to_right"
     case topToBottom = "top_to_bottom"
+}
+
+/// 同心知识云的学段圆环描边元信息（最外层用于刻画「人类已知教科书边界环」）。
+public struct TechTreeConcentricRing: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let stage: TechTreeTextbookStage
+    public let title: String
+    public let englishLabel: String
+    public let radius: CGFloat
+    public let isOutermostHorizon: Bool
+
+    public init(
+        id: String,
+        stage: TechTreeTextbookStage,
+        title: String,
+        englishLabel: String,
+        radius: CGFloat,
+        isOutermostHorizon: Bool = false
+    ) {
+        self.id = id
+        self.stage = stage
+        self.title = title
+        self.englishLabel = englishLabel
+        self.radius = radius
+        self.isOutermostHorizon = isOutermostHorizon
+    }
+}
+
+/// 同心知识云 9 大领域方位扇区元信息。
+public struct TechTreeCloudSector: Identifiable, Equatable, Hashable, Sendable {
+    public var id: TechTreeDomain { domain }
+    public let domain: TechTreeDomain
+    public let title: String
+    public let accentHex: String
+    public let centerAngleRadians: Double
+    public let startAngleRadians: Double
+    public let endAngleRadians: Double
+    public let nodeCount: Int
+
+    public init(
+        domain: TechTreeDomain,
+        title: String,
+        accentHex: String,
+        centerAngleRadians: Double,
+        startAngleRadians: Double,
+        endAngleRadians: Double,
+        nodeCount: Int
+    ) {
+        self.domain = domain
+        self.title = title
+        self.accentHex = accentHex
+        self.centerAngleRadians = centerAngleRadians
+        self.startAngleRadians = startAngleRadians
+        self.endAngleRadians = endAngleRadians
+        self.nodeCount = nodeCount
+    }
 }
 
 /// 单个科技树节点的布局结果。
@@ -131,6 +188,10 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
     public let canvasSize: CGSize
     public let tierBands: [TechTreeTierBand]
     public let domainZones: [TechTreeDomainZone]
+    public let concentricRings: [TechTreeConcentricRing]
+    public let cloudSectors: [TechTreeCloudSector]
+    public let cloudCenter: CGPoint?
+    public let outerHorizonRadius: CGFloat
     public let nodeLayouts: [TechTreeNodeLayout]
     public let edgeLayouts: [TechTreeEdgeLayout]
     public let nodeLayoutByID: [String: TechTreeNodeLayout]
@@ -142,6 +203,10 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
         canvasSize: CGSize,
         tierBands: [TechTreeTierBand],
         domainZones: [TechTreeDomainZone],
+        concentricRings: [TechTreeConcentricRing] = [],
+        cloudSectors: [TechTreeCloudSector] = [],
+        cloudCenter: CGPoint? = nil,
+        outerHorizonRadius: CGFloat = 0,
         nodeLayouts: [TechTreeNodeLayout],
         edgeLayouts: [TechTreeEdgeLayout]
     ) {
@@ -151,6 +216,10 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
         self.canvasSize = canvasSize
         self.tierBands = tierBands
         self.domainZones = domainZones
+        self.concentricRings = concentricRings
+        self.cloudSectors = cloudSectors
+        self.cloudCenter = cloudCenter
+        self.outerHorizonRadius = outerHorizonRadius
         self.nodeLayouts = nodeLayouts
         self.edgeLayouts = edgeLayouts
         self.nodeLayoutByID = Dictionary(uniqueKeysWithValues: nodeLayouts.map { ($0.nodeID, $0) })
@@ -216,7 +285,7 @@ public actor TechTreeLayoutEngine {
 
     public static func computeLayout(
         for graph: TechTreeGraph,
-        direction: TechTreeLayoutDirection = .leftToRight
+        direction: TechTreeLayoutDirection = .concentricCloud
     ) -> TechTreeLayoutSnapshot {
         guard !graph.nodes.isEmpty else {
             return TechTreeLayoutSnapshot(
@@ -229,6 +298,10 @@ public actor TechTreeLayoutEngine {
                 nodeLayouts: [],
                 edgeLayouts: []
             )
+        }
+
+        if direction == .concentricCloud {
+            return computeConcentricCloudLayout(for: graph)
         }
 
         let orderedNodes = graph.topologicalOrder()
@@ -250,10 +323,10 @@ public actor TechTreeLayoutEngine {
         }
 
         // 1. 分层分配（Layer Assignment）
-        // 保持语义 Tier 对齐，同时保证所有依赖边严格由低 Layer 指向高 Layer。
+        // 按 6 大教育学段作为语义基准层，同时保证所有依赖边严格由低 Layer 指向高 Layer。
         var layerByID: [String: Int] = [:]
         for node in orderedNodes {
-            let baseLayer = max(0, node.tier.rawValue)
+            let baseLayer = max(0, node.stage.rawValue)
             var minAllowedLayer = baseLayer
             for pID in prereqsByID[node.id] ?? [] {
                 if let pLayer = layerByID[pID] {
@@ -428,14 +501,15 @@ public actor TechTreeLayoutEngine {
             ? CGSize(width: max(960, totalMajorExtent), height: max(680, totalMinorExtent))
             : CGSize(width: max(960, totalMinorExtent), height: max(680, totalMajorExtent))
 
-        // 构建 Tier 分层带
+        // 构建学段分层带
         var tierBands: [TechTreeTierBand] = []
         let bandPitchCenterOffset = layerPitch * 0.5
         for layer in layerIndices {
-            let tier = TechTreeTier(rawValue: min(3, layer)) ?? .frontier
+            let inferredStage = TechTreeTextbookStage(rawValue: min(5, layer)) ?? .frontierHorizon
+            let tier = inferredStage.defaultTier
             let centerMajor = layerMajorStart + CGFloat(layer) * layerPitch + bandPitchCenterOffset
-            let bandTitle = layer <= 3 ? tier.title : "\(tier.title) · L\(layer)"
-            let bandSubtitle = layer <= 3 ? tier.englishLabel : "Extended Depth · Layer \(layer)"
+            let bandTitle = layer <= 5 ? inferredStage.title : "\(inferredStage.shortTitle) · L\(layer)"
+            let bandSubtitle = layer <= 5 ? inferredStage.englishLabel : "Extended Frontier · Layer \(layer)"
 
             let bandFrame: CGRect
             if direction == .leftToRight {
@@ -599,6 +673,282 @@ public actor TechTreeLayoutEngine {
             canvasSize: canvasSize,
             tierBands: tierBands,
             domainZones: domainZones,
+            nodeLayouts: nodeLayouts,
+            edgeLayouts: edgeLayouts
+        )
+    }
+
+    // MARK: - 同心扩圈「全教科书知识节点云」布局引擎（严格几何零重叠 + 最外层边界环）
+
+    private static func computeConcentricCloudLayout(for graph: TechTreeGraph) -> TechTreeLayoutSnapshot {
+        let orderedNodes = graph.topologicalOrder()
+        let nodeByID = Dictionary(uniqueKeysWithValues: orderedNodes.map { ($0.id, $0) })
+
+        let presentDomains = TechTreeDomain.allCases.filter { dom in
+            orderedNodes.contains { $0.domain == dom }
+        }
+        let domainList = presentDomains.isEmpty ? [.foundations] : presentDomains
+        let domainCount = domainList.count
+
+        let regularSize = CGSize(width: 40, height: 40)
+        let milestoneSize = CGSize(width: 46, height: 46)
+        let maxDiag = hypot(milestoneSize.width, milestoneSize.height)
+        let minChordGap = maxDiag + 26.0
+        let minRadialStep = maxDiag + 32.0
+
+        // 为呈现 Obsidian 星云聚落感，同时保持高密度学段径向舒展，每环每域至多 4 星
+        let maxItemsPerSectorPerRing = 4
+
+        struct CloudRingSpec {
+            let stage: TechTreeTextbookStage
+            let subIndex: Int
+            let isFirstSubRingOfStage: Bool
+            var domainBuckets: [TechTreeDomain: [TechTreeNode]]
+        }
+
+        var ringSpecs: [CloudRingSpec] = []
+        let presentStages = TechTreeTextbookStage.allCases.filter { stage in
+            orderedNodes.contains { $0.stage == stage }
+        }
+        let stagesToBuild = presentStages.isEmpty ? [.elementary] : presentStages
+
+        for stage in stagesToBuild {
+            let stageNodes = orderedNodes.filter { $0.stage == stage }
+            var maxCountInAnyDomain = 0
+            var byDomain: [TechTreeDomain: [TechTreeNode]] = [:]
+            for dom in domainList {
+                let items = stageNodes
+                    .filter { $0.domain == dom }
+                    .sorted { lhs, rhs in
+                        if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
+                        return lhs.id < rhs.id
+                    }
+                byDomain[dom] = items
+                maxCountInAnyDomain = max(maxCountInAnyDomain, items.count)
+            }
+            let subRingCount = max(1, Int(ceil(Double(maxCountInAnyDomain) / Double(maxItemsPerSectorPerRing))))
+            for sub in 0..<subRingCount {
+                var sliceBuckets: [TechTreeDomain: [TechTreeNode]] = [:]
+                for dom in domainList {
+                    let items = byDomain[dom] ?? []
+                    guard !items.isEmpty else {
+                        sliceBuckets[dom] = []
+                        continue
+                    }
+                    let start = (items.count * sub) / subRingCount
+                    let end = (items.count * (sub + 1)) / subRingCount
+                    sliceBuckets[dom] = Array(items[start..<end])
+                }
+                ringSpecs.append(
+                    CloudRingSpec(
+                        stage: stage,
+                        subIndex: sub,
+                        isFirstSubRingOfStage: sub == 0,
+                        domainBuckets: sliceBuckets
+                    )
+                )
+            }
+        }
+
+        // 计算每条同心子环的最小防碰撞角度与安全半径
+        let wedgeSpan = (2.0 * Double.pi) / Double(max(1, domainCount))
+        let startAngleBase = -Double.pi / 2.0 - wedgeSpan * 0.5
+        let sectorPadding = min(0.08, wedgeSpan * 0.14)
+
+        var ringRadii: [CGFloat] = []
+        ringRadii.reserveCapacity(ringSpecs.count)
+        var currentRadius: CGFloat = 340.0
+
+        for (rIdx, spec) in ringSpecs.enumerated() {
+            var itemAngles: [Double] = []
+            for (dIdx, dom) in domainList.enumerated() {
+                let count = spec.domainBuckets[dom]?.count ?? 0
+                guard count > 0 else { continue }
+                let sStart = startAngleBase + Double(dIdx) * wedgeSpan + sectorPadding
+                let sEnd = startAngleBase + Double(dIdx + 1) * wedgeSpan - sectorPadding
+                let usable = max(0.04, sEnd - sStart)
+                for k in 0..<count {
+                    let t = (Double(k) + 0.5) / Double(count)
+                    itemAngles.append(sStart + t * usable)
+                }
+            }
+            itemAngles.sort()
+
+            var minAngularGap = Double.pi * 2.0
+            if itemAngles.count >= 2 {
+                for i in 0..<itemAngles.count {
+                    let a0 = itemAngles[i]
+                    let a1 = (i + 1 < itemAngles.count) ? itemAngles[i + 1] : (itemAngles[0] + Double.pi * 2.0)
+                    minAngularGap = min(minAngularGap, max(0.004, a1 - a0))
+                }
+            }
+
+            let safeSin = max(0.002, sin(minAngularGap * 0.5))
+            let requiredRadiusForChord = minChordGap / (2.0 * CGFloat(safeSin))
+            let minRingR = rIdx == 0 ? CGFloat(240.0) : (currentRadius + minRadialStep)
+            let chosenRadius = max(minRingR, requiredRadiusForChord)
+            ringRadii.append(chosenRadius)
+            currentRadius = chosenRadius
+        }
+
+        let outermostNodeRadius = ringRadii.last ?? 240.0
+        let outerHorizonRadius = outermostNodeRadius + maxDiag * 0.75 + 56.0
+        let canvasHalf = outerHorizonRadius + 210.0
+        let center = CGPoint(x: canvasHalf, y: canvasHalf)
+        let canvasSize = CGSize(width: canvasHalf * 2.0, height: canvasHalf * 2.0)
+
+        // 构建同心环元信息
+        var concentricRings: [TechTreeConcentricRing] = []
+        for (rIdx, spec) in ringSpecs.enumerated() where spec.isFirstSubRingOfStage || spec.stage == .frontierHorizon {
+            concentricRings.append(
+                TechTreeConcentricRing(
+                    id: "ring.\(spec.stage.rawValue).\(spec.subIndex)",
+                    stage: spec.stage,
+                    title: spec.stage.title,
+                    englishLabel: spec.stage.englishLabel,
+                    radius: ringRadii[rIdx],
+                    isOutermostHorizon: spec.stage == .frontierHorizon
+                )
+            )
+        }
+
+        // 构建 9 大领域方位扇区
+        var cloudSectors: [TechTreeCloudSector] = []
+        for (dIdx, dom) in domainList.enumerated() {
+            let s0 = startAngleBase + Double(dIdx) * wedgeSpan
+            let s1 = s0 + wedgeSpan
+            let cnt = orderedNodes.filter { $0.domain == dom }.count
+            cloudSectors.append(
+                TechTreeCloudSector(
+                    domain: dom,
+                    title: dom.title,
+                    accentHex: dom.accentHex,
+                    centerAngleRadians: (s0 + s1) * 0.5,
+                    startAngleRadians: s0,
+                    endAngleRadians: s1,
+                    nodeCount: cnt
+                )
+            )
+        }
+
+        // 分配星点极坐标位置，并注入轻微确定性星云微扰（保证任意两星绝对零碰撞且呈自然星座团簇感）
+        var nodeLayouts: [TechTreeNodeLayout] = []
+        nodeLayouts.reserveCapacity(orderedNodes.count)
+        var layoutByID: [String: TechTreeNodeLayout] = [:]
+
+        func deterministicUnitPair(_ key: String) -> (Double, Double) {
+            var h: UInt64 = 14_695_981_039_346_656_037
+            for b in key.utf8 {
+                h ^= UInt64(b)
+                h &*= 1_099_511_628_211
+            }
+            let a = Double(h & 0xFFFF) / 65535.0
+            let b = Double((h >> 16) & 0xFFFF) / 65535.0
+            return (a * 2.0 - 1.0, b * 2.0 - 1.0)
+        }
+
+        for (rIdx, spec) in ringSpecs.enumerated() {
+            let r = ringRadii[rIdx]
+            var laneCounter = 0
+            for (dIdx, dom) in domainList.enumerated() {
+                let items = spec.domainBuckets[dom] ?? []
+                guard !items.isEmpty else { continue }
+                let sStart = startAngleBase + Double(dIdx) * wedgeSpan + sectorPadding
+                let sEnd = startAngleBase + Double(dIdx + 1) * wedgeSpan - sectorPadding
+                let usable = max(0.04, sEnd - sStart)
+
+                for (k, node) in items.enumerated() {
+                    let t = (Double(k) + 0.5) / Double(items.count)
+                    let baseTheta = sStart + t * usable
+                    let sz = (node.isMilestone || node.stage == .frontierHorizon) ? milestoneSize : regularSize
+                    let (jAngle, jRad) = deterministicUnitPair(node.id)
+                    let angleJitter = (spec.stage == .frontierHorizon) ? 0.0 : jAngle * min(0.028, usable / Double(max(2, items.count * 5)))
+                    let radialJitter = (spec.stage == .frontierHorizon) ? 0.0 : CGFloat(jRad) * 10.0
+
+                    let jitteredPos = CGPoint(
+                        x: center.x + (r + radialJitter) * CGFloat(cos(baseTheta + angleJitter)),
+                        y: center.y + (r + radialJitter) * CGFloat(sin(baseTheta + angleJitter))
+                    )
+                    let basePos = CGPoint(
+                        x: center.x + r * CGFloat(cos(baseTheta)),
+                        y: center.y + r * CGFloat(sin(baseTheta))
+                    )
+                    let tooClose = nodeLayouts.contains { existing in
+                        hypot(existing.position.x - jitteredPos.x, existing.position.y - jitteredPos.y) < (maxDiag + 6.0)
+                    }
+                    let finalPos = tooClose ? basePos : jitteredPos
+
+                    let layout = TechTreeNodeLayout(
+                        nodeID: node.id,
+                        position: finalPos,
+                        size: sz,
+                        layer: rIdx,
+                        lane: laneCounter,
+                        domain: node.domain,
+                        tier: node.tier
+                    )
+                    nodeLayouts.append(layout)
+                    layoutByID[node.id] = layout
+                    laneCounter += 1
+                }
+            }
+        }
+
+        // 构建 Obsidian 式星轨弧线（中心到中心星连线，同域纤直、跨域微弧跃迁）
+        var edgeLayouts: [TechTreeEdgeLayout] = []
+        for node in orderedNodes {
+            guard let targetLayout = layoutByID[node.id] else { continue }
+            var seen = Set<String>()
+            for prereqID in node.prerequisiteIDs where seen.insert(prereqID).inserted {
+                guard let sourceLayout = layoutByID[prereqID],
+                      let sourceNode = nodeByID[prereqID] else {
+                    continue
+                }
+                let fromPoint = sourceLayout.position
+                let toPoint = targetLayout.position
+                let isCrossDomain = sourceNode.domain != node.domain
+
+                let mid = CGPoint(x: (fromPoint.x + toPoint.x) * 0.5, y: (fromPoint.y + toPoint.y) * 0.5)
+                let dxMid = mid.x - center.x
+                let dyMid = mid.y - center.y
+                let distMid = max(1.0, hypot(dxMid, dyMid))
+                let arcLift: CGFloat = isCrossDomain ? 42.0 : 14.0
+                let liftVec = CGPoint(x: (dxMid / distMid) * arcLift, y: (dyMid / distMid) * arcLift)
+
+                let c1 = CGPoint(
+                    x: fromPoint.x + (mid.x - fromPoint.x) * 0.65 + liftVec.x * 0.55,
+                    y: fromPoint.y + (mid.y - fromPoint.y) * 0.65 + liftVec.y * 0.55
+                )
+                let c2 = CGPoint(
+                    x: toPoint.x + (mid.x - toPoint.x) * 0.65 + liftVec.x * 0.55,
+                    y: toPoint.y + (mid.y - toPoint.y) * 0.65 + liftVec.y * 0.55
+                )
+
+                edgeLayouts.append(
+                    TechTreeEdgeLayout(
+                        fromID: prereqID,
+                        toID: node.id,
+                        fromPoint: fromPoint,
+                        toPoint: toPoint,
+                        control1: c1,
+                        control2: c2,
+                        isCrossDomain: isCrossDomain
+                    )
+                )
+            }
+        }
+
+        return TechTreeLayoutSnapshot(
+            graphID: graph.id,
+            revision: graph.revision,
+            direction: .concentricCloud,
+            canvasSize: canvasSize,
+            tierBands: [],
+            domainZones: [],
+            concentricRings: concentricRings,
+            cloudSectors: cloudSectors,
+            cloudCenter: center,
+            outerHorizonRadius: outerHorizonRadius,
             nodeLayouts: nodeLayouts,
             edgeLayouts: edgeLayouts
         )

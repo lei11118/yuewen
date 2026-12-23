@@ -12,16 +12,17 @@ public struct TechTreeAtlasView: View {
     @State private var layoutEngine = TechTreeLayoutEngine()
     @State private var layoutSnapshot: TechTreeLayoutSnapshot?
     @State private var isComputingLayout: Bool = false
-    @State private var layoutDirection: TechTreeLayoutDirection = .leftToRight
+    @State private var layoutDirection: TechTreeLayoutDirection = .concentricCloud
 
     @State private var domainFilter: TechTreeDomain?
     @State private var searchQuery: String = ""
     @State private var activeSearchMatchIndex: Int = 0
     @State private var selectedNodeID: String?
+    @State private var isDashboardOpen: Bool = false
 
     @State private var panOffset: CGSize = .zero
     @GestureState private var dragDelta: CGSize = .zero
-    @State private var zoomScale: CGFloat = 0.62
+    @State private var zoomScale: CGFloat = 0.24
     @GestureState private var magnifyDelta: CGFloat = 1.0
     @State private var viewportSize: CGSize = CGSize(width: 1024, height: 768)
     @State private var didFitInitialCanvasForGraphKey: String = ""
@@ -94,7 +95,16 @@ public struct TechTreeAtlasView: View {
     }
 
     private var effectiveZoom: CGFloat {
-        max(0.22, min(1.85, zoomScale * magnifyDelta))
+        max(0.11, min(1.85, zoomScale * magnifyDelta))
+    }
+
+    private var completedUnitCountsByNode: [String: Int] {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(activeGraph.nodes.count)
+        for node in activeGraph.nodes {
+            counts[node.id] = model.techTreeProgress.completedUnitIDs(for: node).count
+        }
+        return counts
     }
 
     private var effectivePan: CGSize {
@@ -106,14 +116,19 @@ public struct TechTreeAtlasView: View {
 
     public var body: some View {
         let isDark = (colorScheme == .dark)
-        let groundColor = isDark ? YuewenAtelierTokens.deepForestGround : YuewenAtelierTokens.warmApricotPaper
+        let groundColor: Color = {
+            if layoutDirection == .concentricCloud {
+                return isDark ? Color(red: 0.016, green: 0.047, blue: 0.035) : Color(red: 0.031, green: 0.075, blue: 0.055)
+            }
+            return isDark ? YuewenAtelierTokens.deepForestGround : YuewenAtelierTokens.warmApricotPaper
+        }()
 
         ZStack {
             groundColor.ignoresSafeArea()
 
             Image(uiImage: FrostedGrainTextureProvider.tileImage)
                 .resizable(resizingMode: .tile)
-                .opacity(isDark ? 0.14 : 0.22)
+                .opacity(layoutDirection == .concentricCloud ? 0.08 : (isDark ? 0.14 : 0.22))
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
@@ -125,6 +140,13 @@ public struct TechTreeAtlasView: View {
                 GeometryReader { canvasGeo in
                     ZStack(alignment: .trailing) {
                         starMapViewport(in: canvasGeo.size)
+
+                        if isDashboardOpen {
+                            quantifiedDashboardOverlay(in: canvasGeo.size)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                                .zIndex(16)
+                        }
 
                         if let nodeID = selectedNodeID, let node = activeGraph.node(for: nodeID) {
                             nodeDetailDrawer(for: node, containerWidth: canvasGeo.size.width)
@@ -141,6 +163,20 @@ public struct TechTreeAtlasView: View {
                         fitCanvasIfNeeded(for: newSize)
                     }
                 }
+            }
+
+            if model.isShowingFrontierAscensionOverlay {
+                TechTreeUnchartedFrontierOverlay(
+                    metrics: model.techTreeMetrics,
+                    graphTitle: activeGraph.title,
+                    onClose: {
+                        withAnimation(YuewenMotion.fluidMorph) {
+                            model.isShowingFrontierAscensionOverlay = false
+                        }
+                    }
+                )
+                .zIndex(50)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
         .overlay(alignment: .top) {
@@ -183,7 +219,8 @@ public struct TechTreeAtlasView: View {
         let isDark = (colorScheme == .dark)
         let titleColor = isDark ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.deepAtelierEmerald
         let secondaryColor = isDark ? YuewenAtelierTokens.warmApricotMuted.opacity(0.82) : YuewenAtelierTokens.deepAtelierEmerald.opacity(0.72)
-        let ratio = activeGraph.nodes.isEmpty ? 0 : Int((Double(masteredCount) / Double(activeGraph.nodes.count) * 100.0).rounded())
+        let metrics = model.techTreeMetrics
+        let pct = Int((metrics.masteryRatio * 100.0).rounded())
 
         return VStack(spacing: 8) {
             HStack(spacing: 10) {
@@ -214,7 +251,7 @@ public struct TechTreeAtlasView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("techtree.closeBtn")
 
-                // 2. 当前科技树切换菜单 + 统计徽章
+                // 2. 当前科技树切换菜单 + 可量化升级指标
                 Menu {
                     ForEach(model.techTreeGraphs) { graph in
                         Button {
@@ -232,9 +269,22 @@ public struct TechTreeAtlasView: View {
                         }
                     }
 
+                    Divider()
+                    Section("学段资质认定（一键点亮已修阶段）") {
+                        Button("我已学完 · 小学筑基 K1–K6") {
+                            model.claimTextbookStageMastered(.elementary)
+                        }
+                        Button("我已学完 · 小学 + 初中通识") {
+                            model.claimTextbookStageMastered(.middleSchool)
+                        }
+                        Button("我已学完 · 小学 + 初中 + 高中分科") {
+                            model.claimTextbookStageMastered(.highSchool)
+                        }
+                    }
+
                     if activeGraph.id != BuiltInAllIndustryTechTree.graphID {
                         Divider()
-                        Button("切回内置全行业全知识科技树") {
+                        Button("切回内置全教科书知识云") {
                             selectedNodeID = nil
                             domainFilter = nil
                             didFitInitialCanvasForGraphKey = ""
@@ -257,40 +307,40 @@ public struct TechTreeAtlasView: View {
                     HStack(spacing: 8) {
                         Rectangle()
                             .fill(YuewenAtelierTokens.vermilionAmber)
-                            .frame(width: 3, height: 22)
+                            .frame(width: 3, height: 24)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 5) {
                                 Text(activeGraph.title)
-                                    .font(YuewenFonts.displaySerif(size: 16, bold: true))
+                                    .font(YuewenFonts.displaySerif(size: 15.5, bold: true))
                                     .foregroundStyle(titleColor)
                                     .lineLimit(1)
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                             }
-                            Text("\(activeGraph.nodes.count) 节点 · 已掌握 \(masteredCount) (\(ratio)%) · 研习中 \(inProgressCount)")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(secondaryColor)
+                            Text("Lv.\(metrics.level)《\(metrics.rankTitle)》· 知识点 \(metrics.completedKnowledgeUnits)/\(metrics.totalKnowledgeUnits) (\(pct)%) · \(metrics.earnedXP)/\(metrics.totalXP) XP")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(metrics.isAllKnowledgeConquered ? YuewenAtelierTokens.vermilionAmber : secondaryColor)
                                 .lineLimit(1)
                         }
                     }
                 }
                 .accessibilityIdentifier("techtree.treePicker")
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
 
                 // 3. 搜索节点框
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                    TextField("定位学科节点、概念或 ID...", text: $searchQuery)
+                    TextField("定位教材类别、知识点或 ID...", text: $searchQuery)
                         .font(YuewenFonts.humanistUI(size: 12.5, weight: .regular))
                         .foregroundStyle(titleColor)
                         .textFieldStyle(.plain)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                        .frame(minWidth: 150, maxWidth: 230)
+                        .frame(minWidth: 140, maxWidth: 210)
                         .accessibilityIdentifier("techtree.searchField")
                         .onChange(of: searchQuery) { _, _ in
                             activeSearchMatchIndex = 0
@@ -339,15 +389,43 @@ public struct TechTreeAtlasView: View {
                         )
                 )
 
-                // 4. 排版方向切换 + 适应全图 + 导入大纲
+                // 4. 升级雷达 + 星云/横脉/纵梯切换 + 全图 + 未至境碑铭 + 导入
                 HStack(spacing: 6) {
                     toolbarActionButton(
-                        title: layoutDirection == .leftToRight ? "横脉" : "纵梯",
-                        icon: layoutDirection == .leftToRight ? "arrow.right.to.line" : "arrow.down.to.line",
+                        title: isDashboardOpen ? "收起雷达" : "升级雷达",
+                        icon: "gauge.with.dots.needle.67percent",
+                        id: "techtree.dashboardToggleBtn"
+                    ) {
+                        withAnimation(YuewenMotion.fluidMorph) {
+                            isDashboardOpen.toggle()
+                        }
+                    }
+
+                    let dirTitle: String = {
+                        switch layoutDirection {
+                        case .concentricCloud: return "星云"
+                        case .leftToRight: return "横脉"
+                        case .topToBottom: return "纵梯"
+                        }
+                    }()
+                    let dirIcon: String = {
+                        switch layoutDirection {
+                        case .concentricCloud: return "circle.circle"
+                        case .leftToRight: return "arrow.right.to.line"
+                        case .topToBottom: return "arrow.down.to.line"
+                        }
+                    }()
+                    toolbarActionButton(
+                        title: dirTitle,
+                        icon: dirIcon,
                         id: "techtree.directionBtn"
                     ) {
                         withAnimation(YuewenMotion.fluidMorph) {
-                            layoutDirection = (layoutDirection == .leftToRight) ? .topToBottom : .leftToRight
+                            switch layoutDirection {
+                            case .concentricCloud: layoutDirection = .leftToRight
+                            case .leftToRight: layoutDirection = .topToBottom
+                            case .topToBottom: layoutDirection = .concentricCloud
+                            }
                             didFitInitialCanvasForGraphKey = ""
                         }
                     }
@@ -359,6 +437,18 @@ public struct TechTreeAtlasView: View {
                     ) {
                         withAnimation(YuewenMotion.fluidMorph) {
                             fitToCanvas(viewport: viewportSize)
+                        }
+                    }
+
+                    if metrics.isAllKnowledgeConquered {
+                        toolbarActionButton(
+                            title: "未至境碑铭",
+                            icon: "sparkles",
+                            id: "techtree.frontierCertBtn"
+                        ) {
+                            withAnimation(YuewenMotion.fluidMorph) {
+                                model.isShowingFrontierAscensionOverlay = true
+                            }
                         }
                     }
 
@@ -537,13 +627,16 @@ public struct TechTreeAtlasView: View {
                         masteredIDs: model.techTreeProgress.masteredNodeIDs,
                         inProgressIDs: model.techTreeProgress.inProgressNodeIDs,
                         bookmarkedIDs: model.techTreeProgress.bookmarkedGoalNodeIDs,
+                        completedUnitCountsByNode: completedUnitCountsByNode,
+                        isAllKnowledgeConquered: model.techTreeMetrics.isAllKnowledgeConquered,
+                        showDenseStarLabels: effectiveZoom >= 0.48 || domainFilter != nil,
                         selectedNodeID: selectedNodeID,
                         focusNodeID: focusNodeID,
                         ancestorIDs: pathCtx.ancestors,
                         descendantIDs: pathCtx.descendants,
                         searchMatchedIDs: searchMatchedIDs,
                         domainFilter: domainFilter,
-                        isDark: colorScheme == .dark,
+                        isDark: isDark || snapshot.direction == .concentricCloud,
                         onSelectNode: { nodeID in
                             withAnimation(YuewenMotion.snappyTap) {
                                 selectedNodeID = (selectedNodeID == nodeID) ? nil : nodeID
@@ -552,6 +645,12 @@ public struct TechTreeAtlasView: View {
                     )
                     .scaleEffect(effectiveZoom, anchor: .topLeading)
                     .offset(effectivePan)
+
+                    if !isDashboardOpen {
+                        compactQuestQuickHUD
+                            .padding(.top, 12)
+                            .padding(.leading, 14)
+                    }
                 }
                 .frame(width: size.width, height: size.height, alignment: .topLeading)
                 .clipped()
@@ -573,7 +672,7 @@ public struct TechTreeAtlasView: View {
                         }
                         .onEnded { value in
                             let oldZoom = zoomScale
-                            let newZoom = max(0.22, min(1.85, oldZoom * value.magnification))
+                            let newZoom = max(0.11, min(1.85, oldZoom * value.magnification))
                             let anchorPoint = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
                             let factor = newZoom / max(0.01, oldZoom)
                             panOffset.width = anchorPoint.x - (anchorPoint.x - panOffset.width) * factor
@@ -701,7 +800,16 @@ public struct TechTreeAtlasView: View {
         let prereqNodes = node.prerequisiteIDs.compactMap { activeGraph.node(for: $0) }
         let nextNodes = activeGraph.nextStepNodes(for: node.id)
         let unmasteredPrereqs = prereqNodes.filter { !model.techTreeProgress.masteredNodeIDs.contains($0.id) }
-        let drawerWidth = min(388, max(300, containerWidth * 0.36))
+        let units = node.resolvedKnowledgeUnits
+        let completedUnitIDs = model.techTreeProgress.completedUnitIDs(for: node)
+        let doneUnitsCount = (status == .mastered) ? units.count : completedUnitIDs.count
+        let totalUnitsCount = max(1, units.count)
+        let unitRatio = Double(doneUnitsCount) / Double(totalUnitsCount)
+        let earnedNodeXP = (status == .mastered)
+            ? node.totalXP
+            : units.reduce(0) { completedUnitIDs.contains($1.id) ? ($0 + $1.xp) : $0 }
+
+        let drawerWidth = min(404, max(312, containerWidth * 0.37))
         let noteBinding = Binding<String>(
             get: { model.techTreeProgress.personalNotes[node.id] ?? "" },
             set: { model.updateTechTreeNodeNote($0, nodeID: node.id) }
@@ -709,12 +817,12 @@ public struct TechTreeAtlasView: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                // 顶眉：领域 + 阶梯 + 关闭
+                // 顶眉：领域 + 学段 + 里程碑 + 关闭
                 HStack(spacing: 6) {
                     YuewenBadge(node.domain.shortTitle, tint: Color(hexString: node.domain.accentHex), filled: true)
-                    YuewenBadge(node.tier.title, tint: YuewenAtelierTokens.vermilionAmber, filled: false)
+                    YuewenBadge(node.stage.shortTitle, tint: YuewenAtelierTokens.vermilionAmber, filled: false)
                     if node.isMilestone {
-                        YuewenBadge("里程碑", tint: Color(hexString: "#D99B16"), filled: true)
+                        YuewenBadge("关键枢纽", tint: Color(hexString: "#D99B16"), filled: true)
                     }
                     Spacer()
                     Button {
@@ -747,38 +855,54 @@ public struct TechTreeAtlasView: View {
                     }
                 }
 
-                // 状态与学时卡
-                HStack(spacing: 8) {
-                    YuewenBadge(status.title, tint: statusTintColor(status), filled: true)
-                    Text("预计 \(node.estimatedHours) 学时")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                    Spacer()
-                    Button {
-                        model.toggleTechTreeGoalBookmark(node.id)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: isBookmarked ? "star.fill" : "star")
-                                .font(.system(size: 11, weight: .bold))
-                            Text(isBookmarked ? "已设为目标" : "关注目标")
-                                .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
+                // 量化战绩与 XP 进度条
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        YuewenBadge(status.title, tint: statusTintColor(status), filled: true)
+                        Text("\(doneUnitsCount)/\(totalUnitsCount) 知识点 · \(earnedNodeXP)/\(node.totalXP) XP")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                        Spacer()
+                        Button {
+                            model.toggleTechTreeGoalBookmark(node.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isBookmarked ? "star.fill" : "star")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(isBookmarked ? "已设目标" : "设目标")
+                                    .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(isBookmarked ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.vermilionAmber)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                    .fill(isBookmarked ? YuewenAtelierTokens.vermilionAmber : YuewenAtelierTokens.vermilionAmber.opacity(0.14))
+                            )
                         }
-                        .foregroundStyle(isBookmarked ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.vermilionAmber)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
-                                .fill(isBookmarked ? YuewenAtelierTokens.vermilionAmber : YuewenAtelierTokens.vermilionAmber.opacity(0.14))
-                        )
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("techtree.detail.bookmarkBtn")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("techtree.detail.bookmarkBtn")
+
+                    GeometryReader { barGeo in
+                        ZStack(alignment: .leading) {
+                            Rectangle()
+                                .fill(YuewenTheme.Colors.hairlineBorder.opacity(0.4))
+                            Rectangle()
+                                .fill(status == .mastered ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber)
+                                .frame(width: max(0, barGeo.size.width * unitRatio))
+                        }
+                    }
+                    .frame(height: 4)
+                    Text("所属学段：\(node.stage.title) · 预计 \(node.estimatedHours) 学时")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 }
 
                 // 状态切换操作组
                 HStack(spacing: 6) {
                     statusActionButton(
-                        title: status == .mastered ? "已掌握 ✓" : "标记掌握",
+                        title: status == .mastered ? "全课已通关 ✓" : "一键通关此类别",
                         active: status == .mastered,
                         tint: Color(hexString: "#33A271"),
                         id: "techtree.status.mastered"
@@ -806,15 +930,107 @@ public struct TechTreeAtlasView: View {
                 }
 
                 if !unmasteredPrereqs.isEmpty && status == .locked {
-                    Text("尚有 \(unmasteredPrereqs.count) 项前置知识未掌握；可点下方前置节点先修，或直接点「标记掌握」跃迁解锁后续路线。")
-                        .font(.caption)
-                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
-                                .fill(YuewenAtelierTokens.vermilionAmber.opacity(0.12))
-                        )
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("尚有 \(unmasteredPrereqs.count) 项前置课程未掌握；若你已具备相关基础，可一键认领全部前置以开启本类别打怪：")
+                            .font(.caption)
+                            .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                        Button {
+                            withAnimation(YuewenMotion.snappyTap) {
+                                model.unlockTechTreeAncestors(for: node.id)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "lock.open.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text("我已掌握前置 · 一键解锁此类别")
+                                    .font(YuewenFonts.humanistUI(size: 11.5, weight: .bold))
+                            }
+                            .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                    .fill(YuewenAtelierTokens.vermilionAmber)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("techtree.detail.unlockPrereqsBtn")
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                            .fill(YuewenAtelierTokens.vermilionAmber.opacity(0.12))
+                    )
+                }
+
+                // 核心功能：教科书知识点逐条打勾升级清单
+                YuewenAtelierSectionCard(
+                    title: "教科书知识点清单 · 打卡得 XP",
+                    badge: "\(doneUnitsCount)/\(totalUnitsCount)",
+                    accentTint: YuewenAtelierTokens.vermilionAmber,
+                    padding: 11
+                ) {
+                    VStack(spacing: 6) {
+                        ForEach(units) { unit in
+                            let isDone = (status == .mastered) || completedUnitIDs.contains(unit.id)
+                            Button {
+                                withAnimation(YuewenMotion.snappyTap) {
+                                    model.toggleTechTreeKnowledgeUnit(unit.id, in: node)
+                                }
+                            } label: {
+                                let uShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 4, bottomTrailing: 1, bottomLeading: 3)
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: isDone ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(isDone ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber)
+                                        .padding(.top, 1)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(unit.title)
+                                            .font(YuewenFonts.humanistUI(size: 12, weight: isDone ? .medium : .semibold))
+                                            .foregroundStyle(isDone ? YuewenTheme.Colors.secondaryText : YuewenTheme.Colors.primaryText)
+                                            .strikethrough(isDone, color: YuewenTheme.Colors.secondaryText.opacity(0.6))
+                                            .multilineTextAlignment(.leading)
+
+                                        if !unit.textbookRef.isEmpty {
+                                            Text(unit.textbookRef)
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(YuewenTheme.Colors.secondaryText.opacity(0.85))
+                                        }
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    Text("+\(unit.xp) XP")
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(isDone ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .fill((isDone ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber).opacity(0.14))
+                                        )
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6.5)
+                                .background(
+                                    uShape
+                                        .fill(isDone
+                                            ? Color(hexString: "#33A271").opacity(0.10)
+                                            : YuewenTheme.Colors.botanicalVeil.opacity(0.5))
+                                        .overlay(uShape.strokeBorder(
+                                            isDone ? Color(hexString: "#33A271").opacity(0.42) : YuewenTheme.Colors.hairlineBorder,
+                                            lineWidth: 0.8
+                                        ))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("techtree.unit.\(unit.id)")
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("techtree.unitsChecklist")
                 }
 
                 // 简介与核心概念
@@ -998,6 +1214,303 @@ public struct TechTreeAtlasView: View {
         }
     }
 
+    // MARK: - 量化升级雷达 HUD 与快捷任务导航
+
+    private var compactQuestQuickHUD: some View {
+        let isDark = (colorScheme == .dark)
+        let metrics = model.techTreeMetrics
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 9, bottomTrailing: 1, bottomLeading: 5)
+        let fg = isDark ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.deepAtelierEmerald
+        let pct = Int((metrics.masteryRatio * 100.0).rounded())
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(YuewenMotion.fluidMorph) {
+                        isDashboardOpen = true
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Text("Lv.\(metrics.level)")
+                            .font(.system(size: 11.5, weight: .black, design: .monospaced))
+                            .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 4, bottomTrailing: 1, bottomLeading: 2)
+                                    .fill(metrics.isAllKnowledgeConquered ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber)
+                            )
+
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("\(metrics.rankTitle) · \(metrics.completedKnowledgeUnits)/\(metrics.totalKnowledgeUnits) 知识点 (\(pct)%)")
+                                .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
+                                .foregroundStyle(fg)
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(YuewenTheme.Colors.hairlineBorder.opacity(0.45))
+                                    Rectangle()
+                                        .fill(metrics.isAllKnowledgeConquered ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber)
+                                        .frame(width: max(4, g.size.width * metrics.levelProgressRatio))
+                                }
+                            }
+                            .frame(width: 210, height: 3)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("techtree.quickHUD.expandBtn")
+
+                if let nextQuest = metrics.recommendedQuests.first {
+                    Divider().frame(height: 18)
+                    Button {
+                        focusOnNode(id: nextQuest.node.id, selectDrawer: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "location.north.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("推荐攻克：\(nextQuest.node.title)")
+                                    .font(YuewenFonts.humanistUI(size: 10.5, weight: .bold))
+                                    .foregroundStyle(fg)
+                                    .lineLimit(1)
+                                Text("\(nextQuest.node.stage.shortTitle) · +\(nextQuest.remainingXP) XP")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("techtree.quickQuestBtn")
+                } else if metrics.isAllKnowledgeConquered {
+                    Divider().frame(height: 18)
+                    Button {
+                        withAnimation(YuewenMotion.fluidMorph) {
+                            model.isShowingFrontierAscensionOverlay = true
+                        }
+                    } label: {
+                        Text("已触及未至区域 · 查看碑铭 ↗")
+                            .font(YuewenFonts.humanistUI(size: 10.5, weight: .bold))
+                            .foregroundStyle(Color(hexString: "#33A271"))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(
+            shape
+                .fill(isDark ? YuewenAtelierTokens.deepAtelierEmerald.opacity(0.92) : YuewenAtelierTokens.warmApricotPaper.opacity(0.94))
+                .overlay(shape.strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.65), lineWidth: 1.0))
+                .shadow(color: Color.black.opacity(0.24), radius: 5, y: 2)
+        )
+    }
+
+    private func quantifiedDashboardOverlay(in containerSize: CGSize) -> some View {
+        let isDark = (colorScheme == .dark)
+        let metrics = model.techTreeMetrics
+        let panelWidth = min(410, max(320, containerSize.width * 0.39))
+        let pct = Int((metrics.masteryRatio * 100.0).rounded())
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                        Text("打怪升级雷达 · 全系统量化")
+                            .font(YuewenFonts.displaySerif(size: 15.5, bold: true))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    }
+                    Spacer()
+                    Button {
+                        withAnimation(YuewenMotion.fluidMorph) {
+                            isDashboardOpen = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(YuewenTheme.Colors.botanicalVeil))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("techtree.dashboardCloseBtn")
+                }
+
+                // 总等级与战力条
+                YuewenAtelierSectionCard(
+                    title: "Lv.\(metrics.level) · \(metrics.rankTitle)",
+                    badge: "\(pct)%",
+                    accentTint: YuewenAtelierTokens.vermilionAmber,
+                    padding: 10
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(YuewenTheme.Colors.hairlineBorder.opacity(0.4))
+                                Rectangle()
+                                    .fill(metrics.isAllKnowledgeConquered ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber)
+                                    .frame(width: max(4, geo.size.width * metrics.masteryRatio))
+                            }
+                        }
+                        .frame(height: 6)
+
+                        HStack(spacing: 12) {
+                            dashboardStatMetric(label: "教科书知识点", value: "\(metrics.completedKnowledgeUnits)/\(metrics.totalKnowledgeUnits)")
+                            dashboardStatMetric(label: "课程类别", value: "\(metrics.masteredNodes)/\(metrics.totalNodes)")
+                            dashboardStatMetric(label: "累计学时", value: "\(metrics.completedHours)/\(metrics.totalHours)h")
+                            dashboardStatMetric(label: "总经验 XP", value: "\(metrics.earnedXP)/\(metrics.totalXP)")
+                        }
+                    }
+                }
+
+                // 六大学段完成度 + 快捷认定
+                YuewenAtelierSectionCard(
+                    title: "六阶教育学段完成度",
+                    badge: "K1–Horizon",
+                    accentTint: Color(hexString: "#33A271"),
+                    padding: 10
+                ) {
+                    VStack(spacing: 7) {
+                        ForEach(metrics.stageBreakdowns) { s in
+                            HStack(spacing: 8) {
+                                Text(s.stage.shortTitle)
+                                    .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
+                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                    .frame(width: 68, alignment: .leading)
+                                GeometryReader { bar in
+                                    ZStack(alignment: .leading) {
+                                        Rectangle().fill(YuewenTheme.Colors.hairlineBorder.opacity(0.35))
+                                        Rectangle()
+                                            .fill(s.stage == .frontierHorizon ? YuewenAtelierTokens.vermilionAmber : Color(hexString: "#33A271"))
+                                            .frame(width: max(0, bar.size.width * s.ratio))
+                                    }
+                                }
+                                .frame(height: 5)
+                                Text("\(s.completedUnits)/\(s.totalUnits)")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                    .frame(width: 58, alignment: .trailing)
+                            }
+                        }
+
+                        Divider().padding(.vertical, 2)
+
+                        HStack(spacing: 6) {
+                            stageClaimPill(title: "认领小学", stage: .elementary, id: "techtree.claim.elementary", isDark: isDark)
+                            stageClaimPill(title: "认领初中", stage: .middleSchool, id: "techtree.claim.middleSchool", isDark: isDark)
+                            stageClaimPill(title: "认领高中", stage: .highSchool, id: "techtree.claim.highSchool", isDark: isDark)
+                        }
+                    }
+                }
+
+                // 下一步攻克指南
+                YuewenAtelierSectionCard(
+                    title: "该向哪里努力 · 推荐下一战",
+                    badge: "\(metrics.recommendedQuests.count)",
+                    accentTint: YuewenAtelierTokens.vermilionAmber,
+                    padding: 10
+                ) {
+                    if metrics.recommendedQuests.isEmpty {
+                        Text(metrics.isAllKnowledgeConquered
+                            ? "你已攻克系统内全部教科书与已知边界！可点击上方开启「未至境碑铭」。"
+                            : "当前暂无可解锁路线，请检查树结构。")
+                            .font(.caption)
+                            .foregroundStyle(Color(hexString: "#33A271"))
+                    } else {
+                        VStack(spacing: 6) {
+                            ForEach(metrics.recommendedQuests) { q in
+                                Button {
+                                    isDashboardOpen = false
+                                    focusOnNode(id: q.node.id, selectDrawer: true)
+                                } label: {
+                                    let qShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+                                    HStack(spacing: 8) {
+                                        Rectangle()
+                                            .fill(Color(hexString: q.node.domain.accentHex))
+                                            .frame(width: 3, height: 28)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(q.node.title)
+                                                .font(YuewenFonts.displaySerif(size: 12, bold: true))
+                                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                                .lineLimit(1)
+                                            Text("\(q.reason) · \(q.completedUnits)/\(q.totalUnits)")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Text("+\(q.remainingXP) XP")
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        qShape
+                                            .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.55))
+                                            .overlay(qShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.8))
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("techtree.quest.\(q.node.id)")
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+        .frame(width: panelWidth)
+        .frame(maxHeight: min(640, containerSize.height - 28))
+        .background(
+            YuewenIndexCardSurface(
+                cornerRadius: YuewenMath.fib13,
+                accentTint: YuewenAtelierTokens.vermilionAmber
+            )
+        )
+        .padding(.top, 10)
+        .padding(.leading, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("techtree.dashboardSheet")
+    }
+
+    private func dashboardStatMetric(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func stageClaimPill(title: String, stage: TechTreeTextbookStage, id: String, isDark: Bool) -> some View {
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 4, bottomTrailing: 1, bottomLeading: 3)
+        return Button {
+            withAnimation(YuewenMotion.fluidMorph) {
+                model.claimTextbookStageMastered(stage)
+            }
+        } label: {
+            Text(title)
+                .font(YuewenFonts.humanistUI(size: 10.5, weight: .bold))
+                .foregroundStyle(isDark ? YuewenAtelierTokens.warmApricotPaper : YuewenAtelierTokens.deepAtelierEmerald)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(
+                    shape
+                        .fill(Color(hexString: "#33A271").opacity(0.18))
+                        .overlay(shape.strokeBorder(Color(hexString: "#33A271").opacity(0.65), lineWidth: 0.85))
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
     // MARK: - 后台计算与视口镜头聚焦
 
     private func computeLayoutInBackground() async {
@@ -1029,7 +1542,9 @@ public struct TechTreeAtlasView: View {
         let fullFit = min(sx, sy)
 
         let fitScale: CGFloat
-        if fullFit >= 0.44 {
+        if snapshot.direction == .concentricCloud {
+            fitScale = max(0.12, min(1.0, fullFit))
+        } else if fullFit >= 0.44 {
             fitScale = min(1.0, fullFit)
         } else {
             let axisFit = (snapshot.direction == .leftToRight) ? sx : sy
@@ -1040,10 +1555,10 @@ public struct TechTreeAtlasView: View {
         let scaledW = snapshot.canvasSize.width * fitScale
         let scaledH = snapshot.canvasSize.height * fitScale
 
-        let offsetX: CGFloat = (scaledW <= viewport.width - 16 || snapshot.direction == .leftToRight)
+        let offsetX: CGFloat = (scaledW <= viewport.width - 16 || snapshot.direction == .leftToRight || snapshot.direction == .concentricCloud)
             ? (viewport.width - scaledW) * 0.5
             : 12
-        let offsetY: CGFloat = (scaledH <= viewport.height - 16)
+        let offsetY: CGFloat = (scaledH <= viewport.height - 16 || snapshot.direction == .concentricCloud)
             ? (viewport.height - scaledH) * 0.5
             : 10
 
@@ -1054,7 +1569,7 @@ public struct TechTreeAtlasView: View {
         guard let snapshot = layoutSnapshot, viewport.width > 60, viewport.height > 60 else { return }
         let sx = (viewport.width - 40) / max(1, snapshot.canvasSize.width)
         let sy = (viewport.height - 40) / max(1, snapshot.canvasSize.height)
-        let fitScale = max(0.22, min(1.0, min(sx, sy)))
+        let fitScale = max(0.11, min(1.0, min(sx, sy)))
         zoomScale = fitScale
         let scaledW = snapshot.canvasSize.width * fitScale
         let scaledH = snapshot.canvasSize.height * fitScale
@@ -1066,7 +1581,7 @@ public struct TechTreeAtlasView: View {
 
     private func zoomAtCenter(factor: CGFloat, viewport: CGSize) {
         let oldZoom = zoomScale
-        let newZoom = max(0.22, min(1.85, oldZoom * factor))
+        let newZoom = max(0.11, min(1.85, oldZoom * factor))
         let ratio = newZoom / max(0.01, oldZoom)
         let center = CGPoint(x: viewport.width * 0.5, y: viewport.height * 0.5)
         panOffset = CGSize(
@@ -1077,19 +1592,27 @@ public struct TechTreeAtlasView: View {
     }
 
     private func focusOnDomainZone(_ domain: TechTreeDomain) {
-        guard let snapshot = layoutSnapshot,
-              let zone = snapshot.domainZones.first(where: { $0.domain == domain }),
-              viewportSize.width > 80 else {
+        guard let snapshot = layoutSnapshot, viewportSize.width > 80 else {
             return
         }
-        let targetScale = max(0.38, min(0.95, min(
-            (viewportSize.width - 60) / max(1, zone.frame.width),
-            (viewportSize.height - 60) / max(1, zone.frame.height)
+        let targetRect: CGRect?
+        if let zone = snapshot.domainZones.first(where: { $0.domain == domain }) {
+            targetRect = zone.frame
+        } else {
+            let matching = snapshot.nodeLayouts.filter { $0.domain == domain }.map(\.frame)
+            targetRect = matching.reduce(nil) { partial, rect in
+                partial.map { $0.union(rect) } ?? rect
+            }?.insetBy(dx: -80, dy: -80)
+        }
+        guard let zoneFrame = targetRect else { return }
+        let targetScale = max(0.24, min(0.95, min(
+            (viewportSize.width - 60) / max(1, zoneFrame.width),
+            (viewportSize.height - 60) / max(1, zoneFrame.height)
         )))
         zoomScale = targetScale
         panOffset = CGSize(
-            width: viewportSize.width * 0.5 - zone.frame.midX * targetScale,
-            height: viewportSize.height * 0.5 - zone.frame.midY * targetScale
+            width: viewportSize.width * 0.5 - zoneFrame.midX * targetScale,
+            height: viewportSize.height * 0.5 - zoneFrame.midY * targetScale
         )
     }
 
@@ -1102,7 +1625,7 @@ public struct TechTreeAtlasView: View {
               viewportSize.width > 80 else {
             return
         }
-        let targetScale = max(zoomScale, 0.78)
+        let targetScale = max(zoomScale, layoutDirection == .concentricCloud ? 0.92 : 0.78)
         let effectiveViewportWidth = selectDrawer ? max(240, viewportSize.width - 360) : viewportSize.width
         withAnimation(YuewenMotion.fluidMorph) {
             zoomScale = targetScale
@@ -1122,6 +1645,9 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
     let masteredIDs: Set<String>
     let inProgressIDs: Set<String>
     let bookmarkedIDs: Set<String>
+    let completedUnitCountsByNode: [String: Int]
+    let isAllKnowledgeConquered: Bool
+    let showDenseStarLabels: Bool
     let selectedNodeID: String?
     let focusNodeID: String?
     let ancestorIDs: Set<String>
@@ -1139,6 +1665,9 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
             && lhs.masteredIDs == rhs.masteredIDs
             && lhs.inProgressIDs == rhs.inProgressIDs
             && lhs.bookmarkedIDs == rhs.bookmarkedIDs
+            && lhs.completedUnitCountsByNode == rhs.completedUnitCountsByNode
+            && lhs.isAllKnowledgeConquered == rhs.isAllKnowledgeConquered
+            && lhs.showDenseStarLabels == rhs.showDenseStarLabels
             && lhs.selectedNodeID == rhs.selectedNodeID
             && lhs.focusNodeID == rhs.focusNodeID
             && lhs.ancestorIDs == rhs.ancestorIDs
@@ -1150,17 +1679,22 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
 
     var body: some View {
         let nodeByID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let isCloudMode = (snapshot.direction == .concentricCloud)
 
         ZStack(alignment: .topLeading) {
             Canvas { ctx, size in
-                drawTierBands(in: &ctx, canvasSize: size)
-                drawDomainZones(in: &ctx)
+                if isCloudMode {
+                    drawConcentricCloudAstrolabe(in: &ctx, canvasSize: size)
+                } else {
+                    drawTierBands(in: &ctx, canvasSize: size)
+                    drawDomainZones(in: &ctx)
+                }
                 drawEdges(in: &ctx)
             }
             .frame(width: snapshot.canvasSize.width, height: snapshot.canvasSize.height)
             .allowsHitTesting(false)
 
-            // 节点印章交互层
+            // 节点交互层：星云模式下采用 Obsidian 式彩色星点；横/纵模式下使用精装详情印章卡
             ForEach(snapshot.nodeLayouts) { layout in
                 if let node = nodeByID[layout.nodeID] {
                     let status = graph.unlockState(
@@ -1168,6 +1702,8 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
                         masteredIDs: masteredIDs,
                         inProgressIDs: inProgressIDs
                     )
+                    let totalU = max(1, node.resolvedKnowledgeUnits.count)
+                    let doneU = status == .mastered ? totalU : (completedUnitCountsByNode[node.id] ?? 0)
                     let isFocus = (focusNodeID == node.id)
                     let isAncestor = ancestorIDs.contains(node.id)
                     let isDescendant = descendantIDs.contains(node.id)
@@ -1175,25 +1711,183 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
                     let isDimmed = (domainFilter != nil && node.domain != domainFilter)
                         && !isFocus && !isAncestor && !isDescendant && !isSearchMatch
 
-                    TechTreeNodeSealButton(
-                        node: node,
-                        status: status,
-                        isSelected: selectedNodeID == node.id,
-                        isAncestorHighlighted: isAncestor,
-                        isDescendantHighlighted: isDescendant,
-                        isSearchMatched: isSearchMatch,
-                        isBookmarked: bookmarkedIDs.contains(node.id),
-                        isDimmed: isDimmed,
-                        isDark: isDark
-                    ) {
-                        onSelectNode(node.id)
+                    if isCloudMode {
+                        let showLabel = showDenseStarLabels
+                            || isFocus
+                            || isAncestor
+                            || isDescendant
+                            || isSearchMatch
+                            || node.stage == .frontierHorizon
+                            || (node.isMilestone && !isDimmed)
+                        TechTreeStarDotButton(
+                            node: node,
+                            status: status,
+                            completedUnits: doneU,
+                            totalUnits: totalU,
+                            showLabel: showLabel,
+                            isSelected: selectedNodeID == node.id,
+                            isAncestorHighlighted: isAncestor,
+                            isDescendantHighlighted: isDescendant,
+                            isSearchMatched: isSearchMatch,
+                            isBookmarked: bookmarkedIDs.contains(node.id),
+                            isDimmed: isDimmed
+                        ) {
+                            onSelectNode(node.id)
+                        }
+                        .frame(width: layout.size.width, height: layout.size.height)
+                        .position(layout.position)
+                    } else {
+                        TechTreeNodeSealButton(
+                            node: node,
+                            status: status,
+                            completedUnits: doneU,
+                            totalUnits: totalU,
+                            isSelected: selectedNodeID == node.id,
+                            isAncestorHighlighted: isAncestor,
+                            isDescendantHighlighted: isDescendant,
+                            isSearchMatched: isSearchMatch,
+                            isBookmarked: bookmarkedIDs.contains(node.id),
+                            isDimmed: isDimmed,
+                            isDark: isDark
+                        ) {
+                            onSelectNode(node.id)
+                        }
+                        .frame(width: layout.size.width, height: layout.size.height)
+                        .position(layout.position)
                     }
-                    .frame(width: layout.size.width, height: layout.size.height)
-                    .position(layout.position)
                 }
             }
         }
         .frame(width: snapshot.canvasSize.width, height: snapshot.canvasSize.height)
+    }
+
+    private func drawConcentricCloudAstrolabe(in ctx: inout GraphicsContext, canvasSize: CGSize) {
+        let center = snapshot.cloudCenter ?? CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+        let horizonColor = isAllKnowledgeConquered ? Color(hexString: "#FACC15") : YuewenAtelierTokens.vermilionAmber
+        let horizonR = max(240, snapshot.outerHorizonRadius)
+        let unchartedOuterR = horizonR + 180.0
+
+        // 0. 绘制细微天文背景星尘（确定性伪随机点阵，营造真正星图深空质感）
+        for idx in 0..<180 {
+            let h1 = Double((idx * 73856093) ^ 19349663)
+            let ang = h1.truncatingRemainder(dividingBy: 360.0) * Double.pi / 180.0
+            let radFrac = 0.14 + Double(((idx * 83492791) % 1000)) / 1000.0 * 0.94
+            let r = horizonR * CGFloat(radFrac)
+            let pt = CGPoint(x: center.x + cos(ang) * r, y: center.y + sin(ang) * r)
+            let sz: CGFloat = (idx % 7 == 0) ? 2.4 : 1.3
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: pt.x - sz * 0.5, y: pt.y - sz * 0.5, width: sz, height: sz)),
+                with: .color(Color.white.opacity((idx % 5 == 0) ? 0.35 : 0.15))
+            )
+        }
+
+        // 1. 9 大专业领域彩色星云扇区底晕（不同学科区域使用截然不同的星图星云主色调）
+        for sector in snapshot.cloudSectors {
+            let sectorAccent = Color(hexString: sector.accentHex)
+            let isFilteredActive = (domainFilter == nil || domainFilter == sector.domain)
+            let startDeg = Angle(radians: sector.startAngleRadians)
+            let endDeg = Angle(radians: sector.endAngleRadians)
+            let innerNebulaR: CGFloat = 115.0
+
+            var wedge = Path()
+            wedge.addArc(center: center, radius: innerNebulaR, startAngle: startDeg, endAngle: endDeg, clockwise: false)
+            wedge.addArc(center: center, radius: horizonR, startAngle: endDeg, endAngle: startDeg, clockwise: true)
+            wedge.closeSubpath()
+
+            let washOpacity: Double = {
+                if domainFilter == sector.domain { return 0.17 }
+                return isFilteredActive ? 0.085 : 0.02
+            }()
+            ctx.fill(wedge, with: .color(sectorAccent.opacity(washOpacity)))
+
+            // 扇区外沿弧线彩带与中心方位星芒线
+            var rimArc = Path()
+            rimArc.addArc(center: center, radius: horizonR - 3, startAngle: startDeg, endAngle: endDeg, clockwise: false)
+            ctx.stroke(rimArc, with: .color(sectorAccent.opacity(isFilteredActive ? 0.65 : 0.16)), style: StrokeStyle(lineWidth: 2.6, lineCap: .butt))
+
+            let angle = sector.centerAngleRadians
+            let innerPt = CGPoint(x: center.x + cos(angle) * innerNebulaR, y: center.y + sin(angle) * innerNebulaR)
+            let rimPt = CGPoint(x: center.x + cos(angle) * horizonR, y: center.y + sin(angle) * horizonR)
+            let deepSpacePt = CGPoint(x: center.x + cos(angle) * unchartedOuterR, y: center.y + sin(angle) * unchartedOuterR)
+
+            var ray = Path()
+            ray.move(to: innerPt)
+            ray.addLine(to: rimPt)
+            ctx.stroke(ray, with: .color(sectorAccent.opacity(isFilteredActive ? 0.22 : 0.06)), style: StrokeStyle(lineWidth: 1.0, dash: [4, 6]))
+
+            var deepRay = Path()
+            deepRay.move(to: rimPt)
+            deepRay.addLine(to: deepSpacePt)
+            ctx.stroke(deepRay, with: .color((isAllKnowledgeConquered ? horizonColor : sectorAccent).opacity(isAllKnowledgeConquered ? 0.78 : 0.28)), style: StrokeStyle(lineWidth: isAllKnowledgeConquered ? 2.2 : 1.1, dash: [8, 7]))
+
+            // 扇区分界子午线
+            var sep = Path()
+            sep.move(to: CGPoint(x: center.x + cos(sector.startAngleRadians) * innerNebulaR, y: center.y + sin(sector.startAngleRadians) * innerNebulaR))
+            sep.addLine(to: CGPoint(x: center.x + cos(sector.startAngleRadians) * horizonR, y: center.y + sin(sector.startAngleRadians) * horizonR))
+            ctx.stroke(sep, with: .color(Color.white.opacity(0.14)), style: StrokeStyle(lineWidth: 0.9, dash: [5, 7]))
+
+            // 领域星座名牌沿外环周长排布
+            let labelR = horizonR + 54.0
+            let labelPos = CGPoint(x: center.x + cos(angle) * labelR, y: center.y + sin(angle) * labelR)
+            let domLabel = Text("\(sector.title) · \(sector.nodeCount)")
+                .font(.system(size: 14.5, weight: .bold, design: .serif))
+                .foregroundStyle(sectorAccent.opacity(isFilteredActive ? 0.96 : 0.28))
+            ctx.draw(domLabel, at: labelPos, anchor: .center)
+        }
+
+        // 2. 六大学段轨道同心圈（小学 -> 初中 -> 高中 -> 本科 -> 研博 -> 最外层边界）
+        for ring in snapshot.concentricRings {
+            let rect = CGRect(
+                x: center.x - ring.radius,
+                y: center.y - ring.radius,
+                width: ring.radius * 2.0,
+                height: ring.radius * 2.0
+            )
+            let ringCol = ring.isOutermostHorizon
+                ? horizonColor.opacity(0.75)
+                : Color.white.opacity(0.16)
+            ctx.stroke(
+                Path(ellipseIn: rect),
+                with: .color(ringCol),
+                style: StrokeStyle(lineWidth: ring.isOutermostHorizon ? 2.2 : 1.0, dash: ring.isOutermostHorizon ? [] : [5, 7])
+            )
+            let ringTag = Text(ring.stage.shortTitle)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(ring.isOutermostHorizon ? horizonColor : Color.white.opacity(0.56))
+            ctx.draw(ringTag, at: CGPoint(x: center.x, y: center.y - ring.radius + 11), anchor: .center)
+        }
+
+        // 3. 最外层「已知人类教科书边界」主光环 + 外部「真正人类未至区域」标识
+        let horizonCircle = CGRect(x: center.x - horizonR, y: center.y - horizonR, width: horizonR * 2.0, height: horizonR * 2.0)
+        ctx.stroke(
+            Path(ellipseIn: horizonCircle),
+            with: .color(horizonColor.opacity(isAllKnowledgeConquered ? 0.96 : 0.72)),
+            style: StrokeStyle(lineWidth: isAllKnowledgeConquered ? 4.2 : 2.4, dash: isAllKnowledgeConquered ? [] : [14, 9])
+        )
+
+        let horizonTopBanner = Text(
+            isAllKnowledgeConquered
+                ? "★ 人类已知教科书最外层边界已全部打通 · 可触碰真正人类未至区域 ★"
+                : "KNOWN HUMAN CURRICULUM HORIZON · 已知世界最外层边界"
+        )
+        .font(.system(size: 15, weight: .black, design: .serif))
+        .foregroundStyle(horizonColor)
+        ctx.draw(horizonTopBanner, at: CGPoint(x: center.x, y: center.y - horizonR - 22), anchor: .center)
+
+        let horizonBottomBanner = Text("THE UNCHARTED FRONTIER · 真正人类未至区域")
+            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+            .foregroundStyle(horizonColor.opacity(0.86))
+        ctx.draw(horizonBottomBanner, at: CGPoint(x: center.x, y: center.y + horizonR + 24), anchor: .center)
+
+        // 4. 中心人类启蒙原点
+        let coreCircle = CGRect(x: center.x - 95, y: center.y - 95, width: 190, height: 190)
+        ctx.fill(Path(ellipseIn: coreCircle), with: .color(horizonColor.opacity(0.08)))
+        ctx.stroke(Path(ellipseIn: coreCircle), with: .color(horizonColor.opacity(0.45)), lineWidth: 1.4)
+        let coreTitle = Text("启蒙原点\nCORE SPARK")
+            .font(.system(size: 14, weight: .bold, design: .serif))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+        ctx.draw(coreTitle, at: center, anchor: .center)
     }
 
     private func drawTierBands(in ctx: inout GraphicsContext, canvasSize: CGSize) {
@@ -1246,10 +1940,13 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
     }
 
     private func drawEdges(in ctx: inout GraphicsContext) {
-        let domainByNodeID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.domain) })
+        let nodeByID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
         let hasFocus = (focusNodeID != nil)
+        let isCloud = (snapshot.direction == .concentricCloud)
 
         for edge in snapshot.edgeLayouts {
+            let fromNode = nodeByID[edge.fromID]
+            let sourceAccent = fromNode.map { Color(hexString: $0.domain.accentHex) } ?? Color(hexString: "#52B788")
             let isUpstream = hasFocus && (
                 (ancestorIDs.contains(edge.fromID) && (ancestorIDs.contains(edge.toID) || edge.toID == focusNodeID))
             )
@@ -1259,7 +1956,7 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
             let bothMastered = masteredIDs.contains(edge.fromID) && masteredIDs.contains(edge.toID)
             let matchesDomain: Bool = {
                 guard let filter = domainFilter else { return true }
-                return domainByNodeID[edge.fromID] == filter || domainByNodeID[edge.toID] == filter
+                return fromNode?.domain == filter || nodeByID[edge.toID]?.domain == filter
             }()
 
             let edgeColor: Color
@@ -1268,38 +1965,33 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
 
             if isUpstream {
                 edgeColor = YuewenAtelierTokens.vermilionAmber
-                lineWidth = 4.6
+                lineWidth = isCloud ? 3.2 : 4.6
                 dash = []
             } else if isDownstream {
-                edgeColor = Color(hexString: "#52B788")
-                lineWidth = 4.2
+                edgeColor = Color(hexString: "#3ECF8E")
+                lineWidth = isCloud ? 3.0 : 4.2
                 dash = []
             } else if bothMastered {
-                edgeColor = Color(hexString: "#52B788").opacity(matchesDomain ? 0.85 : 0.22)
-                lineWidth = 3.4
+                edgeColor = sourceAccent.opacity(matchesDomain ? (isCloud ? 0.88 : 0.85) : 0.14)
+                lineWidth = isCloud ? 2.2 : 3.4
                 dash = []
             } else if hasFocus {
-                edgeColor = (isDark ? Color(hexString: "#52B788") : YuewenAtelierTokens.deepAtelierEmerald)
-                    .opacity(matchesDomain ? 0.26 : 0.08)
-                lineWidth = 2.0
-                dash = edge.isCrossDomain ? [6, 5] : []
+                edgeColor = sourceAccent.opacity(matchesDomain ? 0.14 : 0.04)
+                lineWidth = isCloud ? 0.9 : 2.0
+                dash = edge.isCrossDomain ? [5, 5] : []
             } else {
-                let isAvailableFrontier = masteredIDs.contains(edge.fromID)
-                    || (graph.node(for: edge.fromID)?.prerequisiteIDs.isEmpty == true)
+                let isAvailableFrontier = masteredIDs.contains(edge.fromID) || (fromNode?.prerequisiteIDs.isEmpty == true)
                 if edge.isCrossDomain {
-                    edgeColor = YuewenAtelierTokens.vermilionAmber
-                        .opacity(matchesDomain ? 0.44 : 0.14)
-                    lineWidth = 2.8
-                    dash = [8, 6]
+                    edgeColor = sourceAccent.opacity(matchesDomain ? (isCloud ? 0.28 : 0.44) : 0.06)
+                    lineWidth = isCloud ? 1.2 : 2.8
+                    dash = isCloud ? [4, 5] : [8, 6]
                 } else if isAvailableFrontier {
-                    edgeColor = Color(hexString: "#52B788")
-                        .opacity(matchesDomain ? 0.56 : 0.16)
-                    lineWidth = 3.2
+                    edgeColor = sourceAccent.opacity(matchesDomain ? (isCloud ? 0.46 : 0.56) : 0.10)
+                    lineWidth = isCloud ? 1.6 : 3.2
                     dash = []
                 } else {
-                    edgeColor = (isDark ? Color(hexString: "#74C69D") : YuewenAtelierTokens.deepAtelierEmerald)
-                        .opacity(matchesDomain ? 0.34 : 0.10)
-                    lineWidth = 2.8
+                    edgeColor = sourceAccent.opacity(matchesDomain ? (isCloud ? 0.24 : 0.34) : 0.06)
+                    lineWidth = isCloud ? 1.15 : 2.8
                     dash = []
                 }
             }
@@ -1309,35 +2001,158 @@ private struct TechTreeStarMapContentView: View, @MainActor Equatable {
             path.addCurve(to: edge.toPoint, control1: edge.control1, control2: edge.control2)
             ctx.stroke(path, with: .color(edgeColor), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: dash))
 
-            // 方向箭头尖端
-            let tangent = CGPoint(x: edge.toPoint.x - edge.control2.x, y: edge.toPoint.y - edge.control2.y)
-            let len = hypot(tangent.x, tangent.y)
-            if len > 0.1 {
-                let ux = tangent.x / len
-                let uy = tangent.y / len
-                let arrowLen: CGFloat = (isUpstream || isDownstream) ? 12.5 : 9.5
-                let p1 = CGPoint(
-                    x: edge.toPoint.x - ux * arrowLen + uy * (arrowLen * 0.45),
-                    y: edge.toPoint.y - uy * arrowLen - ux * (arrowLen * 0.45)
-                )
-                let p2 = CGPoint(
-                    x: edge.toPoint.x - ux * arrowLen - uy * (arrowLen * 0.45),
-                    y: edge.toPoint.y - uy * arrowLen + ux * (arrowLen * 0.45)
-                )
-                var arrow = Path()
-                arrow.move(to: edge.toPoint)
-                arrow.addLine(to: p1)
-                arrow.addLine(to: p2)
-                arrow.closeSubpath()
-                ctx.fill(arrow, with: .color(edgeColor))
+            // 仅在横脉/纵梯矩形连线模式与星云高亮聚焦态绘制精致小箭头，星云全图保持纯净 Obsidian 星轨感
+            if !isCloud || isUpstream || isDownstream {
+                let tangent = CGPoint(x: edge.toPoint.x - edge.control2.x, y: edge.toPoint.y - edge.control2.y)
+                let len = hypot(tangent.x, tangent.y)
+                if len > 0.1 {
+                    let ux = tangent.x / len
+                    let uy = tangent.y / len
+                    let arrowLen: CGFloat = isCloud ? 9.0 : ((isUpstream || isDownstream) ? 12.5 : 9.5)
+                    let p1 = CGPoint(
+                        x: edge.toPoint.x - ux * arrowLen + uy * (arrowLen * 0.45),
+                        y: edge.toPoint.y - uy * arrowLen - ux * (arrowLen * 0.45)
+                    )
+                    let p2 = CGPoint(
+                        x: edge.toPoint.x - ux * arrowLen - uy * (arrowLen * 0.45),
+                        y: edge.toPoint.y - uy * arrowLen + ux * (arrowLen * 0.45)
+                    )
+                    var arrow = Path()
+                    arrow.move(to: edge.toPoint)
+                    arrow.addLine(to: p1)
+                    arrow.addLine(to: p2)
+                    arrow.closeSubpath()
+                    ctx.fill(arrow, with: .color(edgeColor))
+                }
             }
         }
+    }
+}
+
+/// Obsidian 式彩色星云发光星点节点（节点用点表示，缩放聚焦时平滑显现清晰标题，点击开启教科书清单打怪抽屉）。
+private struct TechTreeStarDotButton: View {
+    let node: TechTreeNode
+    let status: TechTreeNodeStatus
+    let completedUnits: Int
+    let totalUnits: Int
+    let showLabel: Bool
+    let isSelected: Bool
+    let isAncestorHighlighted: Bool
+    let isDescendantHighlighted: Bool
+    let isSearchMatched: Bool
+    let isBookmarked: Bool
+    let isDimmed: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let domainAccent = Color(hexString: node.domain.accentHex)
+        let isHorizon = (node.stage == .frontierHorizon)
+        let dotDiameter: CGFloat = isHorizon ? 22 : (node.isMilestone ? 18 : 13.5)
+        let ratio = totalUnits > 0 ? CGFloat(min(1.0, max(0.0, Double(completedUnits) / Double(totalUnits)))) : 0
+
+        let ringStrokeColor: Color = {
+            if isSelected || isSearchMatched { return Color.white }
+            if isAncestorHighlighted { return YuewenAtelierTokens.vermilionAmber }
+            if isDescendantHighlighted { return Color(hexString: "#3ECF8E") }
+            if status == .mastered { return Color(hexString: "#3ECF8E") }
+            if isHorizon { return YuewenAtelierTokens.vermilionAmber }
+            return domainAccent
+        }()
+
+        let coreFillColor: Color = {
+            if status == .mastered { return domainAccent }
+            if status == .inProgress { return domainAccent.opacity(0.88) }
+            if status == .available || isHorizon { return domainAccent.opacity(0.76) }
+            return domainAccent.opacity(0.32)
+        }()
+
+        Button(action: action) {
+            ZStack {
+                // 外层星晕
+                if status == .mastered || isSelected || isHorizon || isSearchMatched {
+                    Circle()
+                        .fill(ringStrokeColor.opacity(isSelected ? 0.34 : 0.22))
+                        .frame(width: dotDiameter + 14, height: dotDiameter + 14)
+                }
+
+                // 研习中环形定量进度条
+                if status == .inProgress && ratio > 0 {
+                    Circle()
+                        .stroke(Color.white.opacity(0.18), lineWidth: 2.2)
+                        .frame(width: dotDiameter + 7, height: dotDiameter + 7)
+                    Circle()
+                        .trim(from: 0, to: ratio)
+                        .stroke(YuewenAtelierTokens.vermilionAmber, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: dotDiameter + 7, height: dotDiameter + 7)
+                }
+
+                // 选中/前沿/高亮星轨外圈
+                if isSelected || isAncestorHighlighted || isDescendantHighlighted || isSearchMatched || isHorizon {
+                    Circle()
+                        .stroke(ringStrokeColor, lineWidth: isSelected ? 2.2 : 1.5)
+                        .frame(width: dotDiameter + 8, height: dotDiameter + 8)
+                }
+
+                // 主体星点
+                Circle()
+                    .fill(coreFillColor)
+                    .frame(width: dotDiameter, height: dotDiameter)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(status == .locked ? 0.22 : 0.65), lineWidth: 0.9)
+                    )
+                    .shadow(color: domainAccent.opacity(status == .mastered ? 0.85 : 0.45), radius: status == .mastered ? 7 : 3)
+
+                if status == .mastered {
+                    Circle()
+                        .fill(Color.white.opacity(0.92))
+                        .frame(width: 4.5, height: 4.5)
+                } else if isBookmarked {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(Color.white)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                if showLabel {
+                    Text(node.title)
+                        .font(.system(size: (isSelected || isHorizon) ? 10.5 : 9.5, weight: (isSelected || isHorizon) ? .bold : .semibold))
+                        .foregroundStyle(isSelected ? Color.white : Color.white.opacity(isDimmed ? 0.25 : 0.88))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(Color.black.opacity(isSelected ? 0.82 : 0.56))
+                                .overlay(
+                                    Capsule().stroke(
+                                        (isSelected ? YuewenAtelierTokens.vermilionAmber : domainAccent).opacity(0.55),
+                                        lineWidth: 0.6
+                                    )
+                                )
+                        )
+                        .offset(y: 19)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .opacity(isDimmed ? 0.20 : 1.0)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(node.title)，\(node.domain.shortTitle)，\(node.stage.shortTitle)，\(completedUnits)/\(totalUnits)，\(status.title)")
+        .accessibilityIdentifier("techtree.node.\(node.id)")
     }
 }
 
 private struct TechTreeNodeSealButton: View {
     let node: TechTreeNode
     let status: TechTreeNodeStatus
+    let completedUnits: Int
+    let totalUnits: Int
     let isSelected: Bool
     let isAncestorHighlighted: Bool
     let isDescendantHighlighted: Bool
@@ -1355,10 +2170,14 @@ private struct TechTreeNodeSealButton: View {
             bottomTrailing: 1.5,
             bottomLeading: node.isMilestone ? 7 : 5
         )
+        let unitRatio = totalUnits > 0 ? min(1.0, max(0.0, Double(completedUnits) / Double(totalUnits))) : 0.0
 
         let bgColor: Color = {
             if status == .mastered {
                 return isDark ? Color(red: 0.086, green: 0.255, blue: 0.184) : Color(red: 0.914, green: 0.961, blue: 0.933)
+            }
+            if node.stage == .frontierHorizon {
+                return isDark ? Color(red: 0.15, green: 0.13, blue: 0.09) : Color(red: 0.98, green: 0.94, blue: 0.87)
             }
             if isSelected {
                 return isDark ? YuewenAtelierTokens.deepAtelierEmerald : YuewenAtelierTokens.warmApricotPaper
@@ -1372,6 +2191,7 @@ private struct TechTreeNodeSealButton: View {
             if isDescendantHighlighted { return Color(hexString: "#33A271") }
             if status == .mastered { return Color(hexString: "#33A271") }
             if status == .inProgress { return Color(hexString: "#D99B16") }
+            if node.stage == .frontierHorizon { return YuewenAtelierTokens.vermilionAmber.opacity(0.85) }
             if status == .available { return domainAccent.opacity(0.85) }
             return isDark ? YuewenAtelierTokens.emeraldSpineBorder.opacity(0.55) : YuewenAtelierTokens.deepAtelierEmerald.opacity(0.24)
         }()
@@ -1380,7 +2200,7 @@ private struct TechTreeNodeSealButton: View {
         let textSecondary = isDark ? YuewenAtelierTokens.warmApricotMuted.opacity(0.8) : YuewenAtelierTokens.deepAtelierEmerald.opacity(0.66)
 
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     Image(systemName: statusIconName)
                         .font(.system(size: 10, weight: .bold))
@@ -1395,15 +2215,13 @@ private struct TechTreeNodeSealButton: View {
                             .font(.system(size: 9))
                             .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                     }
-                    if node.isMilestone {
-                        Image(systemName: "diamond.fill")
-                            .font(.system(size: 8))
-                            .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                    }
+                    Text("\(completedUnits)/\(totalUnits)")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(completedUnits > 0 ? Color(hexString: "#33A271") : textSecondary)
                 }
 
                 Text(node.title)
-                    .font(YuewenFonts.displaySerif(size: 12.5, bold: true))
+                    .font(YuewenFonts.displaySerif(size: 12, bold: true))
                     .foregroundStyle(textPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -1411,17 +2229,27 @@ private struct TechTreeNodeSealButton: View {
                 Spacer(minLength: 0)
 
                 HStack(spacing: 4) {
-                    Text(node.tier.title)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(textSecondary)
+                    Text(node.stage.shortTitle)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(node.stage == .frontierHorizon ? YuewenAtelierTokens.vermilionAmber : textSecondary)
                     Spacer()
                     Text("\(node.estimatedHours)h")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundStyle(textSecondary)
                 }
+
+                GeometryReader { pGeo in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(textSecondary.opacity(0.18))
+                        Rectangle()
+                            .fill(status == .mastered ? Color(hexString: "#33A271") : YuewenAtelierTokens.vermilionAmber)
+                            .frame(width: max(0, pGeo.size.width * unitRatio))
+                    }
+                }
+                .frame(height: 2.5)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 shape
@@ -1439,7 +2267,7 @@ private struct TechTreeNodeSealButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(node.title)，\(node.domain.shortTitle)，\(status.title)")
+        .accessibilityLabel("\(node.title)，\(node.domain.shortTitle)，\(node.stage.shortTitle)，\(completedUnits)/\(totalUnits)，\(status.title)")
         .accessibilityIdentifier("techtree.node.\(node.id)")
     }
 
@@ -1902,5 +2730,120 @@ private extension Color {
         let g = Double((rgb >> 8) & 0xFF) / 255.0
         let b = Double(rgb & 0xFF) / 255.0
         self.init(red: r, green: g, blue: b)
+    }
+}
+
+// MARK: - 「人类未至区域触碰者」全通关升格仪式浮层
+
+private struct TechTreeUnchartedFrontierOverlay: View {
+    let metrics: TechTreeQuantifiedMetrics
+    let graphTitle: String
+    let onClose: () -> Void
+
+    var body: some View {
+        let outerShape = YuewenAtelierTokens.chamferShape(topLeading: 3, topTrailing: 18, bottomTrailing: 3, bottomLeading: 12)
+        let pillShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+
+        ZStack {
+            Color.black.opacity(0.68)
+                .ignoresSafeArea()
+                .onTapGesture { onClose() }
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(Color(hexString: "#FACC15"))
+                    Text("KNOWN HORIZON · 全域通关")
+                        .font(.system(size: 11, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color(hexString: "#FACC15"))
+                    Spacer()
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("techtree.frontierAscension.closeBtn")
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("人类已知教科书体系 · 已全部修毕")
+                        .font(YuewenFonts.displaySerif(size: 24, bold: true))
+                        .foregroundStyle(YuewenAtelierTokens.warmApricotPaper)
+
+                    Text("「你已学完系统内全部既定学科与最外层知识边界——从此刻起，你已越过已知世界的最外环，成为了新的、可以触碰真正人类未至区域的人。」")
+                        .font(YuewenFonts.humanistUI(size: 14, weight: .semibold))
+                        .foregroundStyle(Color(hexString: "#FDE68A"))
+                        .lineSpacing(5)
+                }
+
+                Text("所属图谱：\(graphTitle) · 等级达成 Lv.\(metrics.level) MAX（\(metrics.rankTitle)）")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(YuewenAtelierTokens.warmApricotMuted)
+
+                HStack(spacing: 12) {
+                    frontierChronicleBox(title: "攻克课程类别", value: "\(metrics.masteredNodes)/\(metrics.totalNodes)")
+                    frontierChronicleBox(title: "教科书知识点", value: "\(metrics.completedKnowledgeUnits)/\(metrics.totalKnowledgeUnits)")
+                    frontierChronicleBox(title: "累计积淀 XP", value: "\(metrics.earnedXP) XP")
+                    frontierChronicleBox(title: "折合系统学时", value: "\(metrics.totalHours) h")
+                }
+
+                HStack {
+                    Text("提示：九大星域的最外层边界光环现已全部转为金色，你可继续在星图中审视任何人类未知探索方向，或自主导入全新前沿研究大纲。")
+                        .font(.caption)
+                        .foregroundStyle(YuewenAtelierTokens.warmApricotMuted.opacity(0.85))
+                    Spacer(minLength: 10)
+                    Button(action: onClose) {
+                        Text("踏入未至之境 · 继续探索")
+                            .font(YuewenFonts.humanistUI(size: 13, weight: .bold))
+                            .foregroundStyle(YuewenAtelierTokens.deepForestGround)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(pillShape.fill(Color(hexString: "#FACC15")))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 620)
+            .background(
+                outerShape
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.027, green: 0.098, blue: 0.071), Color(red: 0.016, green: 0.055, blue: 0.039)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(outerShape.strokeBorder(Color(hexString: "#FACC15").opacity(0.85), lineWidth: 1.8))
+                    .shadow(color: Color(hexString: "#FACC15").opacity(0.22), radius: 26, y: 8)
+            )
+            .padding(24)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("techtree.frontierAscensionOverlay")
+        }
+    }
+
+    private func frontierChronicleBox(title: String, value: String) -> some View {
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 5, bottomTrailing: 1, bottomLeading: 3)
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(value)
+                .font(.system(size: 15, weight: .black, design: .monospaced))
+                .foregroundStyle(Color(hexString: "#FACC15"))
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(YuewenAtelierTokens.warmApricotMuted)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            shape
+                .fill(Color.white.opacity(0.06))
+                .overlay(shape.strokeBorder(Color(hexString: "#FACC15").opacity(0.32), lineWidth: 0.9))
+        )
     }
 }
