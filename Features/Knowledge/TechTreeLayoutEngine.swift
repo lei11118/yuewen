@@ -180,6 +180,42 @@ public struct TechTreeDomainZone: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+/// 二级微知识点卫星星粒布局结果（围绕所属教科书课程主星按黄金角螺旋排布）。
+public struct TechTreeSatelliteUnitLayout: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { "\(nodeID)::\(unitID)" }
+    public let unitID: String
+    public let nodeID: String
+    public let title: String
+    public let textbookRef: String
+    public let xp: Int
+    public let indexInNode: Int
+    public let worldPosition: CGPoint
+    public let radius: CGFloat
+    public let domain: TechTreeDomain
+
+    public init(
+        unitID: String,
+        nodeID: String,
+        title: String,
+        textbookRef: String,
+        xp: Int,
+        indexInNode: Int,
+        worldPosition: CGPoint,
+        radius: CGFloat,
+        domain: TechTreeDomain
+    ) {
+        self.unitID = unitID
+        self.nodeID = nodeID
+        self.title = title
+        self.textbookRef = textbookRef
+        self.xp = xp
+        self.indexInNode = indexInNode
+        self.worldPosition = worldPosition
+        self.radius = radius
+        self.domain = domain
+    }
+}
+
 /// 完整科技树布局快照（纯值类型 Sendable，可直接被 SwiftUI Canvas 消费）。
 public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
     public let graphID: String
@@ -194,6 +230,8 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
     public let outerHorizonRadius: CGFloat
     public let nodeLayouts: [TechTreeNodeLayout]
     public let edgeLayouts: [TechTreeEdgeLayout]
+    public let satelliteUnitsByNode: [String: [TechTreeSatelliteUnitLayout]]
+    public let totalSatelliteCount: Int
     public let nodeLayoutByID: [String: TechTreeNodeLayout]
 
     public init(
@@ -208,7 +246,8 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
         cloudCenter: CGPoint? = nil,
         outerHorizonRadius: CGFloat = 0,
         nodeLayouts: [TechTreeNodeLayout],
-        edgeLayouts: [TechTreeEdgeLayout]
+        edgeLayouts: [TechTreeEdgeLayout],
+        satelliteUnitsByNode: [String: [TechTreeSatelliteUnitLayout]] = [:]
     ) {
         self.graphID = graphID
         self.revision = revision
@@ -222,6 +261,8 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
         self.outerHorizonRadius = outerHorizonRadius
         self.nodeLayouts = nodeLayouts
         self.edgeLayouts = edgeLayouts
+        self.satelliteUnitsByNode = satelliteUnitsByNode
+        self.totalSatelliteCount = satelliteUnitsByNode.values.reduce(0) { $0 + $1.count }
         self.nodeLayoutByID = Dictionary(uniqueKeysWithValues: nodeLayouts.map { ($0.nodeID, $0) })
     }
 }
@@ -693,8 +734,9 @@ public actor TechTreeLayoutEngine {
         let regularSize = CGSize(width: 40, height: 40)
         let milestoneSize = CGSize(width: 46, height: 46)
         let maxDiag = hypot(milestoneSize.width, milestoneSize.height)
-        let minChordGap = maxDiag + 26.0
-        let minRadialStep = maxDiag + 32.0
+        // 为 360+ 主星与 2,600+ 微知识点卫星星云留足安全弦距与径向步距
+        let minChordGap = maxDiag + 48.0
+        let minRadialStep = maxDiag + 42.0
 
         // 为呈现 Obsidian 星云聚落感，同时保持高密度学段径向舒展，每环每域至多 4 星
         let maxItemsPerSectorPerRing = 4
@@ -831,10 +873,14 @@ public actor TechTreeLayoutEngine {
             )
         }
 
-        // 分配星点极坐标位置，并注入轻微确定性星云微扰（保证任意两星绝对零碰撞且呈自然星座团簇感）
+        // 分配星点极坐标位置，并注入轻微确定性星云微扰 + 黄金角卫星知识星粒
         var nodeLayouts: [TechTreeNodeLayout] = []
         nodeLayouts.reserveCapacity(orderedNodes.count)
         var layoutByID: [String: TechTreeNodeLayout] = [:]
+        var satelliteUnitsByNode: [String: [TechTreeSatelliteUnitLayout]] = [:]
+        satelliteUnitsByNode.reserveCapacity(orderedNodes.count)
+        var recentRingStartIndex = 0
+        var prevRingStartIndex = 0
 
         func deterministicUnitPair(_ key: String) -> (Double, Double) {
             var h: UInt64 = 14_695_981_039_346_656_037
@@ -847,8 +893,11 @@ public actor TechTreeLayoutEngine {
             return (a * 2.0 - 1.0, b * 2.0 - 1.0)
         }
 
+        let goldenAngle = 2.39996322972865332
+
         for (rIdx, spec) in ringSpecs.enumerated() {
             let r = ringRadii[rIdx]
+            let thisRingStart = nodeLayouts.count
             var laneCounter = 0
             for (dIdx, dom) in domainList.enumerated() {
                 let items = spec.domainBuckets[dom] ?? []
@@ -862,8 +911,8 @@ public actor TechTreeLayoutEngine {
                     let baseTheta = sStart + t * usable
                     let sz = (node.isMilestone || node.stage == .frontierHorizon) ? milestoneSize : regularSize
                     let (jAngle, jRad) = deterministicUnitPair(node.id)
-                    let angleJitter = (spec.stage == .frontierHorizon) ? 0.0 : jAngle * min(0.028, usable / Double(max(2, items.count * 5)))
-                    let radialJitter = (spec.stage == .frontierHorizon) ? 0.0 : CGFloat(jRad) * 10.0
+                    let angleJitter = (spec.stage == .frontierHorizon) ? 0.0 : jAngle * min(0.024, usable / Double(max(2, items.count * 6)))
+                    let radialJitter = (spec.stage == .frontierHorizon) ? 0.0 : CGFloat(jRad) * 8.0
 
                     let jitteredPos = CGPoint(
                         x: center.x + (r + radialJitter) * CGFloat(cos(baseTheta + angleJitter)),
@@ -873,8 +922,9 @@ public actor TechTreeLayoutEngine {
                         x: center.x + r * CGFloat(cos(baseTheta)),
                         y: center.y + r * CGFloat(sin(baseTheta))
                     )
-                    let tooClose = nodeLayouts.contains { existing in
-                        hypot(existing.position.x - jitteredPos.x, existing.position.y - jitteredPos.y) < (maxDiag + 6.0)
+                    let checkWindow = nodeLayouts[prevRingStartIndex..<nodeLayouts.count]
+                    let tooClose = checkWindow.contains { existing in
+                        hypot(existing.position.x - jitteredPos.x, existing.position.y - jitteredPos.y) < (maxDiag + 18.0)
                     }
                     let finalPos = tooClose ? basePos : jitteredPos
 
@@ -890,8 +940,39 @@ public actor TechTreeLayoutEngine {
                     nodeLayouts.append(layout)
                     layoutByID[node.id] = layout
                     laneCounter += 1
+
+                    let units = node.resolvedKnowledgeUnits
+                    if !units.isEmpty {
+                        var satellites: [TechTreeSatelliteUnitLayout] = []
+                        satellites.reserveCapacity(units.count)
+                        let phaseOffset = (jAngle + 1.0) * Double.pi
+                        for (uIdx, unit) in units.enumerated() {
+                            let orbitR = CGFloat(20.0 + 5.6 * sqrt(Double(uIdx) + 0.65))
+                            let theta = phaseOffset + Double(uIdx) * goldenAngle
+                            let worldPt = CGPoint(
+                                x: finalPos.x + orbitR * CGFloat(cos(theta)),
+                                y: finalPos.y + orbitR * CGFloat(sin(theta))
+                            )
+                            satellites.append(
+                                TechTreeSatelliteUnitLayout(
+                                    unitID: unit.id,
+                                    nodeID: node.id,
+                                    title: unit.title,
+                                    textbookRef: unit.textbookRef,
+                                    xp: unit.xp,
+                                    indexInNode: uIdx,
+                                    worldPosition: worldPt,
+                                    radius: 3.1,
+                                    domain: node.domain
+                                )
+                            )
+                        }
+                        satelliteUnitsByNode[node.id] = satellites
+                    }
                 }
             }
+            prevRingStartIndex = recentRingStartIndex
+            recentRingStartIndex = thisRingStart
         }
 
         // 构建 Obsidian 式星轨弧线（中心到中心星连线，同域纤直、跨域微弧跃迁）
@@ -950,7 +1031,8 @@ public actor TechTreeLayoutEngine {
             cloudCenter: center,
             outerHorizonRadius: outerHorizonRadius,
             nodeLayouts: nodeLayouts,
-            edgeLayouts: edgeLayouts
+            edgeLayouts: edgeLayouts,
+            satelliteUnitsByNode: satelliteUnitsByNode
         )
     }
 

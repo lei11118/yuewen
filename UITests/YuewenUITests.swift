@@ -390,15 +390,26 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.75)
         attachScreenshot(named: "11_tech_tree_full_atlas")
 
-        // 打开量化升级雷达仪表盘 + 一键认领小学筑基学段 + 推荐任务验证
+        // 打开量化升级雷达仪表盘（含九大学科雷达图） + 国内基础教育主科认领确认窗 + 撤回条验证
         let dashboardToggle = app.buttons["techtree.dashboardToggleBtn"]
         if dashboardToggle.waitForExistence(timeout: 3.0) {
             dashboardToggle.tap()
             let dashboard = app.descendants(matching: .any)["techtree.dashboardSheet"].firstMatch
             XCTAssertTrue(dashboard.waitForExistence(timeout: 3.0), "Quantified RPG dashboard must open")
+
             let claimPrimary = app.buttons["techtree.claim.elementary"]
             if claimPrimary.waitForExistence(timeout: 2.0) {
                 claimPrimary.tap()
+                let claimSheet = app.descendants(matching: .any)["techtree.claim.confirmSheet"].firstMatch
+                XCTAssertTrue(claimSheet.waitForExistence(timeout: 3.0), "China main-subject confirm modal must open")
+                let excludedSection = app.descendants(matching: .any)["techtree.claim.excludedSection"].firstMatch
+                XCTAssertTrue(excludedSection.exists, "Excluded non-core literacy courses section must be shown")
+                Thread.sleep(forTimeInterval: 0.35)
+                attachScreenshot(named: "11b_tech_tree_china_claim_modal")
+
+                let confirmClaim = app.buttons["techtree.claim.confirmBtn"]
+                XCTAssertTrue(confirmClaim.exists)
+                confirmClaim.tap()
                 Thread.sleep(forTimeInterval: 0.35)
             }
             let closeDashboard = app.buttons["techtree.dashboardCloseBtn"]
@@ -406,6 +417,17 @@ final class YuewenUITests: XCTestCase {
                 closeDashboard.tap()
                 Thread.sleep(forTimeInterval: 0.25)
             }
+        }
+
+        // 切换计算领域过滤器与开荒棱镜，点击星点验证最短缺口路线/逐条知识星粒/专注计时
+        let questLens = app.buttons["techtree.lens.quest_frontier"]
+        if questLens.exists && questLens.isHittable {
+            questLens.tap()
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        let defaultLens = app.buttons["techtree.lens.domain_nebula"]
+        if defaultLens.exists && defaultLens.isHittable {
+            defaultLens.tap()
         }
 
         // 领域过滤 + 打开计算星点 + 逐条勾选教科书知识点打卡得 XP
@@ -505,7 +527,7 @@ final class YuewenUITests: XCTestCase {
         masterBtn.tap()
 
         let ceremony = app.descendants(matching: .any)["techtree.frontierAscensionOverlay"].firstMatch
-        XCTAssertTrue(ceremony.waitForExistence(timeout: 5.0), "Conquering all 199 categories must trigger Uncharted Frontier ceremony")
+        XCTAssertTrue(ceremony.waitForExistence(timeout: 5.0), "Conquering all categories must trigger Uncharted Frontier ceremony")
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "13b_tech_tree_uncharted_frontier")
 

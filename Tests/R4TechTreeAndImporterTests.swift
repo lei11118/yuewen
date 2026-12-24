@@ -12,12 +12,11 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         return dir
     }
 
-    // MARK: - 1. 内置 199 节点全教科书知识云严格连通性与 DAG 校验
+    // MARK: - 1. 内置 360+ 节点 / 2,600+ 知识点全教科书知识云严格连通性与 DAG 校验
 
     func testBuiltInAllIndustryTechTreeStrictDAGAndSingleConnectedComponent() throws {
         let graph = BuiltInAllIndustryTechTree.graph
-        XCTAssertEqual(graph.nodes.count, 199)
-        XCTAssertGreaterThanOrEqual(graph.nodes.count, 180)
+        XCTAssertGreaterThanOrEqual(graph.nodes.count, 360, "v2 星云应包含 360+ 个精细课程类别")
 
         let coveredDomains = Set(graph.nodes.map(\.domain))
         XCTAssertEqual(coveredDomains, Set(TechTreeDomain.allCases), "必须覆盖全部 9 大全行业领域")
@@ -27,11 +26,11 @@ final class R4TechTreeAndImporterTests: XCTestCase {
 
         let stats = BuiltInAllIndustryTechTree.summaryStatistics()
         for domain in TechTreeDomain.allCases {
-            XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 22, "领域 \(domain.title) 至少包含 22 个课程类别节点")
+            XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 36, "领域 \(domain.title) 至少包含 36 个课程类别节点")
         }
-        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 1100, "全库具体可量化教科书知识点应大于 1,100 条")
+        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 2500, "全库具体可量化教科书知识点应大于 2,500 条")
         for node in graph.nodes {
-            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 6, "节点 \(node.id) 应至少含 6 条具体教科书知识点")
+            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 7, "节点 \(node.id) 应至少含 7 条具体教科书知识点")
         }
         XCTAssertGreaterThan(stats.totalEdges, 350)
         XCTAssertGreaterThan(stats.crossDomainEdges, 0, "必须包含跨学科桥梁依赖边")
@@ -251,15 +250,15 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(dictAfter, dictBefore)
 
         // 知识点级逐条打卡 + 自动晋升 mastered + 全域通关 Lv.100 未至境检查
-        // 先将 rootNode 重置为 available（因为上文 218 行曾将其作为 nextNode 前置设为 mastered）
+        // 先将 rootNode 重置为 available（因为上文曾将其作为 nextNode 前置设为 mastered）
         try await treeStore.setNodeStatus(.available, nodeID: rootNode.id, in: graph.id)
         let rootUnits = rootNode.resolvedKnowledgeUnits
-        XCTAssertEqual(rootUnits.count, 6)
+        XCTAssertGreaterThanOrEqual(rootUnits.count, 7)
         for u in rootUnits.dropLast() {
             try await treeStore.toggleKnowledgeUnit(u.id, for: rootNode, prerequisitesMet: true, in: graph.id)
         }
         let partialState = await treeStore.progressState(for: graph.id)
-        XCTAssertEqual(partialState.completedUnitIDs(for: rootNode).count, 5)
+        XCTAssertEqual(partialState.completedUnitIDs(for: rootNode).count, rootUnits.count - 1)
         XCTAssertEqual(
             graph.unlockState(for: rootNode.id, masteredIDs: partialState.masteredNodeIDs, inProgressIDs: partialState.inProgressNodeIDs),
             .inProgress
@@ -273,7 +272,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertGreaterThan(metricsPartial.earnedXP, 0)
         XCTAssertFalse(metricsPartial.isAllKnowledgeConquered)
 
-        // 模拟全部 199 个节点与 1,194 个知识点全部通关
+        // 模拟全部课程类别节点与 2,600+ 知识点全部通关
         var fullProgress = TechTreeProgressState(graphID: graph.id)
         for n in graph.nodes {
             fullProgress.masteredNodeIDs.insert(n.id)
@@ -424,9 +423,10 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             }
         }
 
-        // 1b) 内置 199 节点全教科书知识云 .concentricCloud 零重叠及最外层边界验证
+        // 1b) 内置 362+ 节点全教科书知识云 .concentricCloud 零重叠、2,600+ 卫星星粒及最外层边界验证
         let builtInCloudSnap = await engine.layout(for: BuiltInAllIndustryTechTree.graph, direction: .concentricCloud)
         XCTAssertEqual(builtInCloudSnap.nodeLayouts.count, BuiltInAllIndustryTechTree.graph.nodes.count)
+        XCTAssertGreaterThanOrEqual(builtInCloudSnap.totalSatelliteCount, 2500)
         XCTAssertEqual(builtInCloudSnap.cloudSectors.count, 9)
         XCTAssertGreaterThan(builtInCloudSnap.outerHorizonRadius, 400)
         let builtInFrames = builtInCloudSnap.nodeLayouts.map(\.frame)
@@ -468,5 +468,99 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             XCTAssertGreaterThan(sortedByLayer[i].layer, sortedByLayer[i - 1].layer)
             XCTAssertFalse(sortedByLayer[i].frame.intersects(sortedByLayer[i - 1].frame))
         }
+    }
+
+    // MARK: - 5. 国内中小学主科精准认领与撤回 / 最短缺口路线 / 局部图 / 搜索穿透 / 个人星粒与纯星图备份
+
+    func testChinaK12MainSubjectClaimExcludesLiteracyAndSupportsUndo() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let treeStore = TechTreeStore(storageURL: dir.appendingPathComponent("tech_tree.json"))
+        let model = PrototypeWorkspaceModel(
+            databaseURL: dir.appendingPathComponent("user_v3.sqlite"),
+            techTreeStore: treeStore
+        )
+        let graph = BuiltInAllIndustryTechTree.graph
+
+        // 小学仅认领语文、数学、英语，绝不误认领财经素养/信息编程/劳动手工艺/科学拓展
+        model.claimTextbookStageMastered(profile: TechTreeChinaStageClaimProfile(maxStage: .elementary, onlyBigThreeSubjects: true))
+        let elemMastered = model.techTreeProgress.masteredNodeIDs
+        XCTAssertFalse(elemMastered.isEmpty)
+        for id in elemMastered {
+            let node = try XCTUnwrap(graph.node(for: id))
+            XCTAssertTrue(["语文", "数学", "英语"].contains(node.subjectTag), "小学主科认领意外包含非三大主科：\(node.title) (\(node.subjectTag))")
+            XCTAssertNotEqual(node.curriculumRole, .literacyExtension)
+        }
+        XCTAssertFalse(elemMastered.contains("eco.k6_money_trade"))
+        XCTAssertFalse(elemMastered.contains("cmp.k6_digital_spark"))
+        XCTAssertFalse(elemMastered.contains("eng.k6_handcraft_tool"))
+        XCTAssertNotNil(model.techTreeUndoBannerMessage)
+
+        // 验证 4 秒撤回药完整恢复认领前空进度
+        model.undoLastTechTreeClaim()
+        XCTAssertTrue(model.techTreeProgress.masteredNodeIDs.isEmpty)
+        XCTAssertNil(model.techTreeUndoSnapshot)
+
+        // 高中新高考 3+1+2（物理 + 化学 + 生物）：严格排除通用技术、信息编程、政治、地理、历史等未选/拓展课
+        let hsProfile = TechTreeChinaStageClaimProfile(
+            maxStage: .highSchool,
+            onlyBigThreeSubjects: false,
+            includeMiddleMinorExamSubjects: false,
+            highSchoolPrimaryChoice: .physics,
+            highSchoolSecondaryChoices: ["化学", "生物"]
+        )
+        model.claimTextbookStageMastered(profile: hsProfile)
+        let hsMastered = model.techTreeProgress.masteredNodeIDs
+        XCTAssertFalse(hsMastered.contains("eng.k6_handcraft_tool"))
+        XCTAssertFalse(hsMastered.contains("cmp.hs_python_algo"))
+        XCTAssertFalse(hsMastered.contains("eco.hs_political_econ"))
+        XCTAssertFalse(hsMastered.contains("soc.hs_philosophy_logic"))
+        XCTAssertTrue(hsMastered.contains("fnd.hs_functions_calc") || hsMastered.contains("nat.hs_physics_mechanics"))
+    }
+
+    func testPathPlannerLocalGraphUnitSearchCustomUnitAndProgressJSONRoundtrip() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let treeStore = TechTreeStore(storageURL: dir.appendingPathComponent("tech_tree.json"))
+        let graph = BuiltInAllIndustryTechTree.graph
+        let node = try XCTUnwrap(graph.node(for: "fnd.linear_algebra"))
+
+        // 1. 最短缺失前置路径规划
+        let gap = graph.missingPrerequisiteChain(to: node.id, masteredIDs: [])
+        XCTAssertGreaterThan(gap.orderedMissingNodes.count, 0)
+        XCTAssertGreaterThan(gap.totalMissingUnits, 0)
+        XCTAssertGreaterThan(gap.totalMissingHours, 0)
+
+        // 2. Obsidian 局部图 2 跳子图与星点出入度统计
+        let sub = graph.subgraphNeighborhood(around: node.id, depth: 2)
+        XCTAssertTrue(sub.contains(node.id))
+        XCTAssertGreaterThan(sub.count, 3)
+        let degStats = graph.nodeDegreeStats()
+        XCTAssertGreaterThan(degStats[node.id]?.outDeg ?? 0, 0)
+
+        // 3. 穿透搜索微知识点标题与教材出处
+        let hits = graph.matchingKnowledgeNodes(query: "勒贝格")
+        XCTAssertTrue(hits.contains(where: { $0.node.id == "fnd.real_analysis" && !$0.matchedUnitIDs.isEmpty }))
+
+        // 4. 追加个人自建知识点星粒、专注时长计入与纯 JSON 进度导入导出
+        let s1 = try await treeStore.addCustomKnowledgeUnit(
+            title: "奇异值分解 SVD 与低秩图像压缩",
+            textbookRef: "Gilbert Strang 补充讲义",
+            xp: 30,
+            to: node,
+            in: graph.id
+        )
+        XCTAssertEqual(s1.customUnitsByNode[node.id]?.count, 1)
+        let s2 = try await treeStore.logStudyMinutes(25, for: node.id, in: graph.id)
+        XCTAssertEqual(s2.loggedMinutesByNode[node.id], 25)
+        XCTAssertGreaterThanOrEqual(s2.retentionScore(for: node.id), 0.99)
+
+        let exportedData = try await treeStore.exportProgressData(for: graph.id)
+        let targetStore = TechTreeStore(storageURL: dir.appendingPathComponent("tech_tree_restored.json"))
+        let restored = try await targetStore.importProgressData(exportedData, into: graph.id)
+        XCTAssertEqual(restored.loggedMinutesByNode[node.id], 25)
+        XCTAssertEqual(restored.customUnitsByNode[node.id]?.first?.title, "奇异值分解 SVD 与低秩图像压缩")
     }
 }

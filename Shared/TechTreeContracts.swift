@@ -250,6 +250,123 @@ public enum TechTreeNodeStatus: String, CaseIterable, Codable, Hashable, Sendabl
     }
 }
 
+/// 国民基础教育课程定位角色（用于「认领国内学段主科」时精准隔离主科与拓展选修课，避免误点亮非主科）。
+public enum TechTreeCurriculumRole: String, Codable, CaseIterable, Hashable, Sendable {
+    /// 国内义务教育与中高考绝对文化核心主科（语、数、英，以及中考物化）
+    case nationalExamCore = "national_exam_core"
+    /// 国内统考/会考/新高考选考文化主干科目（道法/政治、历史、地理、生物、高中物理/历史选科）
+    case culturalSelective = "cultural_selective"
+    /// 综合素养/劳技/烹饪/财经/信息编程/机器人/现代农林服务拓展课（不可随学段一键认领点亮）
+    case literacyExtension = "literacy_extension"
+    /// 大学核心专业课、研博前沿与人类未知边界（不参与 K-12 学段认领）
+    case higherEducation = "higher_education"
+
+    public var displayTitle: String {
+        switch self {
+        case .nationalExamCore: return "统考主科"
+        case .culturalSelective: return "选考文化科"
+        case .literacyExtension: return "素养拓展"
+        case .higherEducation: return "高阶专业"
+        }
+    }
+}
+
+/// 国内新高考「3+1+2」首选科目。
+public enum TechTreeHighSchoolPrimaryTrack: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case physics = "物理"
+    case history = "历史"
+
+    public var id: String { rawValue }
+}
+
+/// 国内基础教育学段认领配置（严格贴合国内中小学、新高考选科，绝不误认领劳技/财经/农耕/信息机器人等拓展课程）。
+public struct TechTreeChinaStageClaimProfile: Codable, Equatable, Hashable, Sendable {
+    public var maxStage: TechTreeTextbookStage
+    /// 严格仅三大主科（语文、数学、英语）
+    public var onlyBigThreeSubjects: Bool
+    /// 初中是否包含小四门文化课（历史、道法/政治、地理、生物；默认初中含语数英物化）
+    public var includeMiddleMinorExamSubjects: Bool
+    /// 高中 3+1+2 首选主科（物理 或 历史）
+    public var highSchoolPrimaryChoice: TechTreeHighSchoolPrimaryTrack
+    /// 高中 3+1+2 再选两科（从 化学 / 生物 / 政治 / 地理 中选定）
+    public var highSchoolSecondaryChoices: Set<String>
+
+    public init(
+        maxStage: TechTreeTextbookStage,
+        onlyBigThreeSubjects: Bool = false,
+        includeMiddleMinorExamSubjects: Bool = false,
+        highSchoolPrimaryChoice: TechTreeHighSchoolPrimaryTrack = .physics,
+        highSchoolSecondaryChoices: Set<String> = ["化学", "生物"]
+    ) {
+        self.maxStage = maxStage
+        self.onlyBigThreeSubjects = onlyBigThreeSubjects
+        self.includeMiddleMinorExamSubjects = includeMiddleMinorExamSubjects
+        self.highSchoolPrimaryChoice = highSchoolPrimaryChoice
+        self.highSchoolSecondaryChoices = highSchoolSecondaryChoices
+    }
+
+    public static func recommendedDefault(for stage: TechTreeTextbookStage) -> TechTreeChinaStageClaimProfile {
+        switch stage {
+        case .elementary:
+            return TechTreeChinaStageClaimProfile(maxStage: .elementary, onlyBigThreeSubjects: true)
+        case .middleSchool:
+            return TechTreeChinaStageClaimProfile(
+                maxStage: .middleSchool,
+                onlyBigThreeSubjects: false,
+                includeMiddleMinorExamSubjects: false
+            )
+        case .highSchool:
+            return TechTreeChinaStageClaimProfile(
+                maxStage: .highSchool,
+                onlyBigThreeSubjects: false,
+                includeMiddleMinorExamSubjects: true,
+                highSchoolPrimaryChoice: .physics,
+                highSchoolSecondaryChoices: ["化学", "生物"]
+            )
+        default:
+            return TechTreeChinaStageClaimProfile(maxStage: .highSchool, onlyBigThreeSubjects: true)
+        }
+    }
+}
+
+/// 星云画布观察棱镜模式（同一图谱秒切多种分析视野）。
+public enum TechTreeAtlasLens: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case domainNebula = "domain_nebula"
+    case questFrontier = "quest_frontier"
+    case crossDomainHub = "cross_domain_hub"
+    case memoryRetention = "memory_retention"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .domainNebula: return "九域星云"
+        case .questFrontier: return "开荒前线"
+        case .crossDomainHub: return "枢纽桥梁"
+        case .memoryRetention: return "温故热力"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .domainNebula: return "sparkles"
+        case .questFrontier: return "flame.fill"
+        case .crossDomainHub: return "point.3.connected.trianglepath.dotted"
+        case .memoryRetention: return "waveform.path.ecg"
+        }
+    }
+}
+
+/// 编年史成就勋章。
+public struct TechTreeAchievementBadge: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let iconName: String
+    public let accentHex: String
+    public let unlocked: Bool
+}
+
 /// 学习科技树节点模型：代表一个包含多个具体教科书知识点的课程类别，明确刻画学段 (`stage`) 与前置依赖 (`prerequisiteIDs`)。
 public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let id: String
@@ -258,6 +375,8 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let domain: TechTreeDomain
     public let tier: TechTreeTier
     public let stage: TechTreeTextbookStage
+    public let subjectTag: String
+    public let curriculumRole: TechTreeCurriculumRole
     public let summary: String
     public let keyConcepts: [String]
     public let knowledgeUnits: [TechTreeKnowledgeUnit]
@@ -267,7 +386,7 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let customOrder: Int
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, subtitle, domain, tier, stage, summary, keyConcepts, knowledgeUnits, estimatedHours, prerequisiteIDs, isMilestone, customOrder
+        case id, title, subtitle, domain, tier, stage, subjectTag, curriculumRole, summary, keyConcepts, knowledgeUnits, estimatedHours, prerequisiteIDs, isMilestone, customOrder
     }
 
     public init(
@@ -277,6 +396,8 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         domain: TechTreeDomain,
         tier: TechTreeTier,
         stage: TechTreeTextbookStage? = nil,
+        subjectTag: String? = nil,
+        curriculumRole: TechTreeCurriculumRole? = nil,
         summary: String = "",
         keyConcepts: [String] = [],
         knowledgeUnits: [TechTreeKnowledgeUnit] = [],
@@ -285,12 +406,23 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         isMilestone: Bool = false,
         customOrder: Int = 0
     ) {
+        let resolvedStage = stage ?? TechTreeTextbookStage.fallbackStage(for: tier)
+        let inferred = Self.inferChinaSubjectAndRole(
+            id: id,
+            title: title,
+            domain: domain,
+            stage: resolvedStage
+        )
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.domain = domain
         self.tier = tier
-        self.stage = stage ?? TechTreeTextbookStage.fallbackStage(for: tier)
+        self.stage = resolvedStage
+        self.subjectTag = subjectTag?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? subjectTag!
+            : inferred.subjectTag
+        self.curriculumRole = curriculumRole ?? inferred.role
         self.summary = summary
         self.keyConcepts = keyConcepts
         self.knowledgeUnits = knowledgeUnits
@@ -309,6 +441,11 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         tier = try c.decode(TechTreeTier.self, forKey: .tier)
         stage = try c.decodeIfPresent(TechTreeTextbookStage.self, forKey: .stage)
             ?? TechTreeTextbookStage.fallbackStage(for: tier)
+        let decodedTag = try c.decodeIfPresent(String.self, forKey: .subjectTag)
+        let decodedRole = try c.decodeIfPresent(TechTreeCurriculumRole.self, forKey: .curriculumRole)
+        let inferred = Self.inferChinaSubjectAndRole(id: id, title: title, domain: domain, stage: stage)
+        subjectTag = (decodedTag?.isEmpty == false) ? decodedTag! : inferred.subjectTag
+        curriculumRole = decodedRole ?? inferred.role
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         keyConcepts = try c.decodeIfPresent([String].self, forKey: .keyConcepts) ?? []
         knowledgeUnits = try c.decodeIfPresent([TechTreeKnowledgeUnit].self, forKey: .knowledgeUnits) ?? []
@@ -318,14 +455,72 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         customOrder = try c.decodeIfPresent(Int.self, forKey: .customOrder) ?? 0
     }
 
+    /// 兼容旧版节点的国内学科名称与主科/拓展分类推导。
+    public static func inferChinaSubjectAndRole(
+        id: String,
+        title: String,
+        domain: TechTreeDomain,
+        stage: TechTreeTextbookStage
+    ) -> (subjectTag: String, role: TechTreeCurriculumRole) {
+        if stage == .undergraduate || stage == .graduateResearch || stage == .frontierHorizon {
+            return (domain.shortTitle, .higherEducation)
+        }
+        let combined = "\(id) \(title)".lowercased()
+        // 非主科拓展显式排除（财经、信息/编程、通用技术/劳动/机器人、烹饪/农耕/服务、心理/阅读通识杂项）
+        if combined.contains("财经") || combined.contains("理财") || combined.contains("money") || combined.contains("finance")
+            || combined.contains("trade") || combined.contains("经济生活") || combined.contains("political_econ")
+            || combined.contains("信息") || combined.contains("python") || combined.contains("digital") || combined.contains("algo")
+            || combined.contains("programming") || combined.contains("通用技术") || combined.contains("handcraft")
+            || combined.contains("电工") || combined.contains("机器人") || combined.contains("制图") || combined.contains("workshop")
+            || combined.contains("design_thinking") || combined.contains("农耕") || combined.contains("烹饪") || combined.contains("生态")
+            || combined.contains("服务") || combined.contains("hospitality") || combined.contains("ecology")
+            || combined.contains("健康与生命") || combined.contains("human_health") || combined.contains("科学方法")
+            || combined.contains("小学科学") || combined.contains("k6_nature") || combined.contains("心理") || combined.contains("公民素养")
+            || combined.contains("critical_logic") || combined.contains("matter_cosmos") || combined.contains("evolution_life") {
+            return ("拓展素养", .literacyExtension)
+        }
+        if combined.contains("英语") || combined.contains("english") {
+            return ("英语", .nationalExamCore)
+        }
+        if combined.contains("语文") || combined.contains("chinese") || combined.contains("reading_rhetoric") || combined.contains("文言") {
+            return ("语文", .nationalExamCore)
+        }
+        if combined.contains("数学") || combined.contains("arithmetic") || combined.contains("algebra") || combined.contains("geometry") || combined.contains("comb_prob") || combined.contains("functions_calc") {
+            return ("数学", .nationalExamCore)
+        }
+        if combined.contains("物理") || combined.contains("physics") {
+            return ("物理", stage == .middleSchool ? .nationalExamCore : .culturalSelective)
+        }
+        if combined.contains("化学") || combined.contains("chemistry") {
+            return ("化学", stage == .middleSchool ? .nationalExamCore : .culturalSelective)
+        }
+        if combined.contains("生物") || combined.contains("cell_ecology") || combined.contains("physio_health") || combined.contains("genetics") || combined.contains("homeostasis") {
+            return ("生物", .culturalSelective)
+        }
+        if combined.contains("历史") || combined.contains("history") || combined.contains("civilization") {
+            return ("历史", .culturalSelective)
+        }
+        if combined.contains("地理") || combined.contains("geography") {
+            return ("地理", .culturalSelective)
+        }
+        if combined.contains("道德与法治") || combined.contains("政治") || combined.contains("politics") || combined.contains("哲学") {
+            return ("政治", .culturalSelective)
+        }
+        return ("拓展素养", .literacyExtension)
+    }
+
     /// 实际参与量化统计的具体教科书知识点条目（优先使用显式 `knowledgeUnits`，导入图谱自动按核心概念生成可勾选单元）。
     public var resolvedKnowledgeUnits: [TechTreeKnowledgeUnit] {
+        resolvedKnowledgeUnits(includingCustom: [:])
+    }
+
+    public func resolvedKnowledgeUnits(includingCustom customUnitsByNode: [String: [TechTreeKnowledgeUnit]]) -> [TechTreeKnowledgeUnit] {
+        var base: [TechTreeKnowledgeUnit]
         if !knowledgeUnits.isEmpty {
-            return knowledgeUnits
-        }
-        if !keyConcepts.isEmpty {
+            base = knowledgeUnits
+        } else if !keyConcepts.isEmpty {
             let eachXP = max(12, (estimatedHours * 10) / max(1, keyConcepts.count))
-            return keyConcepts.enumerated().map { idx, concept in
+            base = keyConcepts.enumerated().map { idx, concept in
                 TechTreeKnowledgeUnit(
                     id: "\(id)::u\(idx)",
                     title: concept,
@@ -333,19 +528,28 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
                     xp: eachXP
                 )
             }
+        } else {
+            base = [
+                TechTreeKnowledgeUnit(
+                    id: "\(id)::u0",
+                    title: title,
+                    textbookRef: stage.shortTitle,
+                    xp: max(20, estimatedHours * 10)
+                )
+            ]
         }
-        return [
-            TechTreeKnowledgeUnit(
-                id: "\(id)::u0",
-                title: title,
-                textbookRef: stage.shortTitle,
-                xp: max(20, estimatedHours * 10)
-            )
-        ]
+        if let custom = customUnitsByNode[id], !custom.isEmpty {
+            base.append(contentsOf: custom)
+        }
+        return base
     }
 
     public var totalXP: Int {
-        resolvedKnowledgeUnits.reduce(0) { $0 + $1.xp } + (isMilestone ? 60 : 0)
+        totalXP(includingCustom: [:])
+    }
+
+    public func totalXP(includingCustom customUnitsByNode: [String: [TechTreeKnowledgeUnit]]) -> Int {
+        resolvedKnowledgeUnits(includingCustom: customUnitsByNode).reduce(0) { $0 + $1.xp } + (isMilestone ? 60 : 0)
     }
 }
 
@@ -667,6 +871,145 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
         return result
     }
 
+    /// 国内学段认领精准筛选器：严格按国家基础教育主科口径返回可一键点亮的节点 ID（绝不误点亮财经、信息机器人、劳动农耕等拓展课程）。
+    public func eligibleChinaMainSubjectNodeIDs(for profile: TechTreeChinaStageClaimProfile) -> [String] {
+        let clampedStage = min(TechTreeTextbookStage.highSchool, max(TechTreeTextbookStage.elementary, profile.maxStage))
+        return nodes.compactMap { node -> String? in
+            guard node.stage <= clampedStage else { return nil }
+            guard node.curriculumRole != .literacyExtension && node.curriculumRole != .higherEducation else {
+                return nil
+            }
+            let tag = node.subjectTag
+            let isBigThree = (tag == "语文" || tag == "数学" || tag == "英语")
+            if profile.onlyBigThreeSubjects {
+                return isBigThree ? node.id : nil
+            }
+
+            switch node.stage {
+            case .elementary:
+                return isBigThree ? node.id : nil
+            case .middleSchool:
+                if isBigThree { return node.id }
+                if tag == "物理" || tag == "化学" { return node.id }
+                if profile.includeMiddleMinorExamSubjects && (tag == "历史" || tag == "地理" || tag == "生物" || tag == "政治") {
+                    return node.id
+                }
+                return nil
+            case .highSchool:
+                if isBigThree { return node.id }
+                if tag == profile.highSchoolPrimaryChoice.rawValue { return node.id }
+                if profile.highSchoolSecondaryChoices.contains(tag) { return node.id }
+                return nil
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// 列出同一学段区间内因“非主科素养拓展”而被明确保留不自动认领的节点 ID，供确认窗向用户展示。
+    public func excludedNonCoreExtensionNodeIDs(for maxStage: TechTreeTextbookStage) -> [String] {
+        let clampedStage = min(TechTreeTextbookStage.highSchool, max(TechTreeTextbookStage.elementary, maxStage))
+        return nodes.filter { $0.stage <= clampedStage && $0.curriculumRole == .literacyExtension }.map(\.id)
+    }
+
+    /// 目标晋升捷径规划：计算从当前已掌握节点集合出发，解锁 `targetNodeID` 仍缺少的最短拓扑前置节点列表及学时/单元缺口。
+    public func missingPrerequisiteChain(
+        to targetNodeID: String,
+        masteredIDs: Set<String>,
+        customUnitsByNode: [String: [TechTreeKnowledgeUnit]] = [:]
+    ) -> (orderedMissingNodes: [TechTreeNode], totalMissingUnits: Int, totalMissingHours: Int) {
+        let missingSet = Set(ancestors(of: targetNodeID)).subtracting(masteredIDs)
+        guard !missingSet.isEmpty else {
+            return ([], 0, 0)
+        }
+        let ordered = topologicalOrder().filter { missingSet.contains($0.id) }
+        let units = ordered.reduce(0) { $0 + $1.resolvedKnowledgeUnits(includingCustom: customUnitsByNode).count }
+        let hours = ordered.reduce(0) { $0 + $1.estimatedHours }
+        return (ordered, units, hours)
+    }
+
+    /// Obsidian 局部星图子集：获取以 `centerNodeID` 为核心、`depth` 跳以内的上下游关联节点集合。
+    public func subgraphNeighborhood(around centerNodeID: String, depth: Int = 2) -> Set<String> {
+        guard nodes.contains(where: { $0.id == centerNodeID }) else { return [] }
+        var neighbors: [String: Set<String>] = [:]
+        for n in nodes {
+            for p in n.prerequisiteIDs {
+                neighbors[n.id, default: []].insert(p)
+                neighbors[p, default: []].insert(n.id)
+            }
+        }
+        var visited = Set<String>([centerNodeID])
+        var frontier = [centerNodeID]
+        let clampedDepth = max(1, min(3, depth))
+        for _ in 0..<clampedDepth {
+            var nextFrontier: [String] = []
+            for cur in frontier {
+                for nb in neighbors[cur] ?? [] where visited.insert(nb).inserted {
+                    nextFrontier.append(nb)
+                }
+            }
+            frontier = nextFrontier
+            if frontier.isEmpty { break }
+        }
+        return visited
+    }
+
+    /// 全量穿透搜索（包含课程节点本身与下属所有微知识点标题、教材出处）。
+    public func matchingKnowledgeNodes(
+        query: String,
+        customUnitsByNode: [String: [TechTreeKnowledgeUnit]] = [:]
+    ) -> [(node: TechTreeNode, matchedUnitIDs: Set<String>, matchedUnitTitle: String?)] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        var matches: [(node: TechTreeNode, matchedUnitIDs: Set<String>, matchedUnitTitle: String?)] = []
+        for node in nodes {
+            let units = node.resolvedKnowledgeUnits(includingCustom: customUnitsByNode)
+            var matchedUIDs = Set<String>()
+            var firstUnitTitle: String?
+            for u in units {
+                if u.title.localizedCaseInsensitiveContains(q) || u.textbookRef.localizedCaseInsensitiveContains(q) {
+                    matchedUIDs.insert(u.id)
+                    if firstUnitTitle == nil { firstUnitTitle = u.title }
+                }
+            }
+            let nodeHit = node.title.localizedCaseInsensitiveContains(q)
+                || node.subtitle.localizedCaseInsensitiveContains(q)
+                || node.summary.localizedCaseInsensitiveContains(q)
+                || node.id.localizedCaseInsensitiveContains(q)
+                || node.subjectTag.localizedCaseInsensitiveContains(q)
+                || node.keyConcepts.contains(where: { $0.localizedCaseInsensitiveContains(q) })
+            if nodeHit || !matchedUIDs.isEmpty {
+                matches.append((node, matchedUIDs, firstUnitTitle))
+            }
+        }
+        return matches
+    }
+
+    /// 返回每个节点的度数与跨域连接数（用于「跨学科枢纽棱镜」计算节点权重）。
+    public func nodeDegreeStats() -> [String: (inDeg: Int, outDeg: Int, crossDomainLinks: Int)] {
+        let nodeByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        var stats: [String: (inDeg: Int, outDeg: Int, crossDomainLinks: Int)] = [:]
+        for n in nodes {
+            stats[n.id] = (0, 0, 0)
+        }
+        for n in nodes {
+            let uniq = Set(n.prerequisiteIDs)
+            for p in uniq where nodeByID[p] != nil {
+                let isCross = nodeByID[p]?.domain != n.domain
+                var curTo = stats[n.id] ?? (0, 0, 0)
+                curTo.inDeg += 1
+                if isCross { curTo.crossDomainLinks += 1 }
+                stats[n.id] = curTo
+
+                var curFrom = stats[p] ?? (0, 0, 0)
+                curFrom.outDeg += 1
+                if isCross { curFrom.crossDomainLinks += 1 }
+                stats[p] = curFrom
+            }
+        }
+        return stats
+    }
+
     /// 返回 Kahn 拓扑有序的节点序列（若存在环则附加剩余节点）。
     public func topologicalOrder() -> [TechTreeNode] {
         let nodeByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
@@ -763,7 +1106,7 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-/// 单棵科技树独立学习进度状态（完全独立于文档/生词/书签，支持原子持久化与知识点级量化进度）。
+/// 单棵科技树独立学习进度状态（完全独立于文档/生词/书签，支持原子持久化、个人追加知识点与心流专注计时）。
 public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
     public let graphID: String
     public var masteredNodeIDs: Set<String>
@@ -771,10 +1114,13 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
     public var bookmarkedGoalNodeIDs: Set<String>
     public var personalNotes: [String: String]
     public var completedUnitIDsByNode: [String: Set<String>]
+    public var customUnitsByNode: [String: [TechTreeKnowledgeUnit]]
+    public var lastReviewedAtByNode: [String: Date]
+    public var loggedMinutesByNode: [String: Int]
     public var updatedAt: Date
 
     private enum CodingKeys: String, CodingKey {
-        case graphID, masteredNodeIDs, inProgressNodeIDs, bookmarkedGoalNodeIDs, personalNotes, completedUnitIDsByNode, updatedAt
+        case graphID, masteredNodeIDs, inProgressNodeIDs, bookmarkedGoalNodeIDs, personalNotes, completedUnitIDsByNode, customUnitsByNode, lastReviewedAtByNode, loggedMinutesByNode, updatedAt
     }
 
     public init(
@@ -784,6 +1130,9 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         bookmarkedGoalNodeIDs: Set<String> = [],
         personalNotes: [String: String] = [:],
         completedUnitIDsByNode: [String: Set<String>] = [:],
+        customUnitsByNode: [String: [TechTreeKnowledgeUnit]] = [:],
+        lastReviewedAtByNode: [String: Date] = [:],
+        loggedMinutesByNode: [String: Int] = [:],
         updatedAt: Date = Date()
     ) {
         self.graphID = graphID
@@ -792,6 +1141,9 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         self.bookmarkedGoalNodeIDs = bookmarkedGoalNodeIDs
         self.personalNotes = personalNotes
         self.completedUnitIDsByNode = completedUnitIDsByNode
+        self.customUnitsByNode = customUnitsByNode
+        self.lastReviewedAtByNode = lastReviewedAtByNode
+        self.loggedMinutesByNode = loggedMinutesByNode
         self.updatedAt = updatedAt
     }
 
@@ -803,15 +1155,28 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         bookmarkedGoalNodeIDs = try c.decodeIfPresent(Set<String>.self, forKey: .bookmarkedGoalNodeIDs) ?? []
         personalNotes = try c.decodeIfPresent([String: String].self, forKey: .personalNotes) ?? [:]
         completedUnitIDsByNode = try c.decodeIfPresent([String: Set<String>].self, forKey: .completedUnitIDsByNode) ?? [:]
+        customUnitsByNode = try c.decodeIfPresent([String: [TechTreeKnowledgeUnit]].self, forKey: .customUnitsByNode) ?? [:]
+        lastReviewedAtByNode = try c.decodeIfPresent([String: Date].self, forKey: .lastReviewedAtByNode) ?? [:]
+        loggedMinutesByNode = try c.decodeIfPresent([String: Int].self, forKey: .loggedMinutesByNode) ?? [:]
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
     public func completedUnitIDs(for node: TechTreeNode) -> Set<String> {
-        let validIDs = Set(node.resolvedKnowledgeUnits.map(\.id))
+        let validIDs = Set(node.resolvedKnowledgeUnits(includingCustom: customUnitsByNode).map(\.id))
         if masteredNodeIDs.contains(node.id) {
             return validIDs
         }
         return (completedUnitIDsByNode[node.id] ?? []).intersection(validIDs)
+    }
+
+    /// 节点记忆保持度（0.15 ~ 1.0）：长期未复习的已掌握课程缓慢回落以在「温故热力」模式中提醒巩固。
+    public func retentionScore(for nodeID: String, now: Date = Date()) -> Double {
+        guard masteredNodeIDs.contains(nodeID) || inProgressNodeIDs.contains(nodeID) else { return 0 }
+        guard let lastDate = lastReviewedAtByNode[nodeID] else {
+            return masteredNodeIDs.contains(nodeID) ? 0.72 : 0.55
+        }
+        let elapsedDays = max(0.0, now.timeIntervalSince(lastDate) / 86_400.0)
+        return max(0.22, exp(-elapsedDays / 45.0))
     }
 }
 
@@ -868,6 +1233,8 @@ public struct TechTreeQuantifiedMetrics: Equatable, Hashable, Sendable {
     public let completedKnowledgeUnits: Int
     public let totalHours: Int
     public let completedHours: Int
+    public let loggedStudyMinutes: Int
+    public let customKnowledgeUnitsTotal: Int
     public let earnedXP: Int
     public let totalXP: Int
     public let level: Int
@@ -880,6 +1247,7 @@ public struct TechTreeQuantifiedMetrics: Equatable, Hashable, Sendable {
     public let stageBreakdowns: [TechTreeStageBreakdown]
     public let domainBreakdowns: [TechTreeDomainBreakdown]
     public let recommendedQuests: [TechTreeQuestRecommendation]
+    public let achievements: [TechTreeAchievementBadge]
 
     public var masteryRatio: Double {
         guard totalKnowledgeUnits > 0 else { return 0 }
@@ -940,7 +1308,7 @@ extension TechTreeGraph {
             case .locked: lockedNodes += 1
             }
 
-            let units = node.resolvedKnowledgeUnits
+            let units = node.resolvedKnowledgeUnits(includingCustom: progress.customUnitsByNode)
             let completedSet = progress.completedUnitIDs(for: node)
             let nodeTotalUnits = units.count
             let nodeDoneUnits = (status == .mastered) ? nodeTotalUnits : completedSet.count
@@ -1081,6 +1449,52 @@ extension TechTreeGraph {
             return $0.rec.node.customOrder < $1.rec.node.customOrder
         }.prefix(5).map(\.rec)
 
+        let customUnitsTotal = progress.customUnitsByNode.values.reduce(0) { $0 + $1.count }
+        let totalLoggedMinutes = progress.loggedMinutesByNode.values.reduce(0, +)
+        let masteredDomainCount = domainBreakdowns.filter { $0.masteredNodes > 0 }.count
+        let achievements: [TechTreeAchievementBadge] = [
+            TechTreeAchievementBadge(
+                id: "ach.first_spark",
+                title: "启蒙执灯",
+                subtitle: "点亮首个知识节点或单元",
+                iconName: "sparkle",
+                accentHex: "#3ECF8E",
+                unlocked: completedUnits >= 1
+            ),
+            TechTreeAchievementBadge(
+                id: "ach.china_core",
+                title: "基教筑基",
+                subtitle: "累计修满 50 条教科书知识点",
+                iconName: "book.closed.fill",
+                accentHex: "#2CD4D9",
+                unlocked: completedUnits >= 50
+            ),
+            TechTreeAchievementBadge(
+                id: "ach.polymath",
+                title: "跨界通识",
+                subtitle: "涉猎至少 5 大不同学科星域",
+                iconName: "atom",
+                accentHex: "#A78BFA",
+                unlocked: masteredDomainCount >= 5
+            ),
+            TechTreeAchievementBadge(
+                id: "ach.focus_scholar",
+                title: "心流研习",
+                subtitle: "完成心流专注计时或添加个人拓展单元",
+                iconName: "timer",
+                accentHex: "#F59E3F",
+                unlocked: totalLoggedMinutes >= 25 || customUnitsTotal >= 1
+            ),
+            TechTreeAchievementBadge(
+                id: "ach.frontier_pioneer",
+                title: "未至境触碰者",
+                subtitle: "全系统最外层已知边界 100% 通关",
+                iconName: "crown.fill",
+                accentHex: "#FACC15",
+                unlocked: isAllConquered
+            )
+        ]
+
         return TechTreeQuantifiedMetrics(
             totalNodes: totalNodes,
             masteredNodes: masteredNodes,
@@ -1091,6 +1505,8 @@ extension TechTreeGraph {
             completedKnowledgeUnits: completedUnits,
             totalHours: totalHours,
             completedHours: completedHours,
+            loggedStudyMinutes: totalLoggedMinutes,
+            customKnowledgeUnitsTotal: customUnitsTotal,
             earnedXP: earnedXP,
             totalXP: totalXP,
             level: level,
@@ -1102,7 +1518,8 @@ extension TechTreeGraph {
             frontierHorizonNodesMastered: horizonMastered,
             stageBreakdowns: stageBreakdowns,
             domainBreakdowns: domainBreakdowns,
-            recommendedQuests: topQuests
+            recommendedQuests: topQuests,
+            achievements: achievements
         )
     }
 }

@@ -294,6 +294,9 @@ public struct TechTreeOutlineImporter: Sendable {
             let subtitle = firstNonEmptyString(obj, keys: ["subtitle", "englishTitle", "sub"]) ?? ""
             let domainRaw = firstNonEmptyString(obj, keys: ["domain", "category", "field"])
             let tierRaw = firstStringOrNumber(obj, keys: ["tier", "level", "stage"])
+            let stageRaw = firstStringOrNumber(obj, keys: ["stage", "grade", "学段"])
+            let subjectRaw = firstNonEmptyString(obj, keys: ["subjectTag", "subject", "学科"])
+            let roleRaw = firstNonEmptyString(obj, keys: ["curriculumRole", "role", "课程角色"])
             let summary = firstNonEmptyString(obj, keys: ["summary", "description", "desc", "note"]) ?? ""
             let concepts = stringArrayValue(obj["keyConcepts"] ?? obj["concepts"] ?? obj["tags"])
             let hours = intValue(obj["estimatedHours"] ?? obj["hours"])
@@ -312,6 +315,9 @@ public struct TechTreeOutlineImporter: Sendable {
                     subtitle: subtitle,
                     domainRaw: domainRaw,
                     tierRaw: tierRaw,
+                    stageRaw: stageRaw,
+                    subjectRaw: subjectRaw,
+                    roleRaw: roleRaw,
                     summary: summary,
                     concepts: concepts,
                     estimatedHours: hours,
@@ -416,6 +422,9 @@ public struct TechTreeOutlineImporter: Sendable {
         let subtitleIdx = colIndex(["subtitle", "sub_title", "english_title", "副标题"])
         let domainIdx = colIndex(["domain", "category", "discipline", "领域", "行业"])
         let tierIdx = colIndex(["tier", "level", "stage", "层级"])
+        let stageIdx = colIndex(["stage", "grade", "学段"])
+        let subjectIdx = colIndex(["subject", "subject_tag", "学科"])
+        let roleIdx = colIndex(["role", "curriculum_role", "课程类型", "主科标识"])
         let prereqIdx = colIndex(["prerequisites", "prerequisite_ids", "prereq", "prereqs", "depends_on", "前置依赖", "前置"])
         let summaryIdx = colIndex(["summary", "description", "desc", "note", "简介", "说明"])
         let conceptsIdx = colIndex(["concepts", "key_concepts", "tags", "关键词", "核心概念"])
@@ -460,6 +469,9 @@ public struct TechTreeOutlineImporter: Sendable {
                     subtitle: fieldAt(subtitleIdx) ?? "",
                     domainRaw: fieldAt(domainIdx),
                     tierRaw: fieldAt(tierIdx),
+                    stageRaw: fieldAt(stageIdx),
+                    subjectRaw: fieldAt(subjectIdx),
+                    roleRaw: fieldAt(roleIdx),
                     summary: fieldAt(summaryIdx) ?? "",
                     concepts: concepts,
                     estimatedHours: hours,
@@ -678,6 +690,9 @@ public struct TechTreeOutlineImporter: Sendable {
                     subtitle: entry.meta.subtitle ?? "",
                     domainRaw: entry.meta.domainRaw,
                     tierRaw: entry.meta.tierRaw,
+                    stageRaw: entry.meta.stageRaw,
+                    subjectRaw: entry.meta.subjectRaw,
+                    roleRaw: entry.meta.roleRaw,
                     summary: entry.meta.summary ?? "",
                     concepts: entry.meta.concepts,
                     estimatedHours: entry.meta.hours,
@@ -830,7 +845,7 @@ public struct TechTreeOutlineImporter: Sendable {
 
         for (index, draft) in drafts.enumerated() {
             let domain = Self.parseDomain(draft.domainRaw) ?? .foundations
-            let explicitStage = Self.parseStage(draft.tierRaw)
+            let explicitStage = Self.parseStage(draft.stageRaw ?? draft.tierRaw)
             let tier: TechTreeTier
             if let explicitTier = Self.parseTier(draft.tierRaw) {
                 tier = explicitTier
@@ -841,6 +856,7 @@ public struct TechTreeOutlineImporter: Sendable {
                 tier = TechTreeTier(rawValue: min(3, max(0, depth))) ?? .frontier
             }
             let stage: TechTreeTextbookStage = explicitStage ?? TechTreeTextbookStage.fallbackStage(for: tier)
+            let explicitRole = Self.parseCurriculumRole(draft.roleRaw)
 
             let defaultHours: Int
             switch tier {
@@ -858,6 +874,8 @@ public struct TechTreeOutlineImporter: Sendable {
                     domain: domain,
                     tier: tier,
                     stage: stage,
+                    subjectTag: draft.subjectRaw,
+                    curriculumRole: explicitRole,
                     summary: draft.summary,
                     keyConcepts: draft.concepts,
                     estimatedHours: draft.estimatedHours ?? defaultHours,
@@ -910,6 +928,9 @@ public struct TechTreeOutlineImporter: Sendable {
         let subtitle: String
         let domainRaw: String?
         let tierRaw: String?
+        let stageRaw: String?
+        let subjectRaw: String?
+        let roleRaw: String?
         let summary: String
         let concepts: [String]
         let estimatedHours: Int?
@@ -918,6 +939,44 @@ public struct TechTreeOutlineImporter: Sendable {
         let depthHint: Int
         let isMilestone: Bool?
         let customOrder: Int
+
+        init(
+            lineNumber: Int?,
+            explicitID: String?,
+            title: String,
+            subtitle: String,
+            domainRaw: String?,
+            tierRaw: String?,
+            stageRaw: String? = nil,
+            subjectRaw: String? = nil,
+            roleRaw: String? = nil,
+            summary: String,
+            concepts: [String],
+            estimatedHours: Int?,
+            explicitPrereqs: [String],
+            implicitParentDraftIndex: Int?,
+            depthHint: Int,
+            isMilestone: Bool?,
+            customOrder: Int
+        ) {
+            self.lineNumber = lineNumber
+            self.explicitID = explicitID
+            self.title = title
+            self.subtitle = subtitle
+            self.domainRaw = domainRaw
+            self.tierRaw = tierRaw
+            self.stageRaw = stageRaw
+            self.subjectRaw = subjectRaw
+            self.roleRaw = roleRaw
+            self.summary = summary
+            self.concepts = concepts
+            self.estimatedHours = estimatedHours
+            self.explicitPrereqs = explicitPrereqs
+            self.implicitParentDraftIndex = implicitParentDraftIndex
+            self.depthHint = depthHint
+            self.isMilestone = isMilestone
+            self.customOrder = customOrder
+        }
     }
 
     private struct CSVRow {
@@ -931,6 +990,9 @@ public struct TechTreeOutlineImporter: Sendable {
         let subtitle: String?
         let domainRaw: String?
         let tierRaw: String?
+        let stageRaw: String?
+        let subjectRaw: String?
+        let roleRaw: String?
         let summary: String?
         let concepts: [String]
         let hours: Int?
@@ -1064,6 +1126,25 @@ public struct TechTreeOutlineImporter: Sendable {
             return .graduateResearch
         case "frontier_horizon", "horizon", "frontierhorizon", "已知边界", "最外层":
             return .frontierHorizon
+        default:
+            return nil
+        }
+    }
+
+    private static func parseCurriculumRole(_ raw: String?) -> TechTreeCurriculumRole? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        switch lower {
+        case "national_exam_core", "core_subject", "main", "主科", "统考主科":
+            return .nationalExamCore
+        case "cultural_selective", "selective", "选考", "选考文化科", "副科":
+            return .culturalSelective
+        case "literacy_extension", "extension", "literacy", "拓展", "素养拓展":
+            return .literacyExtension
+        case "higher_education", "higher", "university", "高阶", "高阶专业":
+            return .higherEducation
         default:
             return nil
         }
@@ -1308,6 +1389,9 @@ public struct TechTreeOutlineImporter: Sendable {
         var subtitle: String?
         var domainRaw: String?
         var tierRaw: String?
+        var stageRaw: String?
+        var subjectRaw: String?
+        var roleRaw: String?
         var summary: String?
         var concepts: [String] = []
         var hours: Int?
@@ -1349,6 +1433,15 @@ public struct TechTreeOutlineImporter: Sendable {
                 case "tier", "level":
                     tierRaw = value
                     rangesToRemove.append(match.range)
+                case "stage", "grade":
+                    stageRaw = value
+                    rangesToRemove.append(match.range)
+                case "subject", "学科":
+                    subjectRaw = value
+                    rangesToRemove.append(match.range)
+                case "role", "课程类型":
+                    roleRaw = value
+                    rangesToRemove.append(match.range)
                 case "hours", "h":
                     hours = Int(value.filter(\.isNumber))
                     rangesToRemove.append(match.range)
@@ -1388,6 +1481,9 @@ public struct TechTreeOutlineImporter: Sendable {
             subtitle: subtitle,
             domainRaw: domainRaw,
             tierRaw: tierRaw,
+            stageRaw: stageRaw,
+            subjectRaw: subjectRaw,
+            roleRaw: roleRaw,
             summary: summary,
             concepts: concepts,
             hours: hours,
@@ -1397,6 +1493,9 @@ public struct TechTreeOutlineImporter: Sendable {
                 || subtitle != nil
                 || domainRaw != nil
                 || tierRaw != nil
+                || stageRaw != nil
+                || subjectRaw != nil
+                || roleRaw != nil
                 || summary != nil
                 || !concepts.isEmpty
                 || hours != nil
@@ -1490,6 +1589,9 @@ public struct TechTreeOutlineImporter: Sendable {
                     subtitle: nonEmpty(normalizedAttrs["subtitle"]) ?? "",
                     domainRaw: nonEmpty(normalizedAttrs["domain"]),
                     tierRaw: nonEmpty(normalizedAttrs["tier"]) ?? nonEmpty(normalizedAttrs["level"]),
+                    stageRaw: nonEmpty(normalizedAttrs["stage"]),
+                    subjectRaw: nonEmpty(normalizedAttrs["subject"]),
+                    roleRaw: nonEmpty(normalizedAttrs["role"]),
                     summary: nonEmpty(normalizedAttrs["summary"]) ?? nonEmpty(normalizedAttrs["_note"]) ?? nonEmpty(normalizedAttrs["note"]) ?? "",
                     concepts: concepts,
                     estimatedHours: hours,

@@ -95,6 +95,12 @@ jobs:
                   assert sample in names, f"Missing bundled test sample in IPA: {sample}"
                   assert len(zf.read(sample)) > 0, f"Empty test sample in IPA: {sample}"
 
+              cloud_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_textbook_cloud_v2.json"
+              assert cloud_entry in names, f"Missing {cloud_entry} in IPA"
+              import json as _json
+              cloud_data = _json.loads(zf.read(cloud_entry).decode("utf-8"))
+              assert len(cloud_data["nodes"]) >= 360, f"Unexpected cloud nodes count: {len(cloud_data['nodes'])}"
+
           raw_sqlite = zlib.decompress(raw_zlib, -zlib.MAX_WBITS)
           with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:
               tf.write(raw_sqlite)

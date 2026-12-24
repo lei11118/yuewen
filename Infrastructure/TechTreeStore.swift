@@ -149,19 +149,23 @@ public actor TechTreeStore {
         _ unitID: String,
         for node: TechTreeNode,
         prerequisitesMet: Bool = true,
+        customUnits: [TechTreeKnowledgeUnit] = [],
         in graphID: String
     ) throws -> TechTreeProgressState {
         var snapshot = loadSnapshot()
         var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
-        let validIDs = Set(node.resolvedKnowledgeUnits.map(\.id))
+        let customMap = customUnits.isEmpty ? [:] : [node.id: customUnits]
+        let validIDs = Set(node.resolvedKnowledgeUnits(includingCustom: customMap).map(\.id))
         var completed = state.masteredNodeIDs.contains(node.id)
             ? validIDs
             : (state.completedUnitIDsByNode[node.id] ?? []).intersection(validIDs)
 
+        let now = Date()
         if completed.contains(unitID) {
             completed.remove(unitID)
         } else {
             completed.insert(unitID)
+            state.lastReviewedAtByNode[node.id] = now
         }
 
         if completed.isEmpty {
@@ -172,12 +176,13 @@ public actor TechTreeStore {
             state.completedUnitIDsByNode[node.id] = validIDs
             state.masteredNodeIDs.insert(node.id)
             state.inProgressNodeIDs.remove(node.id)
+            state.lastReviewedAtByNode[node.id] = now
         } else {
             state.completedUnitIDsByNode[node.id] = completed
             state.masteredNodeIDs.remove(node.id)
             state.inProgressNodeIDs.insert(node.id)
         }
-        state.updatedAt = Date()
+        state.updatedAt = now
         snapshot.progressByGraphID[graphID] = state
         try persist(snapshot)
         return state
@@ -191,17 +196,145 @@ public actor TechTreeStore {
     ) throws -> TechTreeProgressState {
         var snapshot = loadSnapshot()
         var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
+        let now = Date()
         for id in nodeIDs {
             state.masteredNodeIDs.insert(id)
             state.inProgressNodeIDs.remove(id)
             if let units = allUnitIDsByNode[id], !units.isEmpty {
                 state.completedUnitIDsByNode[id] = units
             }
+            state.lastReviewedAtByNode[id] = now
+        }
+        state.updatedAt = now
+        snapshot.progressByGraphID[graphID] = state
+        try persist(snapshot)
+        return state
+    }
+
+    @discardableResult
+    public func restoreProgressState(
+        _ previousState: TechTreeProgressState,
+        in graphID: String
+    ) throws -> TechTreeProgressState {
+        var snapshot = loadSnapshot()
+        var restored = previousState
+        restored.updatedAt = Date()
+        snapshot.progressByGraphID[graphID] = restored
+        try persist(snapshot)
+        return restored
+    }
+
+    @discardableResult
+    public func addCustomKnowledgeUnit(
+        title: String,
+        textbookRef: String,
+        xp: Int = 24,
+        to node: TechTreeNode,
+        in graphID: String
+    ) throws -> TechTreeProgressState {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return progressState(for: graphID)
+        }
+        var snapshot = loadSnapshot()
+        var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
+        let ref = textbookRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newUnit = TechTreeKnowledgeUnit(
+            id: "\(node.id).custom.\(UUID().uuidString.prefix(8))",
+            title: trimmed,
+            textbookRef: ref.isEmpty ? "个人补充笔记" : ref,
+            xp: max(10, min(100, xp))
+        )
+        var list = state.customUnitsByNode[node.id] ?? []
+        list.append(newUnit)
+        state.customUnitsByNode[node.id] = list
+        if state.masteredNodeIDs.contains(node.id) {
+            // 新增微知识点后自动从已完成转为研习中，保证进度真实可继续推进
+            let existingIDs = Set(node.resolvedKnowledgeUnits.map(\.id))
+            state.completedUnitIDsByNode[node.id] = (state.completedUnitIDsByNode[node.id] ?? []).union(existingIDs)
+            state.masteredNodeIDs.remove(node.id)
+            state.inProgressNodeIDs.insert(node.id)
         }
         state.updatedAt = Date()
         snapshot.progressByGraphID[graphID] = state
         try persist(snapshot)
         return state
+    }
+
+    @discardableResult
+    public func removeCustomKnowledgeUnit(
+        unitID: String,
+        from node: TechTreeNode,
+        in graphID: String
+    ) throws -> TechTreeProgressState {
+        var snapshot = loadSnapshot()
+        var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
+        var list = state.customUnitsByNode[node.id] ?? []
+        list.removeAll { $0.id == unitID }
+        if list.isEmpty {
+            state.customUnitsByNode.removeValue(forKey: node.id)
+        } else {
+            state.customUnitsByNode[node.id] = list
+        }
+        state.completedUnitIDsByNode[node.id]?.remove(unitID)
+        state.updatedAt = Date()
+        snapshot.progressByGraphID[graphID] = state
+        try persist(snapshot)
+        return state
+    }
+
+    @discardableResult
+    public func markNodeReviewed(nodeID: String, in graphID: String) throws -> TechTreeProgressState {
+        var snapshot = loadSnapshot()
+        var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
+        let now = Date()
+        state.lastReviewedAtByNode[nodeID] = now
+        state.updatedAt = now
+        snapshot.progressByGraphID[graphID] = state
+        try persist(snapshot)
+        return state
+    }
+
+    @discardableResult
+    public func logStudyMinutes(
+        _ minutes: Int,
+        for nodeID: String,
+        in graphID: String
+    ) throws -> TechTreeProgressState {
+        guard minutes > 0 else { return progressState(for: graphID) }
+        var snapshot = loadSnapshot()
+        var state = snapshot.progressByGraphID[graphID] ?? TechTreeProgressState(graphID: graphID)
+        let now = Date()
+        state.loggedMinutesByNode[nodeID, default: 0] += minutes
+        state.lastReviewedAtByNode[nodeID] = now
+        state.updatedAt = now
+        snapshot.progressByGraphID[graphID] = state
+        try persist(snapshot)
+        return state
+    }
+
+    public func exportProgressData(for graphID: String) throws -> Data {
+        let state = progressState(for: graphID)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(state)
+    }
+
+    @discardableResult
+    public func importProgressData(
+        _ data: Data,
+        into graphID: String
+    ) throws -> TechTreeProgressState {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var decoded = try decoder.decode(TechTreeProgressState.self, from: data)
+        decoded.graphID = graphID
+        decoded.updatedAt = Date()
+        var snapshot = loadSnapshot()
+        snapshot.progressByGraphID[graphID] = decoded
+        try persist(snapshot)
+        return decoded
     }
 
     @discardableResult
