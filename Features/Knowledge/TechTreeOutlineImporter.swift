@@ -296,7 +296,12 @@ public struct TechTreeOutlineImporter: Sendable {
             let tierRaw = firstStringOrNumber(obj, keys: ["tier", "level", "stage"])
             let stageRaw = firstStringOrNumber(obj, keys: ["stage", "grade", "学段"])
             let subjectRaw = firstNonEmptyString(obj, keys: ["subjectTag", "subject", "学科"])
-            let roleRaw = firstNonEmptyString(obj, keys: ["curriculumRole", "role", "课程角色"])
+            let disciplineCode = firstNonEmptyString(obj, keys: ["disciplineCode", "discipline_code", "学科代码"])
+            let firstLevelDiscipline = firstNonEmptyString(obj, keys: ["firstLevelDiscipline", "discipline", "一级学科"])
+            let researchDirection = firstNonEmptyString(obj, keys: ["researchDirection", "direction", "研究方向"])
+            let primaryTextbookCN = firstNonEmptyString(obj, keys: ["primaryTextbookCN", "textbook_cn", "国内教材"])
+            let primaryTextbookGlobal = firstNonEmptyString(obj, keys: ["primaryTextbookGlobal", "primaryTextbook", "textbook", "textbook_global", "国际教材"])
+            let roleRaw = firstNonEmptyString(obj, keys: ["curriculumRole", "role", "课程角色", "课程类型"])
             let summary = firstNonEmptyString(obj, keys: ["summary", "description", "desc", "note"]) ?? ""
             let concepts = stringArrayValue(obj["keyConcepts"] ?? obj["concepts"] ?? obj["tags"])
             let hours = intValue(obj["estimatedHours"] ?? obj["hours"])
@@ -304,6 +309,9 @@ public struct TechTreeOutlineImporter: Sendable {
                 obj["prerequisiteIDs"] ?? obj["prerequisites"] ?? obj["prereqs"] ?? obj["prereq"] ?? obj["dependsOn"]
             )
             let isMilestone = boolValue(obj["isMilestone"] ?? obj["milestone"])
+            let isDirectionApex = boolValue(obj["isDirectionApex"] ?? obj["directionApex"] ?? obj["apex"]) ?? false
+            let apexOpenProblemHint = firstNonEmptyString(obj, keys: ["apexOpenProblemHint", "openProblem"]) ?? ""
+            let milestoneEpitaph = firstNonEmptyString(obj, keys: ["milestoneEpitaph", "epitaph"]) ?? ""
             let customOrder = intValue(obj["customOrder"] ?? obj["order"]) ?? ((drafts.count + 1) * 10)
 
             let currentIndex = drafts.count
@@ -317,6 +325,11 @@ public struct TechTreeOutlineImporter: Sendable {
                     tierRaw: tierRaw,
                     stageRaw: stageRaw,
                     subjectRaw: subjectRaw,
+                    disciplineCode: disciplineCode,
+                    firstLevelDiscipline: firstLevelDiscipline,
+                    researchDirection: researchDirection,
+                    primaryTextbookCN: primaryTextbookCN,
+                    primaryTextbookGlobal: primaryTextbookGlobal,
                     roleRaw: roleRaw,
                     summary: summary,
                     concepts: concepts,
@@ -325,6 +338,9 @@ public struct TechTreeOutlineImporter: Sendable {
                     implicitParentDraftIndex: parentDraftIndex,
                     depthHint: depth,
                     isMilestone: isMilestone,
+                    isDirectionApex: isDirectionApex,
+                    apexOpenProblemHint: apexOpenProblemHint,
+                    milestoneEpitaph: milestoneEpitaph,
                     customOrder: customOrder
                 )
             )
@@ -875,12 +891,20 @@ public struct TechTreeOutlineImporter: Sendable {
                     tier: tier,
                     stage: stage,
                     subjectTag: draft.subjectRaw,
+                    disciplineCode: draft.disciplineCode,
+                    firstLevelDiscipline: draft.firstLevelDiscipline,
+                    researchDirection: draft.researchDirection,
+                    primaryTextbookCN: draft.primaryTextbookCN,
+                    primaryTextbookGlobal: draft.primaryTextbookGlobal,
                     curriculumRole: explicitRole,
                     summary: draft.summary,
                     keyConcepts: draft.concepts,
                     estimatedHours: draft.estimatedHours ?? defaultHours,
                     prerequisiteIDs: resolvedPrereqsByIndex[index],
                     isMilestone: draft.isMilestone ?? (tier == .frontier),
+                    isDirectionApex: draft.isDirectionApex,
+                    apexOpenProblemHint: draft.apexOpenProblemHint,
+                    milestoneEpitaph: draft.milestoneEpitaph,
                     customOrder: draft.customOrder
                 )
             )
@@ -930,6 +954,11 @@ public struct TechTreeOutlineImporter: Sendable {
         let tierRaw: String?
         let stageRaw: String?
         let subjectRaw: String?
+        let disciplineCode: String?
+        let firstLevelDiscipline: String?
+        let researchDirection: String?
+        let primaryTextbookCN: String?
+        let primaryTextbookGlobal: String?
         let roleRaw: String?
         let summary: String
         let concepts: [String]
@@ -938,6 +967,9 @@ public struct TechTreeOutlineImporter: Sendable {
         let implicitParentDraftIndex: Int?
         let depthHint: Int
         let isMilestone: Bool?
+        let isDirectionApex: Bool
+        let apexOpenProblemHint: String
+        let milestoneEpitaph: String
         let customOrder: Int
 
         init(
@@ -949,6 +981,11 @@ public struct TechTreeOutlineImporter: Sendable {
             tierRaw: String?,
             stageRaw: String? = nil,
             subjectRaw: String? = nil,
+            disciplineCode: String? = nil,
+            firstLevelDiscipline: String? = nil,
+            researchDirection: String? = nil,
+            primaryTextbookCN: String? = nil,
+            primaryTextbookGlobal: String? = nil,
             roleRaw: String? = nil,
             summary: String,
             concepts: [String],
@@ -957,6 +994,9 @@ public struct TechTreeOutlineImporter: Sendable {
             implicitParentDraftIndex: Int?,
             depthHint: Int,
             isMilestone: Bool?,
+            isDirectionApex: Bool = false,
+            apexOpenProblemHint: String = "",
+            milestoneEpitaph: String = "",
             customOrder: Int
         ) {
             self.lineNumber = lineNumber
@@ -967,6 +1007,11 @@ public struct TechTreeOutlineImporter: Sendable {
             self.tierRaw = tierRaw
             self.stageRaw = stageRaw
             self.subjectRaw = subjectRaw
+            self.disciplineCode = disciplineCode
+            self.firstLevelDiscipline = firstLevelDiscipline
+            self.researchDirection = researchDirection
+            self.primaryTextbookCN = primaryTextbookCN
+            self.primaryTextbookGlobal = primaryTextbookGlobal
             self.roleRaw = roleRaw
             self.summary = summary
             self.concepts = concepts
@@ -975,6 +1020,9 @@ public struct TechTreeOutlineImporter: Sendable {
             self.implicitParentDraftIndex = implicitParentDraftIndex
             self.depthHint = depthHint
             self.isMilestone = isMilestone
+            self.isDirectionApex = isDirectionApex
+            self.apexOpenProblemHint = apexOpenProblemHint
+            self.milestoneEpitaph = milestoneEpitaph
             self.customOrder = customOrder
         }
     }
@@ -1122,10 +1170,9 @@ public struct TechTreeOutlineImporter: Sendable {
             return .highSchool
         case "undergraduate", "undergrad", "college", "本科", "大学":
             return .undergraduate
-        case "graduate", "graduateresearch", "graduate_research", "research", "研博", "硕士", "博士":
+        case "graduate", "graduateresearch", "graduate_research", "research", "研博", "硕士", "博士", "硕博专著",
+             "frontier_horizon", "horizon", "frontierhorizon", "已知边界", "最外层":
             return .graduateResearch
-        case "frontier_horizon", "horizon", "frontierhorizon", "已知边界", "最外层":
-            return .frontierHorizon
         default:
             return nil
         }

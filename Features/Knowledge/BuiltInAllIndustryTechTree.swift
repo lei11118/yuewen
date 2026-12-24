@@ -35,10 +35,10 @@ public struct BuiltInTechTreeStatistics: Equatable, Hashable, Sendable {
     }
 }
 
-/// 人类全学段教科书知识星云 v2（从 `Fixtures/yuewen_textbook_cloud_v2.json` 极速解码加载，内置应急兜底）。
-/// - 覆盖 9 大跨学科领域、6 阶真实教育学段（小学筑基至人类已知最外层边界）、362 个细粒度课程分类节点、2,600+ 教科书知识点星粒；
-/// - 严格保留全部 199 个 v1 经典节点 ID，兼容既有进度存档；
-/// - 显式标注国内 K-12 统考主科、选考文化科与素养拓展，保证国内学段主科认领零误点亮；
+/// 人类可授全学科知识星云 v3（从 `Fixtures/yuewen_textbook_cloud_v3.json` 极速解码加载，内置应急兜底）。
+/// - 统筹 UNESCO ISCED-F 2013 × 国家 14 学科门类，覆盖小学至硕博专著 5 阶真实可教教材体系；
+/// - 每门课程均锚定国内外权威双轨出版教材与真实章回单元，零虚构边界、零模板拼接；
+/// - 严格保留国内 K-12 统考主科、选考文化科与素养拓展闭包；
 /// - 100% 通过 `TechTreeGraph.validateDAG(mode: .builtInStrict)` 与单一弱连通分量校验。
 public enum BuiltInAllIndustryTechTree: Sendable {
     public static let graphID = "yuewen.builtin.all_industry.v1"
@@ -57,20 +57,21 @@ public enum BuiltInAllIndustryTechTree: Sendable {
     public static func buildGraph() -> TechTreeGraph {
         if let payload = loadBundledCatalogPayload(), !payload.nodes.isEmpty {
             let totalUnits = payload.nodes.reduce(0) { $0 + $1.resolvedKnowledgeUnits.count }
+            let totalDirs = Set(payload.nodes.filter { $0.stage >= .undergraduate }.map { "\($0.domain.rawValue)::\($0.researchDirection)" }).count
             return TechTreeGraph(
                 id: graphID,
-                title: payload.title ?? "人类全教科书知识星云 · 升级图谱",
-                subtitle: "9 大领域 · 6 阶学段 · \(payload.nodes.count) 分类 / \(totalUnits) 知识点",
+                title: payload.title ?? "人类可授全学科知识星云",
+                subtitle: "9 大星域 · \(max(1, totalDirs)) 研究方向 · \(payload.nodes.count) 门课程 / \(totalUnits) 教材单元",
                 sourceFormat: "built-in",
-                revision: max(2, payload.revision ?? 2),
+                revision: max(3, payload.revision ?? 3),
                 nodes: payload.nodes,
                 createdAt: Date(timeIntervalSince1970: 1_735_689_600)
             )
         }
         return TechTreeGraph(
             id: graphID,
-            title: "人类全教科书知识星云（最小应急回退）",
-            subtitle: "未能定位 yuewen_textbook_cloud_v2.json 时启用应急锚点图谱",
+            title: "人类可授全学科知识星云（最小应急回退）",
+            subtitle: "未能定位 yuewen_textbook_cloud_v3.json 时启用应急锚点图谱",
             sourceFormat: "built-in-fallback",
             revision: 1,
             nodes: emergencyFallbackNodes(),
@@ -142,11 +143,11 @@ public enum BuiltInAllIndustryTechTree: Sendable {
 
         var seenPaths = Set<String>()
         for bundle in bundles {
-            if let u1 = bundle.url(forResource: "yuewen_textbook_cloud_v2", withExtension: "json", subdirectory: "Fixtures"),
+            if let u1 = bundle.url(forResource: "yuewen_textbook_cloud_v3", withExtension: "json", subdirectory: "Fixtures"),
                seenPaths.insert(u1.path).inserted {
                 candidates.append(u1)
             }
-            if let u2 = bundle.url(forResource: "yuewen_textbook_cloud_v2", withExtension: "json"),
+            if let u2 = bundle.url(forResource: "yuewen_textbook_cloud_v3", withExtension: "json"),
                seenPaths.insert(u2.path).inserted {
                 candidates.append(u2)
             }
@@ -158,7 +159,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures", isDirectory: true)
-            .appendingPathComponent("yuewen_textbook_cloud_v2.json")
+            .appendingPathComponent("yuewen_textbook_cloud_v3.json")
         if seenPaths.insert(sourceURL.path).inserted {
             candidates.append(sourceURL)
         }
@@ -175,6 +176,11 @@ public enum BuiltInAllIndustryTechTree: Sendable {
                 tier: .literacy,
                 stage: .elementary,
                 subjectTag: "数学",
+                disciplineCode: "K12-MATH",
+                firstLevelDiscipline: "数学",
+                researchDirection: "小学基础 · 义务教育课程",
+                primaryTextbookCN: "人教版《小学数学》1–4年级",
+                primaryTextbookGlobal: "Singapore Primary Math 1–4",
                 curriculumRole: .nationalExamCore,
                 knowledgeUnits: [
                     TechTreeKnowledgeUnit(id: "fnd.k6_arithmetic.u1", title: "整数加减乘除竖式与四则混合运算律", textbookRef: "人教版小学数学 · 数与代数", xp: 15),
@@ -184,20 +190,27 @@ public enum BuiltInAllIndustryTechTree: Sendable {
                 prerequisiteIDs: []
             ),
             TechTreeNode(
-                id: "fnd.horizon_unity",
-                title: "数学物理哲学统一理论边界",
-                subtitle: "Horizon: Foundations of Formal Reality",
+                id: "fnd.functional_analysis",
+                title: "泛函分析与算子谱理论",
+                subtitle: "Functional Analysis & Operator Theory",
                 domain: .foundations,
                 tier: .frontier,
-                stage: .frontierHorizon,
-                subjectTag: "基础学科",
+                stage: .graduateResearch,
+                subjectTag: "数学",
+                disciplineCode: "0701",
+                firstLevelDiscipline: "数学",
+                researchDirection: "分析与偏微分方程",
+                primaryTextbookCN: "张恭庆《泛函分析讲义》",
+                primaryTextbookGlobal: "Rudin《Functional Analysis》",
                 curriculumRole: .higherEducation,
                 knowledgeUnits: [
-                    TechTreeKnowledgeUnit(id: "fnd.horizon_unity.u1", title: "朗兰兹纲领、同伦类型论与形式化数学验证前沿", textbookRef: "当代数学哲学前沿", xp: 44)
+                    TechTreeKnowledgeUnit(id: "fnd.functional_analysis.u1", title: "Banach 空间与 Hahn-Banach 延拓定理", textbookRef: "张恭庆《泛函分析讲义》Ch.2", xp: 30)
                 ],
                 estimatedHours: 48,
                 prerequisiteIDs: ["fnd.k6_arithmetic"],
-                isMilestone: true
+                isMilestone: true,
+                isDirectionApex: true,
+                apexOpenProblemHint: "非线性无界算子动力学系统整体正则估计"
             )
         ]
     }

@@ -430,11 +430,13 @@ final class YuewenUITests: XCTestCase {
             defaultLens.tap()
         }
 
-        // 领域过滤 + 打开计算星点 + 逐条勾选教科书知识点打卡得 XP
+        // 领域过滤 + 研究方向细分筛条 + 打开计算星点 + 验证国内外双轨教材与逐条打卡
         let computingDomain = app.buttons["techtree.domain.computing_ai"]
         if computingDomain.waitForExistence(timeout: 3.0) {
             computingDomain.tap()
-            Thread.sleep(forTimeInterval: 0.55)
+            let allDirectionsBtn = app.buttons["techtree.directionFilter.all"]
+            XCTAssertTrue(allDirectionsBtn.waitForExistence(timeout: 3.0), "Research direction ribbon must appear after domain filter selection")
+            Thread.sleep(forTimeInterval: 0.45)
         }
 
         let targetNodeBtn = app.buttons["techtree.node.cmp.k6_digital_spark"]
@@ -448,6 +450,8 @@ final class YuewenUITests: XCTestCase {
 
         let drawer = app.descendants(matching: .any)["techtree.detailDrawer"].firstMatch
         XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Node detail drawer must open")
+        let textbooksCard = app.descendants(matching: .any)["techtree.detail.textbooksCard"].firstMatch
+        XCTAssertTrue(textbooksCard.waitForExistence(timeout: 3.0), "Dual CN/Global classic textbooks card must appear in node detail drawer")
 
         let firstUnitBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.unit.'")).firstMatch
         if firstUnitBtn.waitForExistence(timeout: 3.0) {
@@ -511,7 +515,7 @@ final class YuewenUITests: XCTestCase {
     }
 
     @MainActor
-    func testTechTreeFrontierHorizonAscensionCeremony() throws {
+    func testTechTreeAllTeachableCanonCompletionCeremony() throws {
         let app = launchApp(arguments: ["-YUEWEN_SCENE_TECHTREE_NEAR_COMPLETE"])
 
         let atlas = app.descendants(matching: .any)["techtree.atlas"].firstMatch
@@ -519,19 +523,20 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.65)
 
         let quickQuest = app.buttons["techtree.quickQuestBtn"]
-        XCTAssertTrue(quickQuest.waitForExistence(timeout: 5.0), "Final frontier horizon quest button must appear")
+        XCTAssertTrue(quickQuest.waitForExistence(timeout: 5.0), "Final direction apex quest button must appear")
         quickQuest.tap()
 
         let masterBtn = app.buttons["techtree.status.mastered"]
-        XCTAssertTrue(masterBtn.waitForExistence(timeout: 4.0), "Final horizon drawer must open")
+        XCTAssertTrue(masterBtn.waitForExistence(timeout: 4.0), "Final apex node drawer must open")
         masterBtn.tap()
 
-        let ceremony = app.descendants(matching: .any)["techtree.frontierAscensionOverlay"].firstMatch
-        XCTAssertTrue(ceremony.waitForExistence(timeout: 5.0), "Conquering all categories must trigger Uncharted Frontier ceremony")
-        Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "13b_tech_tree_uncharted_frontier")
+        let ceremony = app.descendants(matching: .any)["techtree.canonCompendiumOverlay"].firstMatch
+        XCTAssertTrue(ceremony.waitForExistence(timeout: 5.0), "Completing all teachable textbooks must present 已修毕人类可授之学 compendium")
+        XCTAssertTrue(app.staticTexts["已修毕人类可授之学"].exists, "Compendium title must show 已修毕人类可授之学")
+        Thread.sleep(forTimeInterval: 0.5)
+        attachScreenshot(named: "13b_tech_tree_human_canon_summit")
 
-        let closeCeremony = app.buttons["techtree.frontierAscension.closeBtn"]
+        let closeCeremony = app.buttons["techtree.canonCompendium.closeBtn"]
         XCTAssertTrue(closeCeremony.waitForExistence(timeout: 3.0))
         closeCeremony.tap()
     }

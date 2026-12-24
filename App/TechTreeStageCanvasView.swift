@@ -10,6 +10,7 @@ public struct StarCloudRenderCache: Equatable, Sendable {
     public let totalUnitsByID: [String: Int]
     public let degreeStatsByID: [String: (inDeg: Int, outDeg: Int, crossDomainLinks: Int)]
     public let retentionByID: [String: Double]
+    public let completedDirectionIDs: Set<String>
     public let subgraphIDs: Set<String>?
     public let searchMatchedNodeIDs: Set<String>
     public let searchMatchedUnitIDs: Set<String>
@@ -19,6 +20,7 @@ public struct StarCloudRenderCache: Equatable, Sendable {
             && lhs.statusByID == rhs.statusByID
             && lhs.doneUnitsByID == rhs.doneUnitsByID
             && lhs.totalUnitsByID == rhs.totalUnitsByID
+            && lhs.completedDirectionIDs == rhs.completedDirectionIDs
             && lhs.subgraphIDs == rhs.subgraphIDs
             && lhs.searchMatchedNodeIDs == rhs.searchMatchedNodeIDs
             && lhs.searchMatchedUnitIDs == rhs.searchMatchedUnitIDs
@@ -39,6 +41,7 @@ public struct StarCloudRenderCache: Equatable, Sendable {
         var doneUnitsByID: [String: Int] = [:]
         var totalUnitsByID: [String: Int] = [:]
         var retentionByID: [String: Double] = [:]
+        var dirCounters: [String: (total: Int, mastered: Int, apexCount: Int, apexDone: Int)] = [:]
 
         statusByID.reserveCapacity(graph.nodes.count)
         doneUnitsByID.reserveCapacity(graph.nodes.count)
@@ -61,7 +64,26 @@ public struct StarCloudRenderCache: Equatable, Sendable {
                 doneUnitsByID[node.id] = (progress.completedUnitIDsByNode[node.id] ?? []).intersection(valid).count
             }
             retentionByID[node.id] = progress.retentionScore(for: node.id, now: now)
+
+            if node.stage >= .undergraduate {
+                let dirID = "\(node.domain.rawValue)::\(node.researchDirection)"
+                var agg = dirCounters[dirID] ?? (0, 0, 0, 0)
+                agg.total += 1
+                if status == .mastered { agg.mastered += 1 }
+                if node.isDirectionApex {
+                    agg.apexCount += 1
+                    if status == .mastered { agg.apexDone += 1 }
+                }
+                dirCounters[dirID] = agg
+            }
         }
+
+        let completedDirections = Set(dirCounters.compactMap { key, agg -> String? in
+            guard agg.total > 0, agg.mastered == agg.total, (agg.apexCount == 0 || agg.apexDone >= agg.apexCount) else {
+                return nil
+            }
+            return key
+        })
 
         let subgraphIDs: Set<String>?
         if let focusedNodeID, let depth = localGraphDepth, depth > 0 {
@@ -87,6 +109,7 @@ public struct StarCloudRenderCache: Equatable, Sendable {
             totalUnitsByID: totalUnitsByID,
             degreeStatsByID: degreeStats,
             retentionByID: retentionByID,
+            completedDirectionIDs: completedDirections,
             subgraphIDs: subgraphIDs,
             searchMatchedNodeIDs: matchedNodes,
             searchMatchedUnitIDs: matchedUnits
@@ -107,9 +130,44 @@ public struct StarCloudStageCanvasView: View {
     public let highlightedDescendants: Set<String>
     public let domainFilter: TechTreeDomain?
     public let stageFilter: TechTreeTextbookStage?
+    public let directionFilter: String?
     public let lens: TechTreeAtlasLens
     public let isAllKnowledgeConquered: Bool
     public let isDark: Bool
+
+    public init(
+        camera: StarCloudViewportCamera,
+        snapshot: TechTreeLayoutSnapshot,
+        cache: StarCloudRenderCache,
+        customUnitsByNode: [String: [TechTreeKnowledgeUnit]],
+        completedUnitIDsByNode: [String: Set<String>],
+        bookmarkedGoalIDs: Set<String>,
+        focusedNodeID: String?,
+        highlightedAncestors: Set<String>,
+        highlightedDescendants: Set<String>,
+        domainFilter: TechTreeDomain?,
+        stageFilter: TechTreeTextbookStage?,
+        directionFilter: String? = nil,
+        lens: TechTreeAtlasLens,
+        isAllKnowledgeConquered: Bool,
+        isDark: Bool
+    ) {
+        self.camera = camera
+        self.snapshot = snapshot
+        self.cache = cache
+        self.customUnitsByNode = customUnitsByNode
+        self.completedUnitIDsByNode = completedUnitIDsByNode
+        self.bookmarkedGoalIDs = bookmarkedGoalIDs
+        self.focusedNodeID = focusedNodeID
+        self.highlightedAncestors = highlightedAncestors
+        self.highlightedDescendants = highlightedDescendants
+        self.domainFilter = domainFilter
+        self.stageFilter = stageFilter
+        self.directionFilter = directionFilter
+        self.lens = lens
+        self.isAllKnowledgeConquered = isAllKnowledgeConquered
+        self.isDark = isDark
+    }
 
     private static let dustStarsNear: [(x: CGFloat, y: CGFloat, r: CGFloat, op: Double, warm: Bool)] = (0..<56).map { idx in
         let a = Double(idx * 137 + 19)
@@ -133,7 +191,7 @@ public struct StarCloudStageCanvasView: View {
 
     private var needsContinuousAnimation: Bool {
         focusedNodeID != nil
-            || !camera.ripples.isEmpty
+            || camera.hasActiveEffects
             || lens == .questFrontier
             || cache.statusByID.values.contains(.inProgress)
     }
@@ -141,20 +199,21 @@ public struct StarCloudStageCanvasView: View {
     public var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !needsContinuousAnimation)) { timeline in
             Canvas(rendersAsynchronously: false) { context, size in
-                let timePhase = timeline.date.timeIntervalSinceReferenceDate
+                let _ = timeline.date
+                let nowMediaTime = CACurrentMediaTime()
                 if snapshot.direction == .concentricCloud {
-                    drawConcentricCloud(context: &context, size: size, timePhase: timePhase)
+                    drawConcentricCloud(context: &context, size: size, mediaTime: nowMediaTime)
                 } else {
-                    drawLinearDAG(context: &context, size: size, timePhase: timePhase)
+                    drawLinearDAG(context: &context, size: size, mediaTime: nowMediaTime)
                 }
             }
         }
         .allowsHitTesting(false)
     }
 
-    // MARK: - 同心知识星云渲染（4 级光学 LOD + 视口裁剪 + 双层视差星尘 + 光子流脉冲）
+    // MARK: - 同心知识星云渲染（3 级光学 LOD + 512pt 栅格视口裁剪 + 研究方向星座 + 峰顶信标光锥）
 
-    private func drawConcentricCloud(context: inout GraphicsContext, size: CGSize, timePhase: TimeInterval) {
+    private func drawConcentricCloud(context: inout GraphicsContext, size: CGSize, mediaTime: TimeInterval) {
         let zoom = camera.zoomScale
         let pan = camera.panOffset
         let visWorld = camera.visibleWorldRect(for: size, screenMargin: 130)
@@ -219,7 +278,119 @@ public struct StarCloudStageCanvasView: View {
                 }
             }
 
-            // 0C. 6 阶真实教科书学段圆环与最外层已知边界光晕（Aurora）
+            // 0B-2. 研究方向星座切片晕带 + 方向界标铭文 + 永久「峰顶信标光锥」
+            for cluster in snapshot.directionClusters {
+                let isDirMatch = (directionFilter == nil || directionFilter == cluster.researchDirection)
+                let isExplicitFocusDir = (directionFilter == cluster.researchDirection)
+                let isCompletedDir = cache.completedDirectionIDs.contains(cluster.id) || isAllKnowledgeConquered
+                let dirAccent = Color(hexString: cluster.domain.accentHex)
+
+                if zoom >= 0.20 && (isExplicitFocusDir || isCompletedDir || directionFilter == nil) {
+                    let rInner = max(20, cluster.innerRadius * zoom)
+                    let rOuter = max(rInner + 12, cluster.outerRadius * zoom)
+                    var arcBand = Path()
+                    arcBand.addArc(
+                        center: centerScreen,
+                        radius: rOuter,
+                        startAngle: .radians(cluster.startAngleRadians),
+                        endAngle: .radians(cluster.endAngleRadians),
+                        clockwise: false
+                    )
+                    arcBand.addArc(
+                        center: centerScreen,
+                        radius: rInner,
+                        startAngle: .radians(cluster.endAngleRadians),
+                        endAngle: .radians(cluster.startAngleRadians),
+                        clockwise: true
+                    )
+                    arcBand.closeSubpath()
+
+                    let bandFillOpacity: Double = isExplicitFocusDir ? 0.14 : (isCompletedDir ? 0.11 : (isDirMatch ? 0.032 : 0.008))
+                    context.fill(arcBand, with: .color(dirAccent.opacity(bandFillOpacity)))
+                    if isExplicitFocusDir || isCompletedDir {
+                        context.stroke(
+                            arcBand,
+                            with: .color((isCompletedDir ? Color(hexString: "#FACC15") : dirAccent).opacity(0.45)),
+                            lineWidth: isExplicitFocusDir ? 1.3 : 0.9
+                        )
+                    }
+                }
+
+                // 永久「峰顶信标光锥」：凡已修毕方向全部可教教材，向星云外缘永久投射锥形灯塔光束
+                if isCompletedDir {
+                    let coneRInner = max(24, (cluster.outerRadius - 12) * zoom)
+                    let coneROuter = outerScreenR + max(48, 92 * zoom)
+                    let midAng = cluster.midAngleRadians
+                    let halfSpread = max(0.024, (cluster.endAngleRadians - cluster.startAngleRadians) * 0.42)
+                    let pTipLeft = CGPoint(
+                        x: centerScreen.x + cos(midAng - halfSpread * 0.3) * coneRInner,
+                        y: centerScreen.y + sin(midAng - halfSpread * 0.3) * coneRInner
+                    )
+                    let pFarLeft = CGPoint(
+                        x: centerScreen.x + cos(midAng - halfSpread * 1.15) * coneROuter,
+                        y: centerScreen.y + sin(midAng - halfSpread * 1.15) * coneROuter
+                    )
+                    let pFarRight = CGPoint(
+                        x: centerScreen.x + cos(midAng + halfSpread * 1.15) * coneROuter,
+                        y: centerScreen.y + sin(midAng + halfSpread * 1.15) * coneROuter
+                    )
+                    let pTipRight = CGPoint(
+                        x: centerScreen.x + cos(midAng + halfSpread * 0.3) * coneRInner,
+                        y: centerScreen.y + sin(midAng + halfSpread * 0.3) * coneRInner
+                    )
+
+                    var cone = Path()
+                    cone.move(to: pTipLeft)
+                    cone.addLine(to: pFarLeft)
+                    cone.addArc(
+                        center: centerScreen,
+                        radius: coneROuter,
+                        startAngle: .radians(midAng - halfSpread * 1.15),
+                        endAngle: .radians(midAng + halfSpread * 1.15),
+                        clockwise: false
+                    )
+                    cone.addLine(to: pTipRight)
+                    cone.closeSubpath()
+
+                    context.fill(
+                        cone,
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                Color(hexString: "#FACC15").opacity(0.32),
+                                dirAccent.opacity(0.14),
+                                .clear
+                            ]),
+                            center: CGPoint(
+                                x: centerScreen.x + cos(midAng) * coneRInner,
+                                y: centerScreen.y + sin(midAng) * coneRInner
+                            ),
+                            startRadius: 2,
+                            endRadius: max(30, coneROuter - coneRInner)
+                        )
+                    )
+                }
+
+                // 在 0.26..0.92 缩放段绘制 59 枚研究方向星座短铭文
+                if zoom >= 0.26 && zoom < 0.92 && (isDirMatch || isCompletedDir) {
+                    let midAng = cluster.midAngleRadians
+                    let tagR = (cluster.outerRadius + 14) * zoom
+                    let tagPt = CGPoint(
+                        x: centerScreen.x + cos(midAng) * tagR,
+                        y: centerScreen.y + sin(midAng) * tagR
+                    )
+                    if CGRect(origin: .zero, size: size).insetBy(dx: -70, dy: -36).contains(tagPt) {
+                        let shortDir = cluster.researchDirection.count > 9
+                            ? String(cluster.researchDirection.prefix(8)) + "…"
+                            : cluster.researchDirection
+                        let dirLabel = Text(isCompletedDir ? "★ \(shortDir)" : shortDir)
+                            .font(.system(size: max(8.0, min(10.5, 9.2 * sqrt(zoom * 1.9))), weight: isExplicitFocusDir || isCompletedDir ? .bold : .medium, design: .rounded))
+                            .foregroundStyle((isCompletedDir ? Color(hexString: "#FDE68A") : dirAccent).opacity(isExplicitFocusDir ? 0.95 : 0.72))
+                        context.draw(dirLabel, at: tagPt, anchor: .center)
+                    }
+                }
+            }
+
+            // 0C. 5 阶真实教科书学段圆环与最外层可授学边界环
             let horizonColor = isAllKnowledgeConquered ? Color(hexString: "#FACC15") : Color(hexString: "#E67E37")
             for ring in snapshot.concentricRings {
                 let rScreen = ring.radius * zoom
@@ -256,14 +427,14 @@ public struct StarCloudStageCanvasView: View {
                 }
             }
 
-            // 最外层「未至区域边界环」
+            // 最外层「人类可授之学外沿边界环」
             let horizonOuterRect = CGRect(
                 x: centerScreen.x - outerScreenR,
                 y: centerScreen.y - outerScreenR,
                 width: outerScreenR * 2,
                 height: outerScreenR * 2
             )
-            let breath = isAllKnowledgeConquered ? (0.45 + 0.35 * sin(timePhase * 2.2)) : 0.32
+            let breath = isAllKnowledgeConquered ? (0.45 + 0.35 * sin(mediaTime * 2.2)) : 0.32
             context.stroke(
                 Path(ellipseIn: horizonOuterRect),
                 with: .color(horizonColor.opacity(breath)),
@@ -273,14 +444,9 @@ public struct StarCloudStageCanvasView: View {
 
         // 1. 视口裁剪后绘制依赖星轨与脉冲光子流
         let focus = focusedNodeID
-        for edge in snapshot.edgeLayouts {
-            let minX = min(edge.fromPoint.x, edge.toPoint.x) - 55
-            let maxX = max(edge.fromPoint.x, edge.toPoint.x) + 55
-            let minY = min(edge.fromPoint.y, edge.toPoint.y) - 55
-            let maxY = max(edge.fromPoint.y, edge.toPoint.y) + 55
-            guard maxX >= visWorld.minX, minX <= visWorld.maxX, maxY >= visWorld.minY, minY <= visWorld.maxY else {
-                continue
-            }
+        let visibleEdgeIndices = snapshot.visibleEdgeIndices(in: visWorld, margin: 55)
+        for eIdx in visibleEdgeIndices {
+            let edge = snapshot.edgeLayouts[eIdx]
 
             let isLocalVisible = cache.subgraphIDs.map { $0.contains(edge.fromID) && $0.contains(edge.toID) } ?? true
             let isAncestorEdge = (focus != nil) && (edge.toID == focus || (highlightedAncestors.contains(edge.fromID) && highlightedAncestors.contains(edge.toID)))
@@ -290,6 +456,8 @@ public struct StarCloudStageCanvasView: View {
             let toNode = cache.nodesByID[edge.toID]
             let matchesDomain = domainFilter == nil || fromNode?.domain == domainFilter || toNode?.domain == domainFilter
             let matchesStage = stageFilter == nil || fromNode?.stage == stageFilter || toNode?.stage == stageFilter
+            let matchesDirection = directionFilter == nil || fromNode?.researchDirection == directionFilter || toNode?.researchDirection == directionFilter
+            let matchesAllFilters = matchesDomain && matchesStage && matchesDirection
 
             let fromStatus = cache.statusByID[edge.fromID] ?? .locked
             let toStatus = cache.statusByID[edge.toID] ?? .locked
@@ -310,18 +478,18 @@ public struct StarCloudStageCanvasView: View {
                 lineWidth = 2.0
             } else if lens == .crossDomainHub && edge.isCrossDomain {
                 edgeColor = Color(hexString: "#FACC15")
-                lineOpacity = matchesDomain && matchesStage ? 0.68 : 0.10
+                lineOpacity = matchesAllFilters ? 0.68 : 0.10
                 lineWidth = 1.45
             } else if lens == .questFrontier && (toStatus == .available || toStatus == .inProgress) {
                 edgeColor = Color(hexString: "#F59E3F")
-                lineOpacity = matchesDomain && matchesStage ? 0.56 : 0.08
+                lineOpacity = matchesAllFilters ? 0.56 : 0.08
                 lineWidth = 1.25
             } else if fromStatus == .mastered && toStatus == .mastered {
                 edgeColor = Color(hexString: "#3ECF8E")
-                lineOpacity = matchesDomain && matchesStage ? 0.34 : 0.05
+                lineOpacity = matchesAllFilters ? 0.34 : 0.05
                 lineWidth = 1.1
-            } else if !(matchesDomain && matchesStage) {
-                lineOpacity = 0.035
+            } else if !matchesAllFilters {
+                lineOpacity = 0.03
             } else if edge.isCrossDomain {
                 lineOpacity = 0.18
             }
@@ -340,7 +508,7 @@ public struct StarCloudStageCanvasView: View {
             let shouldPulse = isLocalVisible && (isAncestorEdge || isDescendantEdge || (lens == .questFrontier && toStatus == .inProgress) || (toStatus == .inProgress && fromStatus == .mastered))
             if shouldPulse {
                 let speed = isAncestorEdge || isDescendantEdge ? 0.58 : 0.35
-                let rawT = (timePhase * speed + Double(abs(edge.id.hashValue % 97)) * 0.013)
+                let rawT = (mediaTime * speed + Double(abs(edge.id.hashValue % 97)) * 0.013)
                 let t = rawT - floor(rawT)
                 let photonPt = cubicBezierPoint(p0: p0, c1: c1, c2: c2, p1: p1, t: CGFloat(t))
                 let photonRect = CGRect(x: photonPt.x - 2.6, y: photonPt.y - 2.6, width: 5.2, height: 5.2)
@@ -353,14 +521,10 @@ public struct StarCloudStageCanvasView: View {
             }
         }
 
-        // 2. 光学分层绘制 2,605+ 卫星微知识星粒 + 362 主课程星标
-        // LOD 阶段阈值：
-        // 0 (<0.34): 星座微尘（卫星仅绘微小光点，不绘名称）
-        // 1 (0.34..<0.72): 里程碑/主枢纽出名，卫星明显成团
-        // 2 (0.72..<1.12): 全部可见课程出名与进度徽章
-        // 3 (>=1.12 或当前聚焦星): 卫星展开直击交互态，显示连线、对勾状态与单元短标题
-        for nl in snapshot.nodeLayouts {
-            guard visWorld.insetBy(dx: -85, dy: -85).contains(nl.position) else { continue }
+        // 2. 光学分层 + 512pt 空间哈希栅格裁剪绘制 486 主课程星标与 2,783+ 卫星微知识点星粒
+        let visibleNodeIndices = snapshot.visibleNodeIndices(in: visWorld.insetBy(dx: -85, dy: -85))
+        for nIdx in visibleNodeIndices {
+            let nl = snapshot.nodeLayouts[nIdx]
             guard let node = cache.nodesByID[nl.nodeID] else { continue }
 
             let status = cache.statusByID[nl.nodeID] ?? .locked
@@ -371,23 +535,26 @@ public struct StarCloudStageCanvasView: View {
             let isLocalVisible = cache.subgraphIDs?.contains(nl.nodeID) ?? true
             let matchesDomain = domainFilter == nil || node.domain == domainFilter
             let matchesStage = stageFilter == nil || node.stage == stageFilter
+            let matchesDirection = directionFilter == nil || node.researchDirection == directionFilter
+            let matchesFilters = matchesDomain && matchesStage && matchesDirection
 
             var starOpacity: Double = 1.0
             if !isLocalVisible {
                 starOpacity = 0.08
-            } else if !(matchesDomain && matchesStage) && !isFocused && !isMatchedSearch {
-                starOpacity = 0.14
+            } else if !matchesFilters && !isFocused && !isMatchedSearch {
+                starOpacity = 0.12
             } else if !cache.searchMatchedNodeIDs.isEmpty && !isMatchedSearch && !isFocused {
                 starOpacity = 0.25
             }
 
             let starColor = resolvedStarColor(for: node, status: status)
             let screenPt = toScreen(nl.position)
-            let starRadius = max(3.0, min(14.5, (node.isMilestone ? 7.8 : 5.4) * sqrt(max(0.28, zoom)) * (isFocused ? 1.25 : 1.0)))
+            let starRadius = max(3.0, min(14.5, ((node.isMilestone || node.isDirectionApex) ? 7.8 : 5.4) * sqrt(max(0.28, zoom)) * (isFocused ? 1.25 : 1.0)))
 
-            // 2A. 绘制该课程所属微知识点卫星星粒（黄金角螺旋簇）
+            // 2A. 绘制该课程所属微知识点卫星星粒（缩放 < 0.36 时跳过全量遍历以保 120Hz 流畅度）
             let showInteractiveSatellites = isFocused || zoom >= 1.05
-            if let sats = snapshot.satelliteUnitsByNode[nl.nodeID], !sats.isEmpty {
+            let shouldDrawSatellites = showInteractiveSatellites || zoom >= 0.36 || isMatchedSearch
+            if shouldDrawSatellites, let sats = snapshot.satelliteUnitsByNode[nl.nodeID], !sats.isEmpty {
                 let completedSet = completedUnitIDsByNode[nl.nodeID] ?? []
                 for sat in sats {
                     let satScreen = toScreen(sat.worldPosition)
@@ -492,8 +659,18 @@ public struct StarCloudStageCanvasView: View {
                 context.stroke(progArc, with: .color(Color(hexString: "#F59E3F").opacity(0.95 * starOpacity)), lineWidth: 1.6)
             }
 
-            // 里程碑十字星芒 / 已收藏星标冠冕
-            if node.isMilestone && starOpacity > 0.3 {
+            // 里程碑十字星芒 / 研究方向顶点菱冠 / 已收藏星标冠冕
+            if node.isDirectionApex && starOpacity > 0.3 {
+                let dR = starRadius * 1.9
+                var diamond = Path()
+                diamond.move(to: CGPoint(x: screenPt.x, y: screenPt.y - dR))
+                diamond.addLine(to: CGPoint(x: screenPt.x + dR, y: screenPt.y))
+                diamond.addLine(to: CGPoint(x: screenPt.x, y: screenPt.y + dR))
+                diamond.addLine(to: CGPoint(x: screenPt.x - dR, y: screenPt.y))
+                diamond.closeSubpath()
+                let apexTone = (status == .mastered) ? Color(hexString: "#FACC15") : Color.white
+                context.stroke(diamond, with: .color(apexTone.opacity((status == .mastered ? 0.92 : 0.48) * starOpacity)), lineWidth: status == .mastered ? 1.3 : 0.9)
+            } else if node.isMilestone && starOpacity > 0.3 {
                 let span = starRadius * 1.65
                 var cross = Path()
                 cross.move(to: CGPoint(x: screenPt.x - span, y: screenPt.y))
@@ -513,7 +690,7 @@ public struct StarCloudStageCanvasView: View {
                 || highlightedAncestors.contains(nl.nodeID)
                 || highlightedDescendants.contains(nl.nodeID)
                 || (zoom >= 0.68 && starOpacity > 0.35)
-                || (zoom >= 0.36 && (node.isMilestone || node.stage == .frontierHorizon || lens == .questFrontier && status == .available) && starOpacity > 0.45)
+                || (zoom >= 0.36 && (node.isMilestone || node.isDirectionApex || lens == .questFrontier && status == .available) && starOpacity > 0.45)
 
             if showTitle {
                 let maxChars = isFocused ? 20 : (zoom >= 1.1 ? 16 : 11)
@@ -521,19 +698,19 @@ public struct StarCloudStageCanvasView: View {
                 let labelPt = CGPoint(x: screenPt.x, y: screenPt.y + starRadius + 5.5)
                 let isBright = isFocused || isMatchedSearch || status != .locked
                 let text = Text(shortTitle)
-                    .font(.system(size: isFocused ? 11.0 : (zoom >= 0.9 ? 10.0 : 9.0), weight: isFocused || node.isMilestone ? .bold : .medium, design: .rounded))
+                    .font(.system(size: isFocused ? 11.0 : (zoom >= 0.9 ? 10.0 : 9.0), weight: isFocused || node.isMilestone || node.isDirectionApex ? .bold : .medium, design: .rounded))
                     .foregroundStyle((isMatchedSearch ? Color(hexString: "#FDE68A") : (isBright ? Color.white : Color.white.opacity(0.62))).opacity(starOpacity))
                 context.draw(text, at: labelPt, anchor: .top)
             }
         }
 
-        // 3. 点击与突破解锁瞬时冲击波纹 & 粒子星爆
-        drawRipples(context: &context, toScreen: toScreen, currentMediaTime: CACurrentMediaTime())
+        // 3. 四重专属突破 GPU 特效与交互瞬时波纹
+        drawBreakthroughEffects(context: &context, toScreen: toScreen, zoom: zoom, currentMediaTime: mediaTime)
     }
 
     // MARK: - 横脉 / 纵梯线性 DAG 视图（同享 120Hz 原生相机）
 
-    private func drawLinearDAG(context: inout GraphicsContext, size: CGSize, timePhase: TimeInterval) {
+    private func drawLinearDAG(context: inout GraphicsContext, size: CGSize, mediaTime: TimeInterval) {
         let zoom = camera.zoomScale
         let pan = camera.panOffset
         let visWorld = camera.visibleWorldRect(for: size, screenMargin: 150)
@@ -629,7 +806,7 @@ public struct StarCloudStageCanvasView: View {
             }
         }
 
-        drawRipples(context: &context, toScreen: toScreen, currentMediaTime: CACurrentMediaTime())
+        drawBreakthroughEffects(context: &context, toScreen: toScreen, zoom: zoom, currentMediaTime: mediaTime)
     }
 
     private func drawParallaxSpaceDust(context: inout GraphicsContext, size: CGSize, pan: CGSize, zoom: CGFloat) {
@@ -651,6 +828,147 @@ public struct StarCloudStageCanvasView: View {
                 Path(ellipseIn: CGRect(x: sx, y: sy, width: dust.r * 2, height: dust.r * 2)),
                 with: .color(tint.opacity(dust.op * (0.75 + 0.25 * min(1.5, zoom))))
             )
+        }
+    }
+
+    private func drawBreakthroughEffects(
+        context: inout GraphicsContext,
+        toScreen: (CGPoint) -> CGPoint,
+        zoom: CGFloat,
+        currentMediaTime: TimeInterval
+    ) {
+        drawRipples(context: &context, toScreen: toScreen, currentMediaTime: currentMediaTime)
+
+        // 1) 一重：学阶跃迁光束能量弧线（Conduit Arc）
+        for arc in camera.conduitArcs {
+            let elapsed = currentMediaTime - arc.createdAt
+            guard elapsed >= 0 && elapsed < arc.duration else { continue }
+            let t = CGFloat(elapsed / arc.duration)
+            let p0 = toScreen(arc.fromWorld)
+            let p1 = toScreen(arc.toWorld)
+            let mid = CGPoint(x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5 - 32 * zoom)
+            var path = Path()
+            path.move(to: p0)
+            path.addQuadCurve(to: p1, control: mid)
+            let fade = Double(sin(min(1.0, Double(t)) * .pi))
+            let tint = Color(hexString: arc.colorHex)
+            context.stroke(path, with: .color(tint.opacity(0.85 * fade)), lineWidth: 2.6)
+
+            let pulsePt = CGPoint(
+                x: (1 - t) * (1 - t) * p0.x + 2 * (1 - t) * t * mid.x + t * t * p1.x,
+                y: (1 - t) * (1 - t) * p0.y + 2 * (1 - t) * t * mid.y + t * t * p1.y
+            )
+            let orb = CGRect(x: pulsePt.x - 5.5, y: pulsePt.y - 5.5, width: 11, height: 11)
+            context.fill(Path(ellipseIn: orb), with: .color(Color.white.opacity(0.95 * fade)))
+            context.stroke(Path(ellipseIn: orb.insetBy(dx: -4, dy: -4)), with: .color(Color(hexString: "#FACC15").opacity(0.8 * fade)), lineWidth: 1.5)
+        }
+
+        // 2) 二重：学科「奇点」双层反旋星盘锁定 + 下游节点涟漪（Harmonic Astrolabe Lock-on）
+        for astro in camera.astrolabeLocks {
+            let elapsed = currentMediaTime - astro.createdAt
+            guard elapsed >= 0 && elapsed < astro.duration else { continue }
+            let prog = elapsed / astro.duration
+            let fade = min(1.0, (1.0 - prog) * 1.45)
+            let centerPt = toScreen(astro.worldCenter)
+            let tint = Color(hexString: astro.colorHex)
+            let outerR = CGFloat(24.0 + 34.0 * sin(min(0.5, prog) * .pi)) * max(0.75, sqrt(zoom))
+            let innerR = outerR * 0.64
+
+            for seg in 0..<4 {
+                let baseA = Double(seg) * (.pi * 0.5) + prog * 3.8
+                var outerArc = Path()
+                outerArc.addArc(center: centerPt, radius: outerR, startAngle: .radians(baseA), endAngle: .radians(baseA + 0.92), clockwise: false)
+                context.stroke(outerArc, with: .color(Color(hexString: "#FACC15").opacity(0.9 * fade)), lineWidth: 2.2)
+
+                let revA = Double(seg) * (.pi * 0.5) - prog * 5.2
+                var innerArc = Path()
+                innerArc.addArc(center: centerPt, radius: innerR, startAngle: .radians(revA), endAngle: .radians(revA + 0.78), clockwise: false)
+                context.stroke(innerArc, with: .color(tint.opacity(0.9 * fade)), lineWidth: 1.7)
+            }
+
+            for downstreamWorld in astro.downstreamWorldPoints {
+                let dp = toScreen(downstreamWorld)
+                var link = Path()
+                link.move(to: centerPt)
+                link.addLine(to: dp)
+                context.stroke(link, with: .color(Color(hexString: "#3ECF8E").opacity(0.55 * fade)), lineWidth: 1.3)
+                let waveT = CGFloat(min(1.0, prog * 1.5))
+                let bx = centerPt.x + (dp.x - centerPt.x) * waveT
+                let by = centerPt.y + (dp.y - centerPt.y) * waveT
+                context.fill(Path(ellipseIn: CGRect(x: bx - 3, y: by - 3, width: 6, height: 6)), with: .color(Color(hexString: "#FDE68A").opacity(fade)))
+            }
+        }
+
+        // 3) 三重：研究方向登顶多米诺点亮波与外缘灯塔爆发（Domino Star Chain + Beacon Burst）
+        for domino in camera.dominoChains {
+            let elapsed = currentMediaTime - domino.createdAt
+            guard elapsed >= 0 && elapsed < domino.totalDuration else { continue }
+            let tint = Color(hexString: domino.colorHex)
+            let count = domino.orderedWorldPoints.count
+            for (idx, wp) in domino.orderedWorldPoints.enumerated() {
+                let triggerAt = Double(idx) * domino.stepDelay
+                let localElapsed = elapsed - triggerAt
+                guard localElapsed >= 0 else { continue }
+                let localT = min(1.0, localElapsed / 0.85)
+                let fade = Double(1.0 - localT)
+                let sc = toScreen(wp)
+                let ringR = CGFloat(8.0 + 30.0 * localT)
+                context.stroke(
+                    Path(ellipseIn: CGRect(x: sc.x - ringR, y: sc.y - ringR, width: ringR * 2, height: ringR * 2)),
+                    with: .color((idx == count - 1 ? Color(hexString: "#FACC15") : tint).opacity(0.9 * fade)),
+                    lineWidth: idx == count - 1 ? 2.6 : 1.7
+                )
+            }
+
+            let peakTime = Double(max(0, count - 1)) * domino.stepDelay
+            if elapsed >= peakTime {
+                let bProg = min(1.0, (elapsed - peakTime) / 1.2)
+                let centerSc = toScreen(domino.cloudCenter)
+                let r0 = max(40, (domino.outerHorizonRadius - 90) * zoom)
+                let r1 = r0 + CGFloat(140 * bProg) * max(0.5, zoom)
+                var beam = Path()
+                beam.move(to: CGPoint(
+                    x: centerSc.x + cos(domino.beaconAngleRadians) * r0,
+                    y: centerSc.y + sin(domino.beaconAngleRadians) * r0
+                ))
+                beam.addLine(to: CGPoint(
+                    x: centerSc.x + cos(domino.beaconAngleRadians) * r1,
+                    y: centerSc.y + sin(domino.beaconAngleRadians) * r1
+                ))
+                context.stroke(beam, with: .color(Color(hexString: "#FACC15").opacity(0.95 * (1.0 - bProg * 0.6))), lineWidth: 3.2)
+            }
+        }
+
+        // 4) 四重巅峰：已修毕人类可授之学 —— 九大旋臂协同光波 + 360° 黄金边界圆环合拢
+        for pulse in camera.grandAtlasPulses {
+            let elapsed = currentMediaTime - pulse.createdAt
+            guard elapsed >= 0 && elapsed < pulse.duration else { continue }
+            let t = CGFloat(elapsed / pulse.duration)
+            let fade = Double(min(1.0, (1.0 - t) * 1.35))
+            let centerSc = toScreen(pulse.cloudCenter)
+            let maxR = max(60, pulse.outerHorizonRadius * zoom)
+
+            let curWaveR = maxR * min(1.0, t * 1.35)
+            for ang in pulse.sectorAngles {
+                var arm = Path()
+                arm.move(to: centerSc)
+                arm.addLine(to: CGPoint(
+                    x: centerSc.x + cos(ang) * curWaveR,
+                    y: centerSc.y + sin(ang) * curWaveR
+                ))
+                context.stroke(arm, with: .color(Color(hexString: "#FACC15").opacity(0.75 * fade)), lineWidth: 2.2)
+            }
+
+            let sweepFrac = min(1.0, elapsed / (pulse.duration * 0.65))
+            var goldenCircle = Path()
+            goldenCircle.addArc(
+                center: centerSc,
+                radius: maxR,
+                startAngle: .degrees(-90),
+                endAngle: .degrees(-90 + 360.0 * sweepFrac),
+                clockwise: false
+            )
+            context.stroke(goldenCircle, with: .color(Color(hexString: "#FACC15").opacity(0.95 * fade)), lineWidth: 3.6)
         }
     }
 

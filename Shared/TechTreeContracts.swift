@@ -28,6 +28,23 @@ public enum TechTreeDomain: String, CaseIterable, Codable, Identifiable, Hashabl
         }
     }
 
+    /// 跨学科边耦合度最小交叉闭环顺位（数理 <-> 计科 <-> 工程 <-> 物化 <-> 生医 <-> 农林 <-> 文史 <-> 社科 <-> 经管 <-> 数理）。
+    public static let spectralRingOrder: [TechTreeDomain] = [
+        .foundations,
+        .computingAI,
+        .engineeringTech,
+        .naturalSciences,
+        .lifeMedicine,
+        .agricultureServices,
+        .humanitiesArts,
+        .societyLaw,
+        .economicsBusiness
+    ]
+
+    public var spectralRingIndex: Int {
+        Self.spectralRingOrder.firstIndex(of: self) ?? sortIndex
+    }
+
     public var title: String {
         switch self {
         case .foundations: return "数理逻辑与通识基础"
@@ -146,16 +163,27 @@ public enum TechTreeTier: Int, CaseIterable, Comparable, Codable, Identifiable, 
     }
 }
 
-/// 真实教科书教育学段分阶（从义务教育一路直达人类已知学科最外层边界）。
+/// 真实教科书教育学段分阶（100% 立足国内外定型课标教材与权威学术专著，不设虚构学段）。
 public enum TechTreeTextbookStage: Int, CaseIterable, Comparable, Codable, Identifiable, Hashable, Sendable {
     case elementary = 0
     case middleSchool = 1
     case highSchool = 2
     case undergraduate = 3
     case graduateResearch = 4
-    case frontierHorizon = 5
 
     public var id: Int { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let raw = try c.decode(Int.self)
+        if raw >= 4 {
+            self = .graduateResearch
+        } else if let matched = TechTreeTextbookStage(rawValue: max(0, raw)) {
+            self = matched
+        } else {
+            self = .undergraduate
+        }
+    }
 
     public static func < (lhs: TechTreeTextbookStage, rhs: TechTreeTextbookStage) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -163,12 +191,11 @@ public enum TechTreeTextbookStage: Int, CaseIterable, Comparable, Codable, Ident
 
     public var title: String {
         switch self {
-        case .elementary: return "小学筑基 · K1–K6"
-        case .middleSchool: return "初中通识 · 初一至初三"
-        case .highSchool: return "高中分科 · 必修选修"
-        case .undergraduate: return "本科核心 · 专业教材"
-        case .graduateResearch: return "研博前沿 · 专著创新"
-        case .frontierHorizon: return "已知边界 · 最外层合流"
+        case .elementary: return "小学基础 · K1–K6"
+        case .middleSchool: return "初中分科 · 初一至初三"
+        case .highSchool: return "高中与先修 · 课标 / AP·IB"
+        case .undergraduate: return "大学本科 · 中外核心教程"
+        case .graduateResearch: return "硕博专著 · 定型权威体系"
         }
     }
 
@@ -178,8 +205,7 @@ public enum TechTreeTextbookStage: Int, CaseIterable, Comparable, Codable, Ident
         case .middleSchool: return "初中"
         case .highSchool: return "高中"
         case .undergraduate: return "本科"
-        case .graduateResearch: return "研博"
-        case .frontierHorizon: return "最外层边界"
+        case .graduateResearch: return "硕博专著"
         }
     }
 
@@ -187,10 +213,9 @@ public enum TechTreeTextbookStage: Int, CaseIterable, Comparable, Codable, Ident
         switch self {
         case .elementary: return "Stage I · Primary"
         case .middleSchool: return "Stage II · Middle School"
-        case .highSchool: return "Stage III · High School"
+        case .highSchool: return "Stage III · High School & Pre-College"
         case .undergraduate: return "Stage IV · Undergraduate"
-        case .graduateResearch: return "Stage V · Graduate & Frontier"
-        case .frontierHorizon: return "Horizon · Edge of Known"
+        case .graduateResearch: return "Stage V · Graduate & Monograph"
         }
     }
 
@@ -199,7 +224,7 @@ public enum TechTreeTextbookStage: Int, CaseIterable, Comparable, Codable, Ident
         case .elementary: return .literacy
         case .middleSchool, .highSchool: return .core
         case .undergraduate: return .specialization
-        case .graduateResearch, .frontierHorizon: return .frontier
+        case .graduateResearch: return .frontier
         }
     }
 
@@ -367,7 +392,8 @@ public struct TechTreeAchievementBadge: Identifiable, Equatable, Hashable, Senda
     public let unlocked: Bool
 }
 
-/// 学习科技树节点模型：代表一个包含多个具体教科书知识点的课程类别，明确刻画学段 (`stage`) 与前置依赖 (`prerequisiteIDs`)。
+/// 学习科技树节点模型：代表一个包含具体国内外权威教材章节单元的课程类别，
+/// 明确刻画学段 (`stage`)、一级学科 (`firstLevelDiscipline`)、研究方向 (`researchDirection`) 与前置依赖 (`prerequisiteIDs`)。
 public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let title: String
@@ -376,6 +402,11 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let tier: TechTreeTier
     public let stage: TechTreeTextbookStage
     public let subjectTag: String
+    public let disciplineCode: String
+    public let firstLevelDiscipline: String
+    public let researchDirection: String
+    public let primaryTextbookCN: String
+    public let primaryTextbookGlobal: String
     public let curriculumRole: TechTreeCurriculumRole
     public let summary: String
     public let keyConcepts: [String]
@@ -383,10 +414,28 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let estimatedHours: Int
     public let prerequisiteIDs: [String]
     public let isMilestone: Bool
+    public let isDirectionApex: Bool
+    public let apexOpenProblemHint: String
+    public let milestoneEpitaph: String
     public let customOrder: Int
 
+    public var primaryTextbook: String {
+        let cn = primaryTextbookCN.trimmingCharacters(in: .whitespacesAndNewlines)
+        let gl = primaryTextbookGlobal.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch (cn.isEmpty, gl.isEmpty) {
+        case (false, false): return "\(cn) ｜ \(gl)"
+        case (false, true): return cn
+        case (true, false): return gl
+        case (true, true): return knowledgeUnits.first?.textbookRef ?? subtitle
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, title, subtitle, domain, tier, stage, subjectTag, curriculumRole, summary, keyConcepts, knowledgeUnits, estimatedHours, prerequisiteIDs, isMilestone, customOrder
+        case id, title, subtitle, domain, tier, stage, subjectTag
+        case disciplineCode, firstLevelDiscipline, researchDirection
+        case primaryTextbookCN, primaryTextbookGlobal
+        case curriculumRole, summary, keyConcepts, knowledgeUnits, estimatedHours
+        case prerequisiteIDs, isMilestone, isDirectionApex, apexOpenProblemHint, milestoneEpitaph, customOrder
     }
 
     public init(
@@ -397,6 +446,11 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         tier: TechTreeTier,
         stage: TechTreeTextbookStage? = nil,
         subjectTag: String? = nil,
+        disciplineCode: String? = nil,
+        firstLevelDiscipline: String? = nil,
+        researchDirection: String? = nil,
+        primaryTextbookCN: String? = nil,
+        primaryTextbookGlobal: String? = nil,
         curriculumRole: TechTreeCurriculumRole? = nil,
         summary: String = "",
         keyConcepts: [String] = [],
@@ -404,6 +458,9 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         estimatedHours: Int = 12,
         prerequisiteIDs: [String] = [],
         isMilestone: Bool = false,
+        isDirectionApex: Bool = false,
+        apexOpenProblemHint: String = "",
+        milestoneEpitaph: String = "",
         customOrder: Int = 0
     ) {
         let resolvedStage = stage ?? TechTreeTextbookStage.fallbackStage(for: tier)
@@ -413,15 +470,28 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
             domain: domain,
             stage: resolvedStage
         )
+        let resolvedTag = subjectTag?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? subjectTag!
+            : inferred.subjectTag
+        let fallbackDisc = Self.inferDisciplineFallback(domain: domain, stage: resolvedStage, subjectTag: resolvedTag)
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.domain = domain
         self.tier = tier
         self.stage = resolvedStage
-        self.subjectTag = subjectTag?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? subjectTag!
-            : inferred.subjectTag
+        self.subjectTag = resolvedTag
+        self.disciplineCode = disciplineCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? disciplineCode!
+            : fallbackDisc.code
+        self.firstLevelDiscipline = firstLevelDiscipline?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? firstLevelDiscipline!
+            : fallbackDisc.discipline
+        self.researchDirection = researchDirection?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? researchDirection!
+            : fallbackDisc.direction
+        self.primaryTextbookCN = primaryTextbookCN ?? ""
+        self.primaryTextbookGlobal = primaryTextbookGlobal ?? ""
         self.curriculumRole = curriculumRole ?? inferred.role
         self.summary = summary
         self.keyConcepts = keyConcepts
@@ -429,6 +499,9 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         self.estimatedHours = max(1, estimatedHours)
         self.prerequisiteIDs = prerequisiteIDs
         self.isMilestone = isMilestone
+        self.isDirectionApex = isDirectionApex
+        self.apexOpenProblemHint = apexOpenProblemHint
+        self.milestoneEpitaph = milestoneEpitaph
         self.customOrder = customOrder
     }
 
@@ -444,7 +517,17 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         let decodedTag = try c.decodeIfPresent(String.self, forKey: .subjectTag)
         let decodedRole = try c.decodeIfPresent(TechTreeCurriculumRole.self, forKey: .curriculumRole)
         let inferred = Self.inferChinaSubjectAndRole(id: id, title: title, domain: domain, stage: stage)
-        subjectTag = (decodedTag?.isEmpty == false) ? decodedTag! : inferred.subjectTag
+        let resolvedTag = (decodedTag?.isEmpty == false) ? decodedTag! : inferred.subjectTag
+        let fallbackDisc = Self.inferDisciplineFallback(domain: domain, stage: stage, subjectTag: resolvedTag)
+        subjectTag = resolvedTag
+        let decodedCode = try c.decodeIfPresent(String.self, forKey: .disciplineCode)
+        let decodedDisc = try c.decodeIfPresent(String.self, forKey: .firstLevelDiscipline)
+        let decodedDir = try c.decodeIfPresent(String.self, forKey: .researchDirection)
+        disciplineCode = (decodedCode?.isEmpty == false) ? decodedCode! : fallbackDisc.code
+        firstLevelDiscipline = (decodedDisc?.isEmpty == false) ? decodedDisc! : fallbackDisc.discipline
+        researchDirection = (decodedDir?.isEmpty == false) ? decodedDir! : fallbackDisc.direction
+        primaryTextbookCN = try c.decodeIfPresent(String.self, forKey: .primaryTextbookCN) ?? ""
+        primaryTextbookGlobal = try c.decodeIfPresent(String.self, forKey: .primaryTextbookGlobal) ?? ""
         curriculumRole = decodedRole ?? inferred.role
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         keyConcepts = try c.decodeIfPresent([String].self, forKey: .keyConcepts) ?? []
@@ -452,7 +535,38 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         estimatedHours = max(1, try c.decodeIfPresent(Int.self, forKey: .estimatedHours) ?? 12)
         prerequisiteIDs = try c.decodeIfPresent([String].self, forKey: .prerequisiteIDs) ?? []
         isMilestone = try c.decodeIfPresent(Bool.self, forKey: .isMilestone) ?? false
+        isDirectionApex = try c.decodeIfPresent(Bool.self, forKey: .isDirectionApex) ?? false
+        apexOpenProblemHint = try c.decodeIfPresent(String.self, forKey: .apexOpenProblemHint) ?? ""
+        milestoneEpitaph = try c.decodeIfPresent(String.self, forKey: .milestoneEpitaph) ?? ""
         customOrder = try c.decodeIfPresent(Int.self, forKey: .customOrder) ?? 0
+    }
+
+    public static func inferDisciplineFallback(
+        domain: TechTreeDomain,
+        stage: TechTreeTextbookStage,
+        subjectTag: String
+    ) -> (code: String, discipline: String, direction: String) {
+        if stage <= .highSchool {
+            let groupLabel: String
+            switch stage {
+            case .elementary: groupLabel = "义务教育小学阶段"
+            case .middleSchool: groupLabel = "义务教育初中分科"
+            default: groupLabel = "高中必修与选择性必修"
+            }
+            return ("K12-\(subjectTag)", subjectTag, groupLabel)
+        }
+        let codeMap: [TechTreeDomain: String] = [
+            .foundations: "0701",
+            .computingAI: "0812",
+            .naturalSciences: "0702",
+            .lifeMedicine: "0710",
+            .engineeringTech: "0802",
+            .economicsBusiness: "0201",
+            .societyLaw: "0301",
+            .humanitiesArts: "0501",
+            .agricultureServices: "0901"
+        ]
+        return (codeMap[domain] ?? "0000", domain.shortTitle, "\(domain.shortTitle)专业核心")
     }
 
     /// 兼容旧版节点的国内学科名称与主科/拓展分类推导。
@@ -462,7 +576,7 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         domain: TechTreeDomain,
         stage: TechTreeTextbookStage
     ) -> (subjectTag: String, role: TechTreeCurriculumRole) {
-        if stage == .undergraduate || stage == .graduateResearch || stage == .frontierHorizon {
+        if stage == .undergraduate || stage == .graduateResearch {
             return (domain.shortTitle, .higherEducation)
         }
         let combined = "\(id) \(title)".lowercased()
@@ -977,6 +1091,11 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
                 || node.summary.localizedCaseInsensitiveContains(q)
                 || node.id.localizedCaseInsensitiveContains(q)
                 || node.subjectTag.localizedCaseInsensitiveContains(q)
+                || node.firstLevelDiscipline.localizedCaseInsensitiveContains(q)
+                || node.researchDirection.localizedCaseInsensitiveContains(q)
+                || node.disciplineCode.localizedCaseInsensitiveContains(q)
+                || node.primaryTextbookCN.localizedCaseInsensitiveContains(q)
+                || node.primaryTextbookGlobal.localizedCaseInsensitiveContains(q)
                 || node.keyConcepts.contains(where: { $0.localizedCaseInsensitiveContains(q) })
             if nodeHit || !matchedUIDs.isEmpty {
                 matches.append((node, matchedUIDs, firstUnitTitle))
@@ -1214,7 +1333,93 @@ public struct TechTreeDomainBreakdown: Identifiable, Equatable, Hashable, Sendab
     }
 }
 
-/// 推荐下一战学习任务（"该向哪里努力"）。
+/// 研究方向星座簇汇总（按一级学科 × 研究方向统计达标情况、信标顶点与教材清单）。
+public struct TechTreeDirectionBreakdown: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let domain: TechTreeDomain
+    public let disciplineCode: String
+    public let firstLevelDiscipline: String
+    public let researchDirection: String
+    public let totalNodes: Int
+    public let masteredNodes: Int
+    public let totalUnits: Int
+    public let completedUnits: Int
+    public let totalHours: Int
+    public let completedHours: Int
+    public let apexNodeIDs: [String]
+    public let apexMasteredCount: Int
+    public let apexOpenProblemHint: String
+    public let apexEpitaph: String
+    public let featuredTextbooks: [String]
+
+    public var isCompleted: Bool {
+        totalNodes > 0 && masteredNodes == totalNodes
+    }
+
+    public var ratio: Double {
+        guard totalUnits > 0 else { return 0 }
+        return Double(completedUnits) / Double(totalUnits)
+    }
+}
+
+/// 学阶跃迁与学科突破事件分级模型（支持四重专属动画与寄语）。
+public enum TechTreeBreakthroughKind: String, Codable, Hashable, Sendable {
+    case stageTransition
+    case singularity
+    case directionApex
+    case humanCanonComplete
+}
+
+public struct TechTreeBreakthroughEvent: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let kind: TechTreeBreakthroughKind
+    public let domain: TechTreeDomain
+    public let anchorNodeID: String
+    public let relatedNodeIDs: [String]
+    public let disciplineName: String
+    public let directionName: String
+    public let title: String
+    public let subtitle: String
+    public let epitaph: String
+    public let openProblemHint: String
+    public let completedTextbooks: [String]
+    public let totalDirectionHours: Int
+    public let accentHex: String
+
+    public init(
+        id: String,
+        kind: TechTreeBreakthroughKind,
+        domain: TechTreeDomain,
+        anchorNodeID: String,
+        relatedNodeIDs: [String] = [],
+        disciplineName: String = "",
+        directionName: String = "",
+        title: String,
+        subtitle: String,
+        epitaph: String,
+        openProblemHint: String = "",
+        completedTextbooks: [String] = [],
+        totalDirectionHours: Int = 0,
+        accentHex: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.domain = domain
+        self.anchorNodeID = anchorNodeID
+        self.relatedNodeIDs = relatedNodeIDs
+        self.disciplineName = disciplineName
+        self.directionName = directionName
+        self.title = title
+        self.subtitle = subtitle
+        self.epitaph = epitaph
+        self.openProblemHint = openProblemHint
+        self.completedTextbooks = completedTextbooks
+        self.totalDirectionHours = totalDirectionHours
+        self.accentHex = accentHex ?? domain.accentHex
+    }
+}
+
+/// 推荐下一步先修任务。
 public struct TechTreeQuestRecommendation: Identifiable, Equatable, Hashable, Sendable {
     public var id: String { node.id }
     public let node: TechTreeNode
@@ -1226,7 +1431,7 @@ public struct TechTreeQuestRecommendation: Identifiable, Equatable, Hashable, Se
     public let reason: String
 }
 
-/// 可量化全系统打怪升级总览模型。
+/// 可量化技能学习系统总览模型。
 public struct TechTreeQuantifiedMetrics: Equatable, Hashable, Sendable {
     public let totalNodes: Int
     public let masteredNodes: Int
@@ -1246,10 +1451,11 @@ public struct TechTreeQuantifiedMetrics: Equatable, Hashable, Sendable {
     public let xpNeededForNextLevel: Int
     public let rankTitle: String
     public let rankEnglishTitle: String
-    public let frontierHorizonNodesTotal: Int
-    public let frontierHorizonNodesMastered: Int
+    public let directionApexNodesTotal: Int
+    public let directionApexNodesMastered: Int
     public let stageBreakdowns: [TechTreeStageBreakdown]
     public let domainBreakdowns: [TechTreeDomainBreakdown]
+    public let directionBreakdowns: [TechTreeDirectionBreakdown]
     public let recommendedQuests: [TechTreeQuestRecommendation]
     public let achievements: [TechTreeAchievementBadge]
 
@@ -1263,14 +1469,14 @@ public struct TechTreeQuantifiedMetrics: Equatable, Hashable, Sendable {
         return min(1.0, max(0.0, Double(xpIntoCurrentLevel) / Double(xpNeededForNextLevel)))
     }
 
-    /// 当全部已知教科书类别与最外层知识单元均被征服时，宣告踏入「真正人类未至区域」。
+    /// 当国内外全学段既定教材与经典专著 100% 修毕，即达至「已修毕人类可授之学」。
     public var isAllKnowledgeConquered: Bool {
         totalNodes > 0 && masteredNodes == totalNodes && completedKnowledgeUnits == totalKnowledgeUnits
     }
 }
 
 extension TechTreeGraph {
-    /// 计算整棵科技树的精确可量化升级数据、分学段/分学科分布与下一步推进推荐。
+    /// 计算整棵科技树的精确可量化升级数据、分学段/分学科/分研究方向分布与下一步先修推荐。
     public func computeQuantifiedMetrics(progress: TechTreeProgressState) -> TechTreeQuantifiedMetrics {
         let totalNodes = nodes.count
         var masteredNodes = 0
@@ -1285,11 +1491,30 @@ extension TechTreeGraph {
         var earnedXP = 0
         var totalXP = 0
 
-        var horizonTotal = 0
-        var horizonMastered = 0
+        var apexTotal = 0
+        var apexMastered = 0
 
         var stageAgg: [TechTreeTextbookStage: (tn: Int, mn: Int, tu: Int, cu: Int)] = [:]
         var domainAgg: [TechTreeDomain: (tn: Int, mn: Int, tu: Int, cu: Int)] = [:]
+        struct DirBucket {
+            var domain: TechTreeDomain
+            var code: String
+            var discipline: String
+            var direction: String
+            var tn: Int = 0
+            var mn: Int = 0
+            var tu: Int = 0
+            var cu: Int = 0
+            var th: Int = 0
+            var ch: Int = 0
+            var apexIDs: [String] = []
+            var apexDone: Int = 0
+            var problemHint: String = ""
+            var epitaph: String = ""
+            var books: [String] = []
+            var minOrder: Int = Int.max
+        }
+        var dirAgg: [String: DirBucket] = [:]
         var quests: [(score: Int, rec: TechTreeQuestRecommendation)] = []
 
         var outgoingCounts: [String: Int] = [:]
@@ -1326,23 +1551,27 @@ extension TechTreeGraph {
             let nodeTotalXP = nodeUnitTotalXP + milestoneBonus
             totalXP += nodeTotalXP
 
+            let nodeDoneHours: Int
             let nodeEarnedXP: Int
             if status == .mastered {
                 nodeEarnedXP = nodeTotalXP
-                completedHours += node.estimatedHours
+                nodeDoneHours = node.estimatedHours
             } else {
                 nodeEarnedXP = units.reduce(0) { partial, unit in
                     completedSet.contains(unit.id) ? (partial + unit.xp) : partial
                 }
                 if nodeTotalUnits > 0 {
-                    completedHours += Int((Double(node.estimatedHours) * Double(nodeDoneUnits) / Double(nodeTotalUnits)).rounded(.down))
+                    nodeDoneHours = Int((Double(node.estimatedHours) * Double(nodeDoneUnits) / Double(nodeTotalUnits)).rounded(.down))
+                } else {
+                    nodeDoneHours = 0
                 }
             }
+            completedHours += nodeDoneHours
             earnedXP += nodeEarnedXP
 
-            if node.stage == .frontierHorizon {
-                horizonTotal += 1
-                if status == .mastered { horizonMastered += 1 }
+            if node.isDirectionApex {
+                apexTotal += 1
+                if status == .mastered { apexMastered += 1 }
             }
 
             var sCur = stageAgg[node.stage] ?? (0, 0, 0, 0)
@@ -1359,6 +1588,38 @@ extension TechTreeGraph {
             dCur.cu += nodeDoneUnits
             domainAgg[node.domain] = dCur
 
+            if node.stage >= .undergraduate {
+                let dirKey = "\(node.domain.rawValue)::\(node.researchDirection)"
+                var db = dirAgg[dirKey] ?? DirBucket(
+                    domain: node.domain,
+                    code: node.disciplineCode,
+                    discipline: node.firstLevelDiscipline,
+                    direction: node.researchDirection
+                )
+                db.tn += 1
+                if status == .mastered { db.mn += 1 }
+                db.tu += nodeTotalUnits
+                db.cu += nodeDoneUnits
+                db.th += node.estimatedHours
+                db.ch += nodeDoneHours
+                db.minOrder = min(db.minOrder, node.customOrder)
+                if node.isDirectionApex {
+                    db.apexIDs.append(node.id)
+                    if status == .mastered { db.apexDone += 1 }
+                    if db.problemHint.isEmpty && !node.apexOpenProblemHint.isEmpty {
+                        db.problemHint = node.apexOpenProblemHint
+                    }
+                    if db.epitaph.isEmpty && !node.milestoneEpitaph.isEmpty {
+                        db.epitaph = node.milestoneEpitaph
+                    }
+                }
+                let book = node.primaryTextbook
+                if !book.isEmpty && !db.books.contains(book) && db.books.count < 6 {
+                    db.books.append(book)
+                }
+                dirAgg[dirKey] = db
+            }
+
             if status == .inProgress || status == .available {
                 let isBookmarked = progress.bookmarkedGoalNodeIDs.contains(node.id)
                 let impact = outgoingCounts[node.id] ?? 0
@@ -1370,13 +1631,13 @@ extension TechTreeGraph {
                     + (nodeDoneUnits * 40)
                 let reason: String
                 if isBookmarked {
-                    reason = "关注目标 · 已解锁待攻克"
+                    reason = "研习计划 · 已解锁可修读"
                 } else if status == .inProgress {
-                    reason = "研习推进中（\(nodeDoneUnits)/\(nodeTotalUnits) 知识点）"
-                } else if node.stage == .frontierHorizon {
-                    reason = "最外层人类边界总攻关"
+                    reason = "研习推进中（\(nodeDoneUnits)/\(nodeTotalUnits) 单元）"
+                } else if node.isDirectionApex {
+                    reason = "\(node.researchDirection) · 顶点教材"
                 } else if impact >= 2 {
-                    reason = "枢纽节点 · 解锁 \(impact) 项后续学科"
+                    reason = "\(node.firstLevelDiscipline)奇点 · 解锁 \(impact) 门课程"
                 } else {
                     reason = "前置已齐 · \(node.stage.shortTitle)推荐"
                 }
@@ -1418,24 +1679,24 @@ extension TechTreeGraph {
 
         let (rankTitle, rankEnglishTitle): (String, String) = {
             if isAllConquered {
-                return ("人类未至区域触碰者 · Frontier Pioneer", "Uncharted Frontier Pioneer")
+                return ("已修毕人类可授之学", "All Teachable Human Knowledge Completed")
             }
             if ratio >= 0.85 {
-                return ("已知边界守望者", "Known Horizon Pathfinder")
+                return ("专著深研者", "Monograph Scholar")
             }
             if ratio >= 0.62 {
-                return ("跨学科大宗师", "Interdisciplinary Master")
+                return ("跨学科研究者", "Interdisciplinary Researcher")
             }
             if ratio >= 0.38 {
-                return ("大学博识学者", "Polymath Scholar")
+                return ("大学专业研习者", "Disciplinary Scholar")
             }
             if ratio >= 0.18 {
-                return ("高中破壁行者", "Curriculum Voyager")
+                return ("高中通识完备者", "Pre-College Completer")
             }
             if ratio >= 0.05 {
-                return ("义务筑基学徒", "Foundation Apprentice")
+                return ("基础分科研习者", "Foundation Learner")
             }
-            return ("启蒙执灯人", "Knowledge Seeker")
+            return ("初具工具 · 启程者", "Knowledge Seeker")
         }()
 
         let stageBreakdowns = TechTreeTextbookStage.allCases.compactMap { st -> TechTreeStageBreakdown? in
@@ -1443,10 +1704,41 @@ extension TechTreeGraph {
             return TechTreeStageBreakdown(stage: st, totalNodes: agg.tn, masteredNodes: agg.mn, totalUnits: agg.tu, completedUnits: agg.cu)
         }
 
-        let domainBreakdowns = TechTreeDomain.allCases.compactMap { dom -> TechTreeDomainBreakdown? in
+        let domainBreakdowns = TechTreeDomain.spectralRingOrder.compactMap { dom -> TechTreeDomainBreakdown? in
             guard let agg = domainAgg[dom], agg.tn > 0 else { return nil }
             return TechTreeDomainBreakdown(domain: dom, totalNodes: agg.tn, masteredNodes: agg.mn, totalUnits: agg.tu, completedUnits: agg.cu)
         }
+
+        let directionBreakdowns: [TechTreeDirectionBreakdown] = dirAgg
+            .sorted { lhs, rhs in
+                if lhs.value.domain.spectralRingIndex != rhs.value.domain.spectralRingIndex {
+                    return lhs.value.domain.spectralRingIndex < rhs.value.domain.spectralRingIndex
+                }
+                if lhs.value.minOrder != rhs.value.minOrder {
+                    return lhs.value.minOrder < rhs.value.minOrder
+                }
+                return lhs.key < rhs.key
+            }
+            .map { key, b in
+                TechTreeDirectionBreakdown(
+                    id: key,
+                    domain: b.domain,
+                    disciplineCode: b.code,
+                    firstLevelDiscipline: b.discipline,
+                    researchDirection: b.direction,
+                    totalNodes: b.tn,
+                    masteredNodes: b.mn,
+                    totalUnits: b.tu,
+                    completedUnits: b.cu,
+                    totalHours: b.th,
+                    completedHours: b.ch,
+                    apexNodeIDs: b.apexIDs,
+                    apexMasteredCount: b.apexDone,
+                    apexOpenProblemHint: b.problemHint,
+                    apexEpitaph: b.epitaph,
+                    featuredTextbooks: b.books
+                )
+            }
 
         let topQuests = quests.sorted {
             if $0.score != $1.score { return $0.score > $1.score }
@@ -1456,10 +1748,11 @@ extension TechTreeGraph {
         let customUnitsTotal = progress.customUnitsByNode.values.reduce(0) { $0 + $1.count }
         let totalLoggedMinutes = progress.loggedMinutesByNode.values.reduce(0, +)
         let masteredDomainCount = domainBreakdowns.filter { $0.masteredNodes > 0 }.count
+        let anyDirectionComplete = directionBreakdowns.contains(where: \.isCompleted)
         let achievements: [TechTreeAchievementBadge] = [
             TechTreeAchievementBadge(
                 id: "ach.first_spark",
-                title: "启蒙执灯",
+                title: "第一把尺子",
                 subtitle: "点亮首个知识节点或单元",
                 iconName: "sparkle",
                 accentHex: "#3ECF8E",
@@ -1475,24 +1768,24 @@ extension TechTreeGraph {
             ),
             TechTreeAchievementBadge(
                 id: "ach.polymath",
-                title: "跨界通识",
+                title: "跨学科视野",
                 subtitle: "涉猎至少 5 大不同学科星域",
                 iconName: "atom",
                 accentHex: "#A78BFA",
                 unlocked: masteredDomainCount >= 5
             ),
             TechTreeAchievementBadge(
-                id: "ach.focus_scholar",
-                title: "心流研习",
-                subtitle: "完成心流专注计时或添加个人拓展单元",
-                iconName: "timer",
+                id: "ach.direction_apex",
+                title: "方向登顶",
+                subtitle: "修毕任一研究方向全部可教教材至顶点",
+                iconName: "scope",
                 accentHex: "#F59E3F",
-                unlocked: totalLoggedMinutes >= 25 || customUnitsTotal >= 1
+                unlocked: anyDirectionComplete || apexMastered >= 1
             ),
             TechTreeAchievementBadge(
-                id: "ach.frontier_pioneer",
-                title: "未至境触碰者",
-                subtitle: "全系统最外层已知边界 100% 通关",
+                id: "ach.human_canon_complete",
+                title: "已修毕人类可授之学",
+                subtitle: "全图谱定型教材与经典专著 100% 修毕",
                 iconName: "crown.fill",
                 accentHex: "#FACC15",
                 unlocked: isAllConquered
@@ -1518,12 +1811,166 @@ extension TechTreeGraph {
             xpNeededForNextLevel: xpNeeded,
             rankTitle: rankTitle,
             rankEnglishTitle: rankEnglishTitle,
-            frontierHorizonNodesTotal: horizonTotal,
-            frontierHorizonNodesMastered: horizonMastered,
+            directionApexNodesTotal: apexTotal,
+            directionApexNodesMastered: apexMastered,
             stageBreakdowns: stageBreakdowns,
             domainBreakdowns: domainBreakdowns,
+            directionBreakdowns: directionBreakdowns,
             recommendedQuests: topQuests,
             achievements: achievements
         )
+    }
+
+    /// 学科「理论奇点」默认科学本质寄语（若节点未提供定制词时按星域精准匹配）。
+    public static func defaultSingularityQuote(for node: TechTreeNode) -> String {
+        if !node.milestoneEpitaph.isEmpty { return node.milestoneEpitaph }
+        switch node.domain {
+        case .foundations:
+            return "无穷小、极限与线性空间在这里收束成统一语言——后面整个工科、物理和现代计算的大厦，都坐落在这几块承重墙上。"
+        case .computingAI:
+            return "在抽象逻辑和硅片电流之间，你搭通了那座桥。从这以后，任何复杂系统在你眼里都可以拆解。"
+        case .naturalSciences:
+            return "经典直觉在这里被打破又重建。宏观的场、微观的波与分子热力学方向，开始在同一套框架里自洽运转。"
+        case .lifeMedicine:
+            return "几亿年演化出的细胞工厂、基因编码与稳态网络，第一次在你心里按因果逻辑接上了电线。"
+        case .engineeringTech:
+            return "真实世界的材料会弯折、信号会有噪声、系统会有延迟——你学会了在约束条件里造出能稳定运行的造物。"
+        case .agricultureServices:
+            return "阳光、土壤养分、微生物与群落循环连成了一张生命网，人类安身立命与养活自己的秘密都在这里。"
+        case .humanitiesArts:
+            return "几千年的语言流变、造型规律与思想交锋有了清晰的坐标，你读书时再也不只是在看单篇零碎的词句。"
+        case .societyLaw:
+            return "你学会了区分‘愿望应该怎样’和‘社会制度实际上如何运转’，有了分析复杂人群与法理的冷峻尺度。"
+        case .economicsBusiness:
+            return "稀缺、激励、风险与跨期选择串成了一条逻辑链，现实里零散的经济波动在你面前显现出背后的机制。"
+        }
+    }
+
+    /// 检测两次进度状态之间新跨越的最高优先级突破事件（全谱系巅峰 > 方向登顶 > 学科奇点 > 学阶跃迁）。
+    public func detectHighestBreakthrough(
+        from previousMetrics: TechTreeQuantifiedMetrics,
+        to nextMetrics: TechTreeQuantifiedMetrics,
+        previousMasteredIDs: Set<String>,
+        nextMasteredIDs: Set<String>,
+        anchorNodeID: String?
+    ) -> TechTreeBreakthroughEvent? {
+        let anchorNode = anchorNodeID.flatMap { node(for: $0) }
+        let fallbackAnchor = anchorNode ?? nodes.first
+
+        // 4) 第四重：全谱系修毕（最巅峰 · 已修毕人类可授之学）
+        if !previousMetrics.isAllKnowledgeConquered, nextMetrics.isAllKnowledgeConquered, let node = fallbackAnchor {
+            return TechTreeBreakthroughEvent(
+                id: "bt.canon.\(Date().timeIntervalSince1970)",
+                kind: .humanCanonComplete,
+                domain: node.domain,
+                anchorNodeID: node.id,
+                relatedNodeIDs: Array(nodes.map(\.id).prefix(48)),
+                disciplineName: "全学科门类",
+                directionName: "全部研究方向",
+                title: "已修毕人类可授之学",
+                subtitle: "All Teachable Human Knowledge Completed",
+                epitaph: "从识字算数、中学分科，到各国大学与专著里能讲授给后人的全部定论，你都已经走完了。\n\n读过人类几千年整理好的书，才算真正看清书架的尽头在哪里。此刻身后再无待补的课本，身前也没有现成的标准答案——欢迎站在书页之外的真实世界里：你终于够格去问没有答案的问题了。\n\n巨人肩上，再往前一步。",
+                openProblemHint: "人类知识边界之外的每一个未知课题",
+                completedTextbooks: nextMetrics.directionBreakdowns.flatMap(\.featuredTextbooks).prefix(8).map { $0 },
+                totalDirectionHours: nextMetrics.completedHours,
+                accentHex: "#FACC15"
+            )
+        }
+
+        // 3) 第三重：研究方向 / 一级学科登顶（已修毕〔方向名〕可授之学）
+        let prevCompletedDirs = Set(previousMetrics.directionBreakdowns.filter(\.isCompleted).map(\.id))
+        if let completedDir = nextMetrics.directionBreakdowns.first(where: { $0.isCompleted && !prevCompletedDirs.contains($0.id) }) {
+            let dirNodes = nodes.filter {
+                $0.stage >= .undergraduate
+                    && $0.domain == completedDir.domain
+                    && $0.researchDirection == completedDir.researchDirection
+            }
+            let apexID = anchorNode?.id ?? completedDir.apexNodeIDs.first ?? dirNodes.last?.id ?? ""
+            let chainIDs = dirNodes.sorted { $0.stage < $1.stage }.map(\.id)
+            let defaultDirQuote = "在「\(completedDir.researchDirection)」这一路上，人类目前能编进课本与专著的定论，你已经走完了。这一隅的灯塔已经点亮——在这片方向里，你已经够格去直面尚未被写进书里的问题了。"
+            return TechTreeBreakthroughEvent(
+                id: "bt.dir.\(completedDir.id)",
+                kind: .directionApex,
+                domain: completedDir.domain,
+                anchorNodeID: apexID,
+                relatedNodeIDs: chainIDs,
+                disciplineName: completedDir.firstLevelDiscipline,
+                directionName: completedDir.researchDirection,
+                title: "已修毕「\(completedDir.researchDirection)」可授之学",
+                subtitle: "\(completedDir.firstLevelDiscipline) · 前方再无现成教材",
+                epitaph: completedDir.apexEpitaph.isEmpty ? defaultDirQuote : completedDir.apexEpitaph,
+                openProblemHint: completedDir.apexOpenProblemHint,
+                completedTextbooks: completedDir.featuredTextbooks,
+                totalDirectionHours: completedDir.totalHours
+            )
+        }
+
+        // 2) 第二重：学科「奇点」突破
+        let newlyMastered = nextMasteredIDs.subtracting(previousMasteredIDs)
+        if let sigNode = nodes.first(where: { newlyMastered.contains($0.id) && $0.isMilestone && !$0.isDirectionApex && $0.stage >= .undergraduate }) {
+            let nextIDs = nextStepIDs(for: sigNode.id)
+            return TechTreeBreakthroughEvent(
+                id: "bt.singularity.\(sigNode.id)",
+                kind: .singularity,
+                domain: sigNode.domain,
+                anchorNodeID: sigNode.id,
+                relatedNodeIDs: nextIDs,
+                disciplineName: sigNode.firstLevelDiscipline,
+                directionName: sigNode.researchDirection,
+                title: "\(sigNode.firstLevelDiscipline)理论奇点 · \(sigNode.title)",
+                subtitle: "已解锁 \(nextIDs.count) 门下游专业方向课程",
+                epitaph: Self.defaultSingularityQuote(for: sigNode),
+                completedTextbooks: [sigNode.primaryTextbook].filter { !$0.isEmpty },
+                totalDirectionHours: sigNode.estimatedHours
+            )
+        }
+
+        // 1) 第一重：知识层级跃迁
+        let prevStages = Dictionary(uniqueKeysWithValues: previousMetrics.stageBreakdowns.map { ($0.stage, $0) })
+        let nextStages = Dictionary(uniqueKeysWithValues: nextMetrics.stageBreakdowns.map { ($0.stage, $0) })
+
+        if let s4 = nextStages[.graduateResearch], (prevStages[.graduateResearch]?.masteredNodes ?? 0) == 0, s4.masteredNodes > 0, let node = anchorNode ?? fallbackAnchor {
+            return TechTreeBreakthroughEvent(
+                id: "bt.stage.grad.\(node.id)",
+                kind: .stageTransition,
+                domain: node.domain,
+                anchorNodeID: node.id,
+                disciplineName: node.firstLevelDiscipline,
+                title: "进入高阶专著",
+                subtitle: "硕博经典专著阶梯已开启",
+                epitaph: "通用本科教材已经走完，从这里起，直接读各领域奠基人与研究者的专著课本。"
+            )
+        }
+        if let s3 = nextStages[.undergraduate], (prevStages[.undergraduate]?.masteredNodes ?? 0) == 0, s3.masteredNodes > 0, let node = anchorNode ?? fallbackAnchor {
+            return TechTreeBreakthroughEvent(
+                id: "bt.stage.ug.\(node.id)",
+                kind: .stageTransition,
+                domain: node.domain,
+                disciplineName: node.firstLevelDiscipline,
+                title: "进入「\(node.firstLevelDiscipline)」专业体系",
+                subtitle: "从公共通识迈入大学专业研习",
+                epitaph: "合上通识概论，你开始研读人类在「\(node.firstLevelDiscipline)」领域系统写就的专业教材。"
+            )
+        }
+        for (stage, title, subtitle, quote) in [
+            (TechTreeTextbookStage.highSchool, "通识完备", "高中全学段基础课程已修毕", "中小学共有的基础课已经修完。前面分出许多方向，你可以挑一条真正往深处走了。"),
+            (TechTreeTextbookStage.middleSchool, "分科成形", "初中阶段主要学科已修毕", "物理、化学、生物与历史各自立起了门户，知识第一次分成清晰的支流。"),
+            (TechTreeTextbookStage.elementary, "第一把尺子", "小学基础识读与算术已修毕", "文字与算术已经趁手，你拿到了认识世界的第一组基本工具。")
+        ] {
+            if let ns = nextStages[stage], ns.totalNodes > 0, ns.masteredNodes == ns.totalNodes,
+               (prevStages[stage]?.masteredNodes ?? 0) < ns.totalNodes,
+               let node = anchorNode ?? fallbackAnchor {
+                return TechTreeBreakthroughEvent(
+                    id: "bt.stage.\(stage.rawValue)",
+                    kind: .stageTransition,
+                    domain: node.domain,
+                    anchorNodeID: node.id,
+                    title: title,
+                    subtitle: subtitle,
+                    epitaph: quote
+                )
+            }
+        }
+        return nil
     }
 }

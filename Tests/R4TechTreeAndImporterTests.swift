@@ -12,28 +12,60 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         return dir
     }
 
-    // MARK: - 1. 内置 360+ 节点 / 2,600+ 知识点全教科书知识云严格连通性与 DAG 校验
+    // MARK: - 1. 内置 486 节点 / 2,780+ 真实教材章节知识云严格连通性与 DAG 校验
 
     func testBuiltInAllIndustryTechTreeStrictDAGAndSingleConnectedComponent() throws {
         let graph = BuiltInAllIndustryTechTree.graph
-        XCTAssertGreaterThanOrEqual(graph.nodes.count, 360, "v2 星云应包含 360+ 个精细课程类别")
+        XCTAssertGreaterThanOrEqual(graph.nodes.count, 480, "v3 星云应包含 480+ 个真实海内外双轨教科书课程节点")
 
         let coveredDomains = Set(graph.nodes.map(\.domain))
         XCTAssertEqual(coveredDomains, Set(TechTreeDomain.allCases), "必须覆盖全部 9 大全行业领域")
 
         let coveredStages = Set(graph.nodes.map(\.stage))
-        XCTAssertEqual(coveredStages, Set(TechTreeTextbookStage.allCases), "必须完整覆盖小学至最外层边界全部 6 大教育学段")
+        XCTAssertEqual(coveredStages, Set(TechTreeTextbookStage.allCases), "必须完整覆盖小学至硕博经典专著全部 5 大真实教育学段")
+        XCTAssertEqual(TechTreeTextbookStage.allCases.count, 5, "教育学段应为真实可教的 5 阶（0..4）")
 
         let stats = BuiltInAllIndustryTechTree.summaryStatistics()
         for domain in TechTreeDomain.allCases {
             XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 36, "领域 \(domain.title) 至少包含 36 个课程类别节点")
         }
-        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 2500, "全库具体可量化教科书知识点应大于 2,500 条")
+        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 2750, "全库真实教材章节条目应大于 2,750 条")
+        let slopTerms = ["混沌深海", "认知觉醒者", "人类未至区域触碰者", "奇点觉醒"]
         for node in graph.nodes {
-            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 7, "节点 \(node.id) 应至少含 7 条具体教科书知识点")
+            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 5, "节点 \(node.id) 应至少含 5 条具体教科书单元")
+            XCTAssertFalse(node.primaryTextbookCN.isEmpty, "节点 \(node.id) 缺少国内代表性教材")
+            XCTAssertFalse(node.primaryTextbookGlobal.isEmpty, "节点 \(node.id) 缺少国际经典教材")
+            XCTAssertFalse(node.firstLevelDiscipline.isEmpty, "节点 \(node.id) 缺少一级学科归属")
+            XCTAssertFalse(node.researchDirection.isEmpty, "节点 \(node.id) 缺少研究方向")
+            for u in node.knowledgeUnits {
+                XCTAssertFalse(u.id.hasSuffix(".u7") || u.id.hasSuffix(".u8"), "发现模板凑数单元 \(u.id)")
+            }
+            let blob = "\(node.title) \(node.summary) \(node.milestoneEpitaph)"
+            for slop in slopTerms {
+                XCTAssertFalse(blob.contains(slop), "节点 \(node.id) 含淘汰陈词：\(slop)")
+            }
         }
-        XCTAssertGreaterThan(stats.totalEdges, 350)
-        XCTAssertGreaterThan(stats.crossDomainEdges, 0, "必须包含跨学科桥梁依赖边")
+        XCTAssertGreaterThanOrEqual(stats.totalEdges, 800)
+        XCTAssertGreaterThan(stats.crossDomainEdges, 100, "必须包含大量跨学科枢纽桥梁边")
+
+        // 严格验证至少 50 个研究方向且每个方向至少达到硕博专著顶点
+        let groupedDirections = Dictionary(grouping: graph.nodes.filter { $0.stage >= .undergraduate }) {
+            "\($0.domain.rawValue)::\($0.researchDirection)"
+        }
+        XCTAssertGreaterThanOrEqual(groupedDirections.count, 50)
+        for (dirKey, dirNodes) in groupedDirections {
+            XCTAssertTrue(dirNodes.contains { $0.stage == .graduateResearch && $0.isDirectionApex }, "研究方向 \(dirKey) 必须抵达硕博专著顶点")
+        }
+
+        // 验证严格拓扑序与零学段倒挂
+        let nodeMap = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        for node in graph.nodes {
+            for pid in node.prerequisiteIDs {
+                if let pNode = nodeMap[pid] {
+                    XCTAssertLessThanOrEqual(pNode.stage.rawValue, node.stage.rawValue, "学段倒挂：\(pid) -> \(node.id)")
+                }
+            }
+        }
 
         // 严格模式校验：零环路、零悬空、除 Tier 0 外均有前置、除 Tier 3 外均有下一步路线
         let report = try graph.validateDAG(mode: .builtInStrict)
@@ -281,7 +313,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertTrue(fullMetrics.isAllKnowledgeConquered)
         XCTAssertEqual(fullMetrics.level, 100)
         XCTAssertEqual(fullMetrics.completedKnowledgeUnits, statsTotalUnits(graph))
-        XCTAssertTrue(fullMetrics.rankTitle.contains("人类未至区域触碰者"))
+        XCTAssertEqual(fullMetrics.rankTitle, "已修毕人类可授之学")
 
         await userDB.close()
     }
@@ -423,12 +455,15 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             }
         }
 
-        // 1b) 内置 362+ 节点全教科书知识云 .concentricCloud 零重叠、2,600+ 卫星星粒及最外层边界验证
+        // 1b) 内置 486 节点全教科书知识云 .concentricCloud 零重叠、2,780+ 卫星星粒、50+ 方向星座及 512pt 空间栅格验证
         let builtInCloudSnap = await engine.layout(for: BuiltInAllIndustryTechTree.graph, direction: .concentricCloud)
         XCTAssertEqual(builtInCloudSnap.nodeLayouts.count, BuiltInAllIndustryTechTree.graph.nodes.count)
-        XCTAssertGreaterThanOrEqual(builtInCloudSnap.totalSatelliteCount, 2500)
+        XCTAssertGreaterThanOrEqual(builtInCloudSnap.totalSatelliteCount, 2750)
         XCTAssertEqual(builtInCloudSnap.cloudSectors.count, 9)
+        XCTAssertGreaterThanOrEqual(builtInCloudSnap.directionClusters.count, 50)
         XCTAssertGreaterThan(builtInCloudSnap.outerHorizonRadius, 400)
+        let visCheck = builtInCloudSnap.visibleNodeIndices(in: CGRect(x: 0, y: 0, width: builtInCloudSnap.canvasSize.width, height: builtInCloudSnap.canvasSize.height))
+        XCTAssertEqual(visCheck.count, builtInCloudSnap.nodeLayouts.count)
         let builtInFrames = builtInCloudSnap.nodeLayouts.map(\.frame)
         for i in 0..<builtInFrames.count {
             for j in (i + 1)..<builtInFrames.count {
@@ -567,5 +602,83 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         let restored = try await targetStore.importProgressData(exportedData, into: graph.id)
         XCTAssertEqual(restored.loggedMinutesByNode[node.id], 25)
         XCTAssertEqual(restored.customUnitsByNode[node.id]?.first?.title, "奇异值分解 SVD 与低秩图像压缩")
+    }
+
+    func testFourTierBreakthroughDetectionAndLegacyProgressReconciliation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let treeStore = TechTreeStore(storageURL: dir.appendingPathComponent("tech_tree_reconcile.json"))
+        let graph = BuiltInAllIndustryTechTree.graph
+
+        // 1. 验证旧版已移除节点与 .u7/.u8 单元清洗兼容
+        var dirtyProgress = TechTreeProgressState(
+            graphID: graph.id,
+            masteredNodeIDs: ["fnd.linear_algebra", "obsolete.frontier_horizon_node"],
+            inProgressNodeIDs: ["fnd.real_analysis", "obsolete.deleted_node"],
+            completedUnitIDsByNode: [
+                "fnd.real_analysis": ["fnd.real_analysis.u1", "fnd.real_analysis.u7", "fnd.real_analysis.u8"],
+                "obsolete.deleted_node": ["x"]
+            ]
+        )
+        dirtyProgress = try await treeStore.reconcileProgress(dirtyProgress, against: graph)
+        XCTAssertTrue(dirtyProgress.masteredNodeIDs.contains("fnd.linear_algebra"))
+        XCTAssertFalse(dirtyProgress.masteredNodeIDs.contains("obsolete.frontier_horizon_node"))
+        XCTAssertFalse(dirtyProgress.inProgressNodeIDs.contains("obsolete.deleted_node"))
+        XCTAssertEqual(dirtyProgress.completedUnitIDsByNode["fnd.real_analysis"], ["fnd.real_analysis.u1"])
+
+        // 2. 验证第三重突破：完成任一研究方向至顶点（已修毕〔方向名〕可授之学）
+        let apexNode = try XCTUnwrap(graph.nodes.first(where: \.isDirectionApex))
+        let dirNodes = graph.nodes.filter {
+            $0.stage >= .undergraduate
+                && $0.domain == apexNode.domain
+                && $0.researchDirection == apexNode.researchDirection
+                && $0.id != apexNode.id
+        }
+        var preDirState = TechTreeProgressState(graphID: graph.id)
+        for n in dirNodes {
+            preDirState.masteredNodeIDs.insert(n.id)
+            preDirState.completedUnitIDsByNode[n.id] = Set(n.resolvedKnowledgeUnits.map(\.id))
+        }
+        let preMetrics = graph.computeQuantifiedMetrics(progress: preDirState)
+        var postDirState = preDirState
+        postDirState.masteredNodeIDs.insert(apexNode.id)
+        postDirState.completedUnitIDsByNode[apexNode.id] = Set(apexNode.resolvedKnowledgeUnits.map(\.id))
+        let postMetrics = graph.computeQuantifiedMetrics(progress: postDirState)
+
+        let dirEvent = graph.detectHighestBreakthrough(
+            from: preMetrics,
+            to: postMetrics,
+            previousMasteredIDs: preDirState.masteredNodeIDs,
+            nextMasteredIDs: postDirState.masteredNodeIDs,
+            anchorNodeID: apexNode.id
+        )
+        XCTAssertEqual(dirEvent?.kind, .directionApex)
+        XCTAssertTrue(dirEvent?.title.contains("已修毕「\(apexNode.researchDirection)」可授之学") == true)
+
+        // 3. 验证第四重最巅峰突破（已修毕人类可授之学）
+        var nearFull = TechTreeProgressState(graphID: graph.id)
+        let lastApex = try XCTUnwrap(graph.nodes.last(where: \.isDirectionApex))
+        for n in graph.nodes where n.id != lastApex.id {
+            nearFull.masteredNodeIDs.insert(n.id)
+            nearFull.completedUnitIDsByNode[n.id] = Set(n.resolvedKnowledgeUnits.map(\.id))
+        }
+        let nearMetrics = graph.computeQuantifiedMetrics(progress: nearFull)
+        var fullState = nearFull
+        fullState.masteredNodeIDs.insert(lastApex.id)
+        fullState.completedUnitIDsByNode[lastApex.id] = Set(lastApex.resolvedKnowledgeUnits.map(\.id))
+        let fullMetrics = graph.computeQuantifiedMetrics(progress: fullState)
+
+        let canonEvent = graph.detectHighestBreakthrough(
+            from: nearMetrics,
+            to: fullMetrics,
+            previousMasteredIDs: nearFull.masteredNodeIDs,
+            nextMasteredIDs: fullState.masteredNodeIDs,
+            anchorNodeID: lastApex.id
+        )
+        XCTAssertEqual(canonEvent?.kind, .humanCanonComplete)
+        XCTAssertEqual(canonEvent?.title, "已修毕人类可授之学")
+        XCTAssertTrue(canonEvent?.epitaph.contains("你终于够格去问没有答案的问题了") == true)
+        XCTAssertTrue(canonEvent?.epitaph.contains("巨人肩上，再往前一步。") == true)
     }
 }

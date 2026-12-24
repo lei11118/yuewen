@@ -26,6 +26,120 @@ public struct StarCloudRippleEffect: Identifiable, Equatable, Sendable {
     }
 }
 
+/// 一重突破（学阶跃迁）：沿先修航道射向新阶层的能量引导弧线。
+public struct StarCloudConduitArcEffect: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let fromWorld: CGPoint
+    public let toWorld: CGPoint
+    public let colorHex: String
+    public let createdAt: TimeInterval
+    public let duration: TimeInterval
+
+    public init(
+        id: UUID = UUID(),
+        fromWorld: CGPoint,
+        toWorld: CGPoint,
+        colorHex: String,
+        createdAt: TimeInterval,
+        duration: TimeInterval = 1.45
+    ) {
+        self.id = id
+        self.fromWorld = fromWorld
+        self.toWorld = toWorld
+        self.colorHex = colorHex
+        self.createdAt = createdAt
+        self.duration = duration
+    }
+}
+
+/// 二重突破（学科奇点）：双层反旋同心星盘环锁定，并向所有直接下游节点发出共鸣涟漪。
+public struct StarCloudAstrolabeEffect: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let worldCenter: CGPoint
+    public let downstreamWorldPoints: [CGPoint]
+    public let colorHex: String
+    public let createdAt: TimeInterval
+    public let duration: TimeInterval
+
+    public init(
+        id: UUID = UUID(),
+        worldCenter: CGPoint,
+        downstreamWorldPoints: [CGPoint],
+        colorHex: String,
+        createdAt: TimeInterval,
+        duration: TimeInterval = 2.0
+    ) {
+        self.id = id
+        self.worldCenter = worldCenter
+        self.downstreamWorldPoints = downstreamWorldPoints
+        self.colorHex = colorHex
+        self.createdAt = createdAt
+        self.duration = duration
+    }
+}
+
+/// 三重突破（研究方向登顶）：沿方向星链以 80ms 节拍顺序点亮至外沿顶点，并射出峰顶信标光锥。
+public struct StarCloudDominoChainEffect: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let orderedWorldPoints: [CGPoint]
+    public let cloudCenter: CGPoint
+    public let beaconAngleRadians: Double
+    public let outerHorizonRadius: CGFloat
+    public let colorHex: String
+    public let createdAt: TimeInterval
+    public let stepDelay: TimeInterval
+
+    public var totalDuration: TimeInterval {
+        TimeInterval(max(1, orderedWorldPoints.count)) * stepDelay + 1.4
+    }
+
+    public init(
+        id: UUID = UUID(),
+        orderedWorldPoints: [CGPoint],
+        cloudCenter: CGPoint,
+        beaconAngleRadians: Double,
+        outerHorizonRadius: CGFloat,
+        colorHex: String,
+        createdAt: TimeInterval,
+        stepDelay: TimeInterval = 0.08
+    ) {
+        self.id = id
+        self.orderedWorldPoints = orderedWorldPoints
+        self.cloudCenter = cloudCenter
+        self.beaconAngleRadians = beaconAngleRadians
+        self.outerHorizonRadius = outerHorizonRadius
+        self.colorHex = colorHex
+        self.createdAt = createdAt
+        self.stepDelay = stepDelay
+    }
+}
+
+/// 四重巅峰突破（已修毕人类可授之学）：九大旋臂由内而外协同脉动 + 360° 黄金边界圆环合拢。
+public struct StarCloudGrandAtlasPulseEffect: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let cloudCenter: CGPoint
+    public let sectorAngles: [Double]
+    public let outerHorizonRadius: CGFloat
+    public let createdAt: TimeInterval
+    public let duration: TimeInterval
+
+    public init(
+        id: UUID = UUID(),
+        cloudCenter: CGPoint,
+        sectorAngles: [Double],
+        outerHorizonRadius: CGFloat,
+        createdAt: TimeInterval,
+        duration: TimeInterval = 3.2
+    ) {
+        self.id = id
+        self.cloudCenter = cloudCenter
+        self.sectorAngles = sectorAngles
+        self.outerHorizonRadius = outerHorizonRadius
+        self.createdAt = createdAt
+        self.duration = duration
+    }
+}
+
 /// Apple Pencil 悬停或手指长按雷达探测到的星点即时预览。
 public struct StarCloudHoverProbe: Equatable, Sendable {
     public let screenPoint: CGPoint
@@ -64,7 +178,20 @@ public final class StarCloudViewportCamera {
     public var panOffset: CGSize = .zero
     public var isInteracting: Bool = false
     public var ripples: [StarCloudRippleEffect] = []
+    public var conduitArcs: [StarCloudConduitArcEffect] = []
+    public var astrolabeLocks: [StarCloudAstrolabeEffect] = []
+    public var dominoChains: [StarCloudDominoChainEffect] = []
+    public var grandAtlasPulses: [StarCloudGrandAtlasPulseEffect] = []
     public var hoverProbe: StarCloudHoverProbe?
+
+    public var hasActiveEffects: Bool {
+        let now = CACurrentMediaTime()
+        return ripples.contains { now - $0.createdAt <= 0.9 }
+            || conduitArcs.contains { now - $0.createdAt <= $0.duration }
+            || astrolabeLocks.contains { now - $0.createdAt <= $0.duration }
+            || dominoChains.contains { now - $0.createdAt <= $0.totalDuration }
+            || grandAtlasPulses.contains { now - $0.createdAt <= $0.duration }
+    }
 
     public let minZoom: CGFloat = 0.14
     public let maxZoom: CGFloat = 3.20
@@ -183,6 +310,70 @@ public final class StarCloudViewportCamera {
                 colorHex: colorHex,
                 createdAt: now,
                 isUnlockBurst: isUnlockBurst
+            )
+        )
+    }
+
+    public func triggerConduitArc(from: CGPoint, to: CGPoint, colorHex: String) {
+        let now = CACurrentMediaTime()
+        conduitArcs.removeAll { now - $0.createdAt > $0.duration }
+        conduitArcs.append(
+            StarCloudConduitArcEffect(
+                fromWorld: from,
+                toWorld: to,
+                colorHex: colorHex,
+                createdAt: now
+            )
+        )
+    }
+
+    public func triggerSingularityAstrolabe(at worldPoint: CGPoint, downstreamPoints: [CGPoint], colorHex: String) {
+        let now = CACurrentMediaTime()
+        astrolabeLocks.removeAll { now - $0.createdAt > $0.duration }
+        astrolabeLocks.append(
+            StarCloudAstrolabeEffect(
+                worldCenter: worldPoint,
+                downstreamWorldPoints: downstreamPoints,
+                colorHex: colorHex,
+                createdAt: now
+            )
+        )
+    }
+
+    public func triggerDirectionApexChain(
+        orderedPoints: [CGPoint],
+        cloudCenter: CGPoint,
+        beaconAngleRadians: Double,
+        outerHorizonRadius: CGFloat,
+        colorHex: String
+    ) {
+        let now = CACurrentMediaTime()
+        dominoChains.removeAll { now - $0.createdAt > $0.totalDuration }
+        dominoChains.append(
+            StarCloudDominoChainEffect(
+                orderedWorldPoints: orderedPoints,
+                cloudCenter: cloudCenter,
+                beaconAngleRadians: beaconAngleRadians,
+                outerHorizonRadius: outerHorizonRadius,
+                colorHex: colorHex,
+                createdAt: now
+            )
+        )
+    }
+
+    public func triggerGrandAtlasPulse(
+        center: CGPoint,
+        sectorAngles: [Double],
+        outerHorizonRadius: CGFloat
+    ) {
+        let now = CACurrentMediaTime()
+        grandAtlasPulses.removeAll { now - $0.createdAt > $0.duration }
+        grandAtlasPulses.append(
+            StarCloudGrandAtlasPulseEffect(
+                cloudCenter: center,
+                sectorAngles: sectorAngles,
+                outerHorizonRadius: outerHorizonRadius,
+                createdAt: now
             )
         )
     }
@@ -433,6 +624,7 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
         public weak var containerView: StarCloudInteractiveUIView?
 
         private var nodeButtonsByID: [String: StarCloudNodeButton] = [:]
+        private var visibleButtonIDs = Set<String>()
         private var syncedLayoutToken: String = ""
         private var lastPanTranslation: CGPoint = .zero
         private var lastPinchScale: CGFloat = 1.0
@@ -737,6 +929,7 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
                 return
             }
             syncedLayoutToken = token
+            visibleButtonIDs.removeAll(keepingCapacity: true)
             for btn in nodeButtonsByID.values {
                 btn.removeFromSuperview()
             }
@@ -764,12 +957,19 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
             let activeBounds = bounds.insetBy(dx: -24, dy: -24)
             let zoom = host.camera.zoomScale
             let isCloud = (snapshot.direction == .concentricCloud)
+            let visWorld = host.camera.visibleWorldRect(for: bounds.size, screenMargin: 90)
+            let visibleIndices = snapshot.visibleNodeIndices(in: visWorld)
+
+            var nextVisibleIDs = Set<String>()
+            nextVisibleIDs.reserveCapacity(visibleIndices.count)
 
             UIView.performWithoutAnimation {
-                for nl in snapshot.nodeLayouts {
+                for idx in visibleIndices {
+                    let nl = snapshot.nodeLayouts[idx]
                     guard let btn = nodeButtonsByID[nl.nodeID] else { continue }
                     let sc = host.camera.worldToScreen(nl.position)
                     if activeBounds.contains(sc) {
+                        nextVisibleIDs.insert(nl.nodeID)
                         let w: CGFloat
                         let h: CGFloat
                         if isCloud {
@@ -780,12 +980,27 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
                             w = max(28.0, nl.size.width * zoom)
                             h = max(28.0, nl.size.height * zoom)
                         }
-                        btn.isHidden = false
-                        btn.frame = CGRect(x: sc.x - w * 0.5, y: sc.y - h * 0.5, width: w, height: h)
-                    } else {
+                        if btn.isHidden {
+                            btn.isHidden = false
+                        }
+                        let targetFrame = CGRect(x: sc.x - w * 0.5, y: sc.y - h * 0.5, width: w, height: h)
+                        if abs(btn.frame.origin.x - targetFrame.origin.x) > 0.25
+                            || abs(btn.frame.origin.y - targetFrame.origin.y) > 0.25
+                            || abs(btn.frame.size.width - targetFrame.size.width) > 0.25 {
+                            btn.frame = targetFrame
+                        }
+                    } else if !btn.isHidden {
                         btn.isHidden = true
                     }
                 }
+
+                // 仅隐藏上一帧可见但本帧滑出视口的按钮（O(上一帧可见数量)）
+                for prevID in visibleButtonIDs where !nextVisibleIDs.contains(prevID) {
+                    if let btn = nodeButtonsByID[prevID], !btn.isHidden {
+                        btn.isHidden = true
+                    }
+                }
+                visibleButtonIDs = nextVisibleIDs
             }
         }
     }

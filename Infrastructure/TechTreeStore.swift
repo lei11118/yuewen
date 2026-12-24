@@ -392,6 +392,46 @@ public actor TechTreeStore {
         return state
     }
 
+    /// 清洗并对齐旧版存档（例如下线 v2 `frontierHorizon` 节点或旧版自动生成的 `.u7/.u8` 单元 ID 时保留有效进度、避免幽灵统计）。
+    public func reconcileProgress(
+        _ state: TechTreeProgressState,
+        against graph: TechTreeGraph
+    ) throws -> TechTreeProgressState {
+        let validNodeIDs = Set(graph.nodes.map(\.id))
+        let unitMap = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, Set($0.knowledgeUnits.map(\.id))) })
+
+        var cleaned = state
+        let origMastered = cleaned.masteredNodeIDs
+        let origInProg = cleaned.inProgressNodeIDs
+
+        cleaned.masteredNodeIDs = cleaned.masteredNodeIDs.intersection(validNodeIDs)
+        cleaned.inProgressNodeIDs = cleaned.inProgressNodeIDs.intersection(validNodeIDs).subtracting(cleaned.masteredNodeIDs)
+        cleaned.bookmarkedGoalNodeIDs = cleaned.bookmarkedGoalNodeIDs.intersection(validNodeIDs)
+
+        var newCompletedByNode: [String: Set<String>] = [:]
+        var changed = (cleaned.masteredNodeIDs != origMastered) || (cleaned.inProgressNodeIDs != origInProg)
+        for (nid, uids) in cleaned.completedUnitIDsByNode {
+            guard validNodeIDs.contains(nid), let validUids = unitMap[nid] else {
+                changed = true
+                continue
+            }
+            let customIds = Set((cleaned.customUnitsByNode[nid] ?? []).map(\.id))
+            let filtered = uids.intersection(validUids.union(customIds))
+            if filtered != uids { changed = true }
+            if !filtered.isEmpty {
+                newCompletedByNode[nid] = filtered
+            }
+        }
+        cleaned.completedUnitIDsByNode = newCompletedByNode
+        if changed {
+            var snapshot = loadSnapshot()
+            cleaned.updatedAt = Date()
+            snapshot.progressByGraphID[graph.id] = cleaned
+            try persist(snapshot)
+        }
+        return cleaned
+    }
+
     // MARK: - 原子文件读写
 
     private func persist(_ snapshot: TechTreeStoreSnapshot) throws {
