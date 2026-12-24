@@ -477,8 +477,11 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let treeStore = TechTreeStore(storageURL: dir.appendingPathComponent("tech_tree.json"))
+        let userDB = UserDatabaseStore(databaseURL: dir.appendingPathComponent("user_v3.sqlite"))
         let model = PrototypeWorkspaceModel(
-            databaseURL: dir.appendingPathComponent("user_v3.sqlite"),
+            databaseStore: userDB,
+            assetsDirectory: dir,
+            shouldLoadDefaults: false,
             techTreeStore: treeStore
         )
         let graph = BuiltInAllIndustryTechTree.graph
@@ -490,7 +493,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         for id in elemMastered {
             let node = try XCTUnwrap(graph.node(for: id))
             XCTAssertTrue(["语文", "数学", "英语"].contains(node.subjectTag), "小学主科认领意外包含非三大主科：\(node.title) (\(node.subjectTag))")
-            XCTAssertNotEqual(node.curriculumRole, .literacyExtension)
+            XCTAssertTrue(node.curriculumRole != .literacyExtension)
         }
         XCTAssertFalse(elemMastered.contains("eco.k6_money_trade"))
         XCTAssertFalse(elemMastered.contains("cmp.k6_digital_spark"))
@@ -512,11 +515,13 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         )
         model.claimTextbookStageMastered(profile: hsProfile)
         let hsMastered = model.techTreeProgress.masteredNodeIDs
-        XCTAssertFalse(hsMastered.contains("eng.k6_handcraft_tool"))
-        XCTAssertFalse(hsMastered.contains("cmp.hs_python_algo"))
+        XCTAssertFalse(hsMastered.contains("eng.hs_design_structure"))
+        XCTAssertFalse(hsMastered.contains("cmp.hs_algo_prog"))
         XCTAssertFalse(hsMastered.contains("eco.hs_political_econ"))
         XCTAssertFalse(hsMastered.contains("soc.hs_philosophy_logic"))
-        XCTAssertTrue(hsMastered.contains("fnd.hs_functions_calc") || hsMastered.contains("nat.hs_physics_mechanics"))
+        XCTAssertTrue(hsMastered.contains("fnd.hs_functions_calc"))
+        XCTAssertTrue(hsMastered.contains("nat.hs_physics_mech"))
+        await userDB.close()
     }
 
     func testPathPlannerLocalGraphUnitSearchCustomUnitAndProgressJSONRoundtrip() async throws {
