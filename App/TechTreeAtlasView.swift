@@ -1081,7 +1081,6 @@ public struct TechTreeAtlasView: View {
         let isBookmarked = model.techTreeProgress.bookmarkedGoalNodeIDs.contains(node.id)
         let prereqNodes = node.prerequisiteIDs.compactMap { activeGraph.node(for: $0) }
         let nextNodes = activeGraph.nextStepNodes(for: node.id)
-        let unmasteredPrereqs = prereqNodes.filter { !model.techTreeProgress.masteredNodeIDs.contains($0.id) }
         let units = node.resolvedKnowledgeUnits(includingCustom: model.techTreeProgress.customUnitsByNode)
         let customUnitIDs = Set((model.techTreeProgress.customUnitsByNode[node.id] ?? []).map(\.id))
         let completedUnitIDs = model.techTreeProgress.completedUnitIDs(for: node)

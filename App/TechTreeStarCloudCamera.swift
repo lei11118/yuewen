@@ -85,9 +85,6 @@ public final class StarCloudViewportCamera {
         flyTargetZoom = nil
         flyTargetPan = nil
         screenVelocity = .zero
-        if didUpdatePhysics {
-            onCameraTransformChanged?()
-        }
         stopDisplayLinkIfIdle()
     }
 
