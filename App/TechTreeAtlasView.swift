@@ -2601,7 +2601,7 @@ private struct FlowConceptTagsView: View {
     }
 }
 
-private extension Color {
+extension Color {
     init(hexString: String) {
         let cleaned = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var rgb: UInt64 = 0

@@ -1108,7 +1108,7 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
 
 /// 单棵科技树独立学习进度状态（完全独立于文档/生词/书签，支持原子持久化、个人追加知识点与心流专注计时）。
 public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
-    public let graphID: String
+    public var graphID: String
     public var masteredNodeIDs: Set<String>
     public var inProgressNodeIDs: Set<String>
     public var bookmarkedGoalNodeIDs: Set<String>
