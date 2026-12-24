@@ -1099,6 +1099,7 @@ public struct TechTreeChinaStageClaimSheet: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color(hexString: "#3ECF8E").opacity(0.08)))
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("techtree.claim.includedSection")
 
                     VStack(alignment: .leading, spacing: 5) {
@@ -1128,6 +1129,7 @@ public struct TechTreeChinaStageClaimSheet: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 6).fill(YuewenAtelierTokens.vermilionAmber.opacity(0.08)))
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("techtree.claim.excludedSection")
                 }
             }
@@ -1171,6 +1173,7 @@ public struct TechTreeChinaStageClaimSheet: View {
                 .overlay(shape.strokeBorder(YuewenAtelierTokens.emeraldSpineBorder, lineWidth: 1.2))
                 .shadow(color: .black.opacity(0.32), radius: 22, y: 12)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("techtree.claim.confirmSheet")
     }
 }
