@@ -330,10 +330,6 @@ public struct StarCloudStageCanvasView: View {
                         x: centerScreen.x + cos(midAng - halfSpread * 1.15) * coneROuter,
                         y: centerScreen.y + sin(midAng - halfSpread * 1.15) * coneROuter
                     )
-                    let pFarRight = CGPoint(
-                        x: centerScreen.x + cos(midAng + halfSpread * 1.15) * coneROuter,
-                        y: centerScreen.y + sin(midAng + halfSpread * 1.15) * coneROuter
-                    )
                     let pTipRight = CGPoint(
                         x: centerScreen.x + cos(midAng + halfSpread * 0.3) * coneRInner,
                         y: centerScreen.y + sin(midAng + halfSpread * 0.3) * coneRInner

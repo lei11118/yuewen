@@ -1946,6 +1946,7 @@ extension TechTreeGraph {
                 id: "bt.stage.ug.\(node.id)",
                 kind: .stageTransition,
                 domain: node.domain,
+                anchorNodeID: node.id,
                 disciplineName: node.firstLevelDiscipline,
                 title: "进入「\(node.firstLevelDiscipline)」专业体系",
                 subtitle: "从公共通识迈入大学专业研习",
