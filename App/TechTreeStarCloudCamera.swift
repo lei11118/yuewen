@@ -76,6 +76,7 @@ public final class StarCloudViewportCamera {
 
     @ObservationIgnored private let linkSession = DisplayLinkSession()
     @ObservationIgnored private var lastTickTime: TimeInterval = 0
+    @ObservationIgnored public var onCameraTransformChanged: (@MainActor () -> Void)?
 
     public init() {}
 
@@ -84,6 +85,9 @@ public final class StarCloudViewportCamera {
         flyTargetZoom = nil
         flyTargetPan = nil
         screenVelocity = .zero
+        if didUpdatePhysics {
+            onCameraTransformChanged?()
+        }
         stopDisplayLinkIfIdle()
     }
 
@@ -95,6 +99,7 @@ public final class StarCloudViewportCamera {
             width: viewportSize.width * 0.5 - worldPoint.x * clampedZ,
             height: viewportSize.height * 0.5 - worldPoint.y * clampedZ
         )
+        onCameraTransformChanged?()
     }
 
     public func fitSnapshot(_ snapshot: TechTreeLayoutSnapshot, viewportSize: CGSize) {
@@ -124,6 +129,7 @@ public final class StarCloudViewportCamera {
         let newPanY = focalScreenPoint.y - (focalScreenPoint.y - panOffset.height) * actualRatio
         zoomScale = newZoom
         panOffset = CGSize(width: newPanX, height: newPanY)
+        onCameraTransformChanged?()
     }
 
     public func applyPanDelta(_ delta: CGSize) {
@@ -132,6 +138,7 @@ public final class StarCloudViewportCamera {
             width: panOffset.width + delta.width,
             height: panOffset.height + delta.height
         )
+        onCameraTransformChanged?()
     }
 
     public func finishPanWithInertia(screenVelocity velocity: CGPoint) {
@@ -237,8 +244,10 @@ public final class StarCloudViewportCamera {
         let rawDt = lastTickTime > 0 ? (timestamp - lastTickTime) : (1.0 / 120.0)
         lastTickTime = timestamp
         let dt = CGFloat(min(1.0 / 24.0, max(1.0 / 240.0, rawDt)))
+        var didUpdatePhysics = false
 
         if isDecelerating {
+            didUpdatePhysics = true
             panOffset = CGSize(
                 width: panOffset.width + screenVelocity.x * dt,
                 height: panOffset.height + screenVelocity.y * dt
@@ -253,6 +262,7 @@ public final class StarCloudViewportCamera {
         }
 
         if let targetZ = flyTargetZoom, let targetP = flyTargetPan {
+            didUpdatePhysics = true
             let alpha = 1.0 - exp(-12.0 * dt)
             let nextZ = zoomScale + (targetZ - zoomScale) * alpha
             let nextPanW = panOffset.width + (targetP.width - panOffset.width) * alpha
@@ -271,6 +281,9 @@ public final class StarCloudViewportCamera {
             }
         }
 
+        if didUpdatePhysics {
+            onCameraTransformChanged?()
+        }
         stopDisplayLinkIfIdle()
     }
 
@@ -349,13 +362,16 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
         view.isAccessibilityElement = false
         view.shouldGroupAccessibilityChildren = false
         view.coordinator = context.coordinator
+        context.coordinator.containerView = view
 
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
+        pinch.cancelsTouchesInView = true
         pinch.delegate = context.coordinator
 
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 2
+        pan.cancelsTouchesInView = true
         pan.delegate = context.coordinator
 
         let scrollZoom = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleScrollZoom(_:)))
@@ -365,12 +381,14 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
+        doubleTap.cancelsTouchesInView = true
         doubleTap.delegate = context.coordinator
 
         let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
         singleTap.require(toFail: doubleTap)
         singleTap.delegate = context.coordinator
+        context.coordinator.singleTapGesture = singleTap
 
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
         longPress.minimumPressDuration = 0.34
@@ -386,19 +404,39 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
         view.addGestureRecognizer(singleTap)
         view.addGestureRecognizer(longPress)
         view.addGestureRecognizer(hover)
+
+        let coord = context.coordinator
+        camera.onCameraTransformChanged = { [weak view, weak coord] in
+            guard let view, let coord else { return }
+            coord.repositionNodeButtons(in: view)
+        }
+        coord.syncNodeButtonsIfNeeded(in: view)
+        coord.repositionNodeButtons(in: view)
         return view
     }
 
     public func updateUIView(_ uiView: StarCloudInteractiveUIView, context: Context) {
-        context.coordinator.host = self
-        uiView.coordinator = context.coordinator
+        let coord = context.coordinator
+        coord.host = self
+        coord.containerView = uiView
+        uiView.coordinator = coord
+        camera.onCameraTransformChanged = { [weak uiView, weak coord] in
+            guard let uiView, let coord else { return }
+            coord.repositionNodeButtons(in: uiView)
+        }
+        coord.syncNodeButtonsIfNeeded(in: uiView)
+        coord.repositionNodeButtons(in: uiView)
     }
 
     @MainActor
     public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         public var host: StarCloudGestureCanvasHost
         public weak var scrollZoomGesture: UIPanGestureRecognizer?
+        public weak var singleTapGesture: UITapGestureRecognizer?
+        public weak var containerView: StarCloudInteractiveUIView?
 
+        private var nodeButtonsByID: [String: StarCloudNodeButton] = [:]
+        private var syncedLayoutToken: String = ""
         private var lastPanTranslation: CGPoint = .zero
         private var lastPinchScale: CGFloat = 1.0
         private var lastScrollY: CGFloat = 0.0
@@ -414,6 +452,13 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
             let pinchOrPan = (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
                 || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
             return pinchOrPan && gestureRecognizer !== scrollZoomGesture && otherGestureRecognizer !== scrollZoomGesture
+        }
+
+        public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer === singleTapGesture && touch.view is StarCloudNodeButton {
+                return false
+            }
+            return true
         }
 
         public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
@@ -680,47 +725,71 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
             return best
         }
 
-        fileprivate func buildAccessibilityElements(in containerView: UIView) -> [Any] {
-            guard let snapshot = host.snapshot else { return [] }
-            let bounds = containerView.bounds
-            guard bounds.width > 10, bounds.height > 10 else { return [] }
+        @objc func handleNodeButtonTap(_ sender: StarCloudNodeButton) {
+            host.camera.hoverProbe = nil
+            host.camera.triggerRipple(at: sender.nodeWorldPosition, colorHex: sender.nodeDomainHex)
+            let impact = UIImpactFeedbackGenerator(style: .soft)
+            impact.impactOccurred()
+            host.onTapNode(sender.nodeID)
+        }
 
-            var elements: [StarNodeAccessibilityElement] = []
-            elements.reserveCapacity(snapshot.nodeLayouts.count)
-
-            for nl in snapshot.nodeLayouts {
-                guard let node = host.nodesByID[nl.nodeID] else { continue }
-                let screenCenter = host.camera.worldToScreen(nl.position)
-                let w: CGFloat
-                let h: CGFloat
-                if snapshot.direction == .concentricCloud {
-                    let d = max(24.0, min(56.0, nl.size.width * host.camera.zoomScale + 10.0))
-                    w = d
-                    h = d
-                } else {
-                    w = max(28.0, nl.size.width * host.camera.zoomScale)
-                    h = max(28.0, nl.size.height * host.camera.zoomScale)
-                }
-                let frameInContainer = CGRect(
-                    x: screenCenter.x - w * 0.5,
-                    y: screenCenter.y - h * 0.5,
-                    width: w,
-                    height: h
-                )
-                let elem = StarNodeAccessibilityElement(
-                    accessibilityContainer: containerView,
-                    nodeID: nl.nodeID,
-                    onActivate: { [weak self] id in
-                        self?.host.onTapNode(id)
-                    }
-                )
-                elem.accessibilityIdentifier = "techtree.node.\(nl.nodeID)"
-                elem.accessibilityLabel = node.title
-                elem.accessibilityTraits = .button
-                elem.accessibilityFrameInContainerSpace = frameInContainer
-                elements.append(elem)
+        func syncNodeButtonsIfNeeded(in view: StarCloudInteractiveUIView) {
+            guard let snapshot = host.snapshot else { return }
+            let token = "\(snapshot.graphID)#\(snapshot.revision)#\(snapshot.direction.rawValue)#\(snapshot.nodeLayouts.count)"
+            if token == syncedLayoutToken {
+                return
             }
-            return elements
+            syncedLayoutToken = token
+            for btn in nodeButtonsByID.values {
+                btn.removeFromSuperview()
+            }
+            nodeButtonsByID.removeAll(keepingCapacity: true)
+            for nl in snapshot.nodeLayouts {
+                let btn = StarCloudNodeButton(type: .custom)
+                btn.nodeID = nl.nodeID
+                btn.nodeWorldPosition = nl.position
+                btn.nodeDomainHex = nl.domain.accentHex
+                btn.backgroundColor = .clear
+                btn.isExclusiveTouch = false
+                btn.accessibilityIdentifier = "techtree.node.\(nl.nodeID)"
+                btn.accessibilityLabel = host.nodesByID[nl.nodeID]?.title ?? nl.nodeID
+                btn.accessibilityTraits = .button
+                btn.addTarget(self, action: #selector(handleNodeButtonTap(_:)), for: .touchUpInside)
+                view.addSubview(btn)
+                nodeButtonsByID[nl.nodeID] = btn
+            }
+        }
+
+        func repositionNodeButtons(in view: StarCloudInteractiveUIView) {
+            guard let snapshot = host.snapshot else { return }
+            let bounds = view.bounds
+            guard bounds.width > 10, bounds.height > 10 else { return }
+            let activeBounds = bounds.insetBy(dx: -24, dy: -24)
+            let zoom = host.camera.zoomScale
+            let isCloud = (snapshot.direction == .concentricCloud)
+
+            UIView.performWithoutAnimation {
+                for nl in snapshot.nodeLayouts {
+                    guard let btn = nodeButtonsByID[nl.nodeID] else { continue }
+                    let sc = host.camera.worldToScreen(nl.position)
+                    if activeBounds.contains(sc) {
+                        let w: CGFloat
+                        let h: CGFloat
+                        if isCloud {
+                            let d = max(22.0, min(46.0, nl.size.width * zoom + 4.0))
+                            w = d
+                            h = d
+                        } else {
+                            w = max(28.0, nl.size.width * zoom)
+                            h = max(28.0, nl.size.height * zoom)
+                        }
+                        btn.isHidden = false
+                        btn.frame = CGRect(x: sc.x - w * 0.5, y: sc.y - h * 0.5, width: w, height: h)
+                    } else {
+                        btn.isHidden = true
+                    }
+                }
+            }
         }
     }
 }
@@ -728,26 +797,14 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
 public final class StarCloudInteractiveUIView: UIView {
     public weak var coordinator: StarCloudGestureCanvasHost.Coordinator?
 
-    public override var accessibilityElements: [Any]? {
-        get {
-            coordinator?.buildAccessibilityElements(in: self) ?? []
-        }
-        set {}
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        coordinator?.repositionNodeButtons(in: self)
     }
 }
 
-private final class StarNodeAccessibilityElement: UIAccessibilityElement {
-    private let nodeID: String
-    private let onActivate: (String) -> Void
-
-    init(accessibilityContainer container: Any, nodeID: String, onActivate: @escaping (String) -> Void) {
-        self.nodeID = nodeID
-        self.onActivate = onActivate
-        super.init(accessibilityContainer: container)
-    }
-
-    override func accessibilityActivate() -> Bool {
-        onActivate(nodeID)
-        return true
-    }
+public final class StarCloudNodeButton: UIButton {
+    public var nodeID: String = ""
+    public var nodeWorldPosition: CGPoint = .zero
+    public var nodeDomainHex: String = "#3ECF8E"
 }

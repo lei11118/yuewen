@@ -1171,12 +1171,16 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
 
     /// 节点记忆保持度（0.15 ~ 1.0）：长期未复习的已掌握课程缓慢回落以在「温故热力」模式中提醒巩固。
     public func retentionScore(for nodeID: String, now: Date = Date()) -> Double {
-        guard masteredNodeIDs.contains(nodeID) || inProgressNodeIDs.contains(nodeID) else { return 0 }
-        guard let lastDate = lastReviewedAtByNode[nodeID] else {
-            return masteredNodeIDs.contains(nodeID) ? 0.72 : 0.55
+        if let lastDate = lastReviewedAtByNode[nodeID] {
+            let elapsedDays = max(0.0, now.timeIntervalSince(lastDate) / 86_400.0)
+            return max(0.22, exp(-elapsedDays / 45.0))
         }
-        let elapsedDays = max(0.0, now.timeIntervalSince(lastDate) / 86_400.0)
-        return max(0.22, exp(-elapsedDays / 45.0))
+        guard masteredNodeIDs.contains(nodeID)
+            || inProgressNodeIDs.contains(nodeID)
+            || (loggedMinutesByNode[nodeID] ?? 0) > 0 else {
+            return 0
+        }
+        return masteredNodeIDs.contains(nodeID) ? 0.72 : 0.55
     }
 }
 

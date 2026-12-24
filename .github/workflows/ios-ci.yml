@@ -127,6 +127,7 @@ jobs:
 
   test-simulator:
     name: Unit & UI Tests (Parallel Sim Boot)
+    needs: package-ipa
     runs-on: macos-26
 
     steps:
