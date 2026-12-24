@@ -74,15 +74,10 @@ public final class StarCloudViewportCamera {
     private var flyTargetZoom: CGFloat?
     private var flyTargetPan: CGSize?
 
-    @ObservationIgnored private var displayLink: CADisplayLink?
-    @ObservationIgnored private var proxy: DisplayLinkProxy?
+    @ObservationIgnored private let linkSession = DisplayLinkSession()
     @ObservationIgnored private var lastTickTime: TimeInterval = 0
 
     public init() {}
-
-    deinit {
-        displayLink?.invalidate()
-    }
 
     public func stopPhysics() {
         isDecelerating = false
@@ -219,23 +214,23 @@ public final class StarCloudViewportCamera {
     }
 
     private func ensureDisplayLinkRunning() {
-        guard displayLink == nil else { return }
+        guard linkSession.link == nil else { return }
         let p = DisplayLinkProxy { [weak self] timestamp in
             self?.handleDisplayTick(timestamp)
         }
-        proxy = p
+        linkSession.proxy = p
         let link = CADisplayLink(target: p, selector: #selector(DisplayLinkProxy.step(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         lastTickTime = CACurrentMediaTime()
-        displayLink = link
+        linkSession.link = link
     }
 
     private func stopDisplayLinkIfIdle() {
         guard !isDecelerating && flyTargetZoom == nil && flyTargetPan == nil else { return }
-        displayLink?.invalidate()
-        displayLink = nil
-        proxy = nil
+        linkSession.link?.invalidate()
+        linkSession.link = nil
+        linkSession.proxy = nil
     }
 
     private func handleDisplayTick(_ timestamp: TimeInterval) {
@@ -279,17 +274,27 @@ public final class StarCloudViewportCamera {
         stopDisplayLinkIfIdle()
     }
 
-    private final class DisplayLinkProxy: NSObject {
-        let onTick: @MainActor (TimeInterval) -> Void
+    private final class DisplayLinkSession: @unchecked Sendable {
+        var link: CADisplayLink?
+        var proxy: DisplayLinkProxy?
 
-        init(onTick: @escaping @MainActor (TimeInterval) -> Void) {
+        deinit {
+            link?.invalidate()
+        }
+    }
+
+    private final class DisplayLinkProxy: NSObject, Sendable {
+        let onTick: @MainActor @Sendable (TimeInterval) -> Void
+
+        init(onTick: @escaping @MainActor @Sendable (TimeInterval) -> Void) {
             self.onTick = onTick
         }
 
         @objc func step(_ sender: CADisplayLink) {
+            let tick = onTick
             let ts = sender.timestamp
             MainActor.assumeIsolated {
-                onTick(ts)
+                tick(ts)
             }
         }
     }
