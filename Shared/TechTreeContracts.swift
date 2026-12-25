@@ -286,7 +286,7 @@ public enum TechTreeDomain: String, CaseIterable, Codable, Identifiable, Hashabl
     }
 }
 
-/// 学科大星域内部的「研究方向 / 次级分支子星域」元数据（仅在缩放进入对应学科时显现其独立色块与空洞海岸）。
+/// 学科大星域内部的「研究方向 / 次级分支子星域」元数据（覆盖 GB/T 13745 二级学科与现代高阶方向）。
 public struct TechTreeSubfieldSpec: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let discipline: TechTreeDomain
@@ -294,8 +294,14 @@ public struct TechTreeSubfieldSpec: Identifiable, Codable, Hashable, Sendable {
     public let englishTitle: String
     public let accentHex: String
     public let classificationCode: String
+    public let gbCode: String
+    public let parentDisciplineTitle: String
     public let unsolvedFrontierSummary: String
     public let order: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case id, discipline, title, englishTitle, accentHex, classificationCode, gbCode, parentDisciplineTitle, unsolvedFrontierSummary, order
+    }
 
     public init(
         id: String,
@@ -304,6 +310,8 @@ public struct TechTreeSubfieldSpec: Identifiable, Codable, Hashable, Sendable {
         englishTitle: String = "",
         accentHex: String? = nil,
         classificationCode: String = "",
+        gbCode: String = "",
+        parentDisciplineTitle: String = "",
         unsolvedFrontierSummary: String = "",
         order: Int = 0
     ) {
@@ -313,8 +321,156 @@ public struct TechTreeSubfieldSpec: Identifiable, Codable, Hashable, Sendable {
         self.englishTitle = englishTitle
         self.accentHex = accentHex ?? discipline.accentHex
         self.classificationCode = classificationCode
+        self.gbCode = gbCode.isEmpty ? classificationCode : gbCode
+        self.parentDisciplineTitle = parentDisciplineTitle
         self.unsolvedFrontierSummary = unsolvedFrontierSummary
         self.order = order
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        discipline = try c.decode(TechTreeDomain.self, forKey: .discipline)
+        title = try c.decode(String.self, forKey: .title)
+        englishTitle = try c.decodeIfPresent(String.self, forKey: .englishTitle) ?? ""
+        accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? discipline.accentHex
+        let clsCode = try c.decodeIfPresent(String.self, forKey: .classificationCode) ?? ""
+        classificationCode = clsCode
+        gbCode = try c.decodeIfPresent(String.self, forKey: .gbCode) ?? clsCode
+        parentDisciplineTitle = try c.decodeIfPresent(String.self, forKey: .parentDisciplineTitle) ?? ""
+        unsolvedFrontierSummary = try c.decodeIfPresent(String.self, forKey: .unsolvedFrontierSummary) ?? ""
+        order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
+    }
+}
+
+/// 大学本科专业培养方案规格（对接中国教育部 2025 目录 + 美国 NCES CIP 2020，共计 1,080+ 真实专业）。
+public struct TechTreeMajorSpec: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let code: String
+    public let title: String
+    public let englishTitle: String
+    public let source: String
+    public let gateCode: String
+    public let gateTitle: String
+    public let groupCode: String
+    public let groupTitle: String
+    public let primaryDomain: TechTreeDomain
+    public let undergraduateNodeIDs: [String]
+    public let unlockableDirectionIDs: [String]
+
+    public init(
+        id: String,
+        code: String,
+        title: String,
+        englishTitle: String = "",
+        source: String = "MOE-2025",
+        gateCode: String,
+        gateTitle: String,
+        groupCode: String,
+        groupTitle: String,
+        primaryDomain: TechTreeDomain,
+        undergraduateNodeIDs: [String],
+        unlockableDirectionIDs: [String]
+    ) {
+        self.id = id
+        self.code = code
+        self.title = title
+        self.englishTitle = englishTitle
+        self.source = source
+        self.gateCode = gateCode
+        self.gateTitle = gateTitle
+        self.groupCode = groupCode
+        self.groupTitle = groupTitle
+        self.primaryDomain = primaryDomain
+        self.undergraduateNodeIDs = undergraduateNodeIDs
+        self.unlockableDirectionIDs = unlockableDirectionIDs
+    }
+}
+
+/// 门类 / 专业类分组摘要模型（用于引导页 12 门类 × 93 专业类极速浏览筛选）。
+public struct TechTreeMajorCategoryGroup: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { code }
+    public let code: String
+    public let title: String
+    public let gateCode: String
+    public let count: Int
+}
+
+/// 全球大学本科专业培养方案目录（三层解耦知识本体的第一层专业索引）。
+public struct TechTreeMajorCatalog: Codable, Equatable, Hashable, Sendable {
+    public let schemaVersion: Int
+    public let title: String
+    public let gateCount: Int
+    public let groupCount: Int
+    public let majors: [TechTreeMajorSpec]
+
+    public static let empty = TechTreeMajorCatalog(
+        schemaVersion: 5,
+        title: "大学专业目录",
+        gateCount: 0,
+        groupCount: 0,
+        majors: []
+    )
+
+    public init(
+        schemaVersion: Int = 5,
+        title: String = "全球大学本科专业培养方案目录",
+        gateCount: Int? = nil,
+        groupCount: Int? = nil,
+        majors: [TechTreeMajorSpec]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.title = title
+        self.gateCount = gateCount ?? Set(majors.map(\.gateCode)).count
+        self.groupCount = groupCount ?? Set(majors.map(\.groupCode)).count
+        self.majors = majors
+    }
+
+    public func major(for id: String) -> TechTreeMajorSpec? {
+        majors.first { $0.id == id }
+    }
+
+    public func gates() -> [TechTreeMajorCategoryGroup] {
+        var bucket: [String: (title: String, count: Int)] = [:]
+        for m in majors {
+            var cur = bucket[m.gateCode] ?? (m.gateTitle, 0)
+            cur.count += 1
+            bucket[m.gateCode] = cur
+        }
+        return bucket
+            .sorted { $0.key < $1.key }
+            .map { TechTreeMajorCategoryGroup(code: $0.key, title: $0.value.title, gateCode: $0.key, count: $0.value.count) }
+    }
+
+    public func groups(inGate gateCode: String?) -> [TechTreeMajorCategoryGroup] {
+        var bucket: [String: (title: String, gate: String, count: Int)] = [:]
+        for m in majors {
+            if let gateCode, !gateCode.isEmpty, m.gateCode != gateCode { continue }
+            var cur = bucket[m.groupCode] ?? (m.groupTitle, m.gateCode, 0)
+            cur.count += 1
+            bucket[m.groupCode] = cur
+        }
+        return bucket
+            .sorted { $0.key < $1.key }
+            .map { TechTreeMajorCategoryGroup(code: $0.key, title: $0.value.title, gateCode: $0.value.gate, count: $0.value.count) }
+    }
+
+    public func filteredMajors(
+        gateCode: String? = nil,
+        groupCode: String? = nil,
+        query: String = ""
+    ) -> [TechTreeMajorSpec] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return majors.filter { m in
+            if let gateCode, !gateCode.isEmpty, m.gateCode != gateCode { return false }
+            if let groupCode, !groupCode.isEmpty, m.groupCode != groupCode { return false }
+            guard !q.isEmpty else { return true }
+            return m.title.localizedCaseInsensitiveContains(q)
+                || m.code.localizedCaseInsensitiveContains(q)
+                || m.englishTitle.localizedCaseInsensitiveContains(q)
+                || m.groupTitle.localizedCaseInsensitiveContains(q)
+                || m.gateTitle.localizedCaseInsensitiveContains(q)
+        }
     }
 }
 
@@ -1505,6 +1661,52 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// 跨学科前置显影策略：默认直接先修 + 核心 1 跳跨学科前置（清爽不臃肿），可选完整传递闭包。
+public enum TechTreePrereqVisibilityPolicy: String, CaseIterable, Codable, Hashable, Sendable {
+    case coreOneHop = "core_one_hop"
+    case fullClosure = "full_closure"
+}
+
+/// 学习者个人学籍档案（记录 K-12 已修课、所选大学专业、本科达标后解锁的研究方向专精及迷雾视图偏好）。
+public struct TechTreeLearnerProfile: Codable, Equatable, Hashable, Sendable {
+    public var hasCompletedOnboarding: Bool
+    public var claimedK12NodeIDs: Set<String>
+    public var selectedMajorIDs: [String]
+    public var selectedSpecializationIDs: [String]
+    public var collapseMasteredFoundation: Bool
+    public var prereqPolicy: TechTreePrereqVisibilityPolicy
+
+    private enum CodingKeys: String, CodingKey {
+        case hasCompletedOnboarding, claimedK12NodeIDs, selectedMajorIDs, selectedSpecializationIDs, collapseMasteredFoundation, prereqPolicy
+    }
+
+    public init(
+        hasCompletedOnboarding: Bool = false,
+        claimedK12NodeIDs: Set<String> = [],
+        selectedMajorIDs: [String] = [],
+        selectedSpecializationIDs: [String] = [],
+        collapseMasteredFoundation: Bool = true,
+        prereqPolicy: TechTreePrereqVisibilityPolicy = .coreOneHop
+    ) {
+        self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.claimedK12NodeIDs = claimedK12NodeIDs
+        self.selectedMajorIDs = selectedMajorIDs
+        self.selectedSpecializationIDs = selectedSpecializationIDs
+        self.collapseMasteredFoundation = collapseMasteredFoundation
+        self.prereqPolicy = prereqPolicy
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
+        claimedK12NodeIDs = try c.decodeIfPresent(Set<String>.self, forKey: .claimedK12NodeIDs) ?? []
+        selectedMajorIDs = try c.decodeIfPresent([String].self, forKey: .selectedMajorIDs) ?? []
+        selectedSpecializationIDs = try c.decodeIfPresent([String].self, forKey: .selectedSpecializationIDs) ?? []
+        collapseMasteredFoundation = try c.decodeIfPresent(Bool.self, forKey: .collapseMasteredFoundation) ?? true
+        prereqPolicy = try c.decodeIfPresent(TechTreePrereqVisibilityPolicy.self, forKey: .prereqPolicy) ?? .coreOneHop
+    }
+}
+
 /// 单棵科技树独立学习进度状态（完全独立于文档/生词/书签，支持原子持久化、个人追加知识点与心流专注计时）。
 public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
     public var graphID: String
@@ -1516,10 +1718,11 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
     public var customUnitsByNode: [String: [TechTreeKnowledgeUnit]]
     public var lastReviewedAtByNode: [String: Date]
     public var loggedMinutesByNode: [String: Int]
+    public var learnerProfile: TechTreeLearnerProfile
     public var updatedAt: Date
 
     private enum CodingKeys: String, CodingKey {
-        case graphID, masteredNodeIDs, inProgressNodeIDs, bookmarkedGoalNodeIDs, personalNotes, completedUnitIDsByNode, customUnitsByNode, lastReviewedAtByNode, loggedMinutesByNode, updatedAt
+        case graphID, masteredNodeIDs, inProgressNodeIDs, bookmarkedGoalNodeIDs, personalNotes, completedUnitIDsByNode, customUnitsByNode, lastReviewedAtByNode, loggedMinutesByNode, learnerProfile, updatedAt
     }
 
     public init(
@@ -1532,6 +1735,7 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         customUnitsByNode: [String: [TechTreeKnowledgeUnit]] = [:],
         lastReviewedAtByNode: [String: Date] = [:],
         loggedMinutesByNode: [String: Int] = [:],
+        learnerProfile: TechTreeLearnerProfile = TechTreeLearnerProfile(),
         updatedAt: Date = Date()
     ) {
         self.graphID = graphID
@@ -1543,6 +1747,7 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         self.customUnitsByNode = customUnitsByNode
         self.lastReviewedAtByNode = lastReviewedAtByNode
         self.loggedMinutesByNode = loggedMinutesByNode
+        self.learnerProfile = learnerProfile
         self.updatedAt = updatedAt
     }
 
@@ -1557,6 +1762,7 @@ public struct TechTreeProgressState: Codable, Equatable, Hashable, Sendable {
         customUnitsByNode = try c.decodeIfPresent([String: [TechTreeKnowledgeUnit]].self, forKey: .customUnitsByNode) ?? [:]
         lastReviewedAtByNode = try c.decodeIfPresent([String: Date].self, forKey: .lastReviewedAtByNode) ?? [:]
         loggedMinutesByNode = try c.decodeIfPresent([String: Int].self, forKey: .loggedMinutesByNode) ?? [:]
+        learnerProfile = try c.decodeIfPresent(TechTreeLearnerProfile.self, forKey: .learnerProfile) ?? TechTreeLearnerProfile()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
@@ -1758,7 +1964,15 @@ public struct TechTreeQuantifiedMetrics: Equatable, Hashable, Sendable {
 extension TechTreeGraph {
     /// 计算整棵科技树的精确可量化升级数据、分学段/分学科/分研究方向分布与下一步先修推荐。
     public func computeQuantifiedMetrics(progress: TechTreeProgressState) -> TechTreeQuantifiedMetrics {
-        let totalNodes = nodes.count
+        computeQuantifiedMetrics(for: nodes, progress: progress)
+    }
+
+    /// 针对指定可见子图（迷雾显影后节点集）计算精准量化学习进展与等级。
+    public func computeQuantifiedMetrics(
+        for subsetNodes: [TechTreeNode],
+        progress: TechTreeProgressState
+    ) -> TechTreeQuantifiedMetrics {
+        let totalNodes = subsetNodes.count
         var masteredNodes = 0
         var inProgressNodes = 0
         var availableNodes = 0
@@ -1798,13 +2012,13 @@ extension TechTreeGraph {
         var quests: [(score: Int, rec: TechTreeQuestRecommendation)] = []
 
         var outgoingCounts: [String: Int] = [:]
-        for n in nodes {
+        for n in subsetNodes {
             for p in Set(n.prerequisiteIDs) {
                 outgoingCounts[p, default: 0] += 1
             }
         }
 
-        for node in nodes {
+        for node in subsetNodes {
             let status = unlockState(
                 for: node.id,
                 masteredIDs: progress.masteredNodeIDs,
@@ -2282,5 +2496,262 @@ extension TechTreeGraph {
             }
         }
         return nil
+    }
+}
+
+// MARK: - 量化教学迷雾显影投影引擎（Visible Subgraph Projection）
+
+/// 可见子图有向边模型。
+public struct TechTreeVisibleEdge: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { "\(from)->\(to)" }
+    public let from: String
+    public let to: String
+
+    public init(from: String, to: String) {
+        self.from = from
+        self.to = to
+    }
+}
+
+/// 迷雾技能树中节点承载的教学职责角色。
+public enum TechTreeVisibleNodeRole: String, Codable, Equatable, Hashable, Sendable {
+    /// 已掌握的基础学段或过往已修知识点
+    case foundationMastered = "foundation_mastered"
+    /// 所选专业/专精从迷雾自动拉出的前置依赖节点（常跨学科）
+    case prereqBridge = "prereq_bridge"
+    /// 当前选中大学专业的本科核心/专业阶层节点
+    case majorCore = "major_core"
+    /// 本科达标后选定的高阶研究方向专精节点
+    case specialization = "specialization"
+
+    public var badgeTitle: String {
+        switch self {
+        case .foundationMastered: return "已修基石"
+        case .prereqBridge: return "先修前置"
+        case .majorCore: return "专业本科"
+        case .specialization: return "方向专精"
+        }
+    }
+}
+
+/// 单个大学专业当前本科修习与专精解锁态势。
+public struct TechTreeMajorProgressionSummary: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { major.id }
+    public let major: TechTreeMajorSpec
+    public let totalNodes: Int
+    public let masteredNodes: Int
+    public let progressRatio: Double
+    public let isSpecializationUnlocked: Bool
+    public let isUndergraduateComplete: Bool
+    public let remainingNodesToUnlockSpec: Int
+}
+
+/// 严格按用户个人学籍档案、已掌握节点与晋升门槛投影出的迷雾技能树子图。
+public struct TechTreeVisibilityProjection: Equatable, Hashable, Sendable {
+    public let visibleNodes: [TechTreeNode]
+    public let visibleNodeIDs: Set<String>
+    public let visibleEdges: [TechTreeVisibleEdge]
+    public let roleByNodeID: [String: TechTreeVisibleNodeRole]
+    public let prereqBridgeSourceDomainByNodeID: [String: TechTreeDomain]
+    public let collapsedFoundationNodeIDs: Set<String>
+    public let displayedCanvasNodes: [TechTreeNode]
+    public let majorProgressions: [TechTreeMajorProgressionSummary]
+    public let canUnlockAnySpecialization: Bool
+    public let availableSpecializationSpecs: [TechTreeSubfieldSpec]
+    public let visibleMetrics: TechTreeQuantifiedMetrics
+
+    public var hasHigherSelection: Bool {
+        !majorProgressions.isEmpty
+    }
+
+    public var primaryMajorProgression: TechTreeMajorProgressionSummary? {
+        majorProgressions.first
+    }
+
+    public static let empty = TechTreeVisibilityProjection(
+        visibleNodes: [],
+        visibleNodeIDs: [],
+        visibleEdges: [],
+        roleByNodeID: [:],
+        prereqBridgeSourceDomainByNodeID: [:],
+        collapsedFoundationNodeIDs: [],
+        displayedCanvasNodes: [],
+        majorProgressions: [],
+        canUnlockAnySpecialization: false,
+        availableSpecializationSpecs: [],
+        visibleMetrics: TechTreeGraph(id: "empty", title: "", nodes: []).computeQuantifiedMetrics(
+            for: [],
+            progress: TechTreeProgressState(graphID: "empty")
+        )
+    )
+}
+
+extension TechTreeGraph {
+    /// 按严格「迷雾显影」原则生成个人可见技能树子图：
+    /// 1. 未选专业时，绝对仅显示 `masteredNodeIDs` 内的已掌握技能，绝不泄露未掌握知识；
+    /// 2. 选定大学专业后，显影所选专业的本科阶层 (`Stage 3`) + 其直接/核心前置依赖（不拉入无关学科）；
+    /// 3. 本科修毕 >= 80%（或某研究方向的全部本科前置已修完）后，解锁高一级研究方向专精并展开对应 `Stage 4` 及其前置，直至教学之终点。
+    public func projectVisibleSubgraph(
+        profile: TechTreeLearnerProfile,
+        progress: TechTreeProgressState,
+        majorCatalog: TechTreeMajorCatalog
+    ) -> TechTreeVisibilityProjection {
+        let nodeByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        let subfieldByID = Dictionary(uniqueKeysWithValues: subfields.map { ($0.id, $0) })
+        let masteredSet = progress.masteredNodeIDs.intersection(Set(nodeByID.keys))
+
+        let selectedMajors = profile.selectedMajorIDs.compactMap { majorCatalog.major(for: $0) }
+        var majorNodeIDs = Set<String>()
+        var majorProgressions: [TechTreeMajorProgressionSummary] = []
+        var allowedDirIDSet = Set<String>()
+
+        for major in selectedMajors {
+            let validUG = major.undergraduateNodeIDs.filter { nodeByID[$0] != nil }
+            let ugSet = Set(validUG)
+            majorNodeIDs.formUnion(ugSet)
+
+            let doneCount = ugSet.filter { masteredSet.contains($0) }.count
+            let totalCount = ugSet.count
+            let ratio = totalCount > 0 ? Double(doneCount) / Double(totalCount) : 0
+            let unlockThreshold = totalCount > 0 ? Int((Double(totalCount) * 0.80).rounded(.up)) : 0
+            let ratioUnlocked = totalCount > 0 && (ratio >= 0.80 || doneCount >= unlockThreshold)
+
+            // 亦支持当某一具体研究方向的全部 Stage 3 前置课均已掌握时提前开启该方向专精
+            var prereqReadyDirs = Set<String>()
+            for dirID in major.unlockableDirectionIDs {
+                let dirStage4 = nodes.filter { $0.subfieldID == dirID && $0.stage == .graduateResearch }
+                guard !dirStage4.isEmpty else { continue }
+                let requiredS3Prereqs = Set(dirStage4.flatMap(\.prerequisiteIDs)).filter {
+                    if let pn = nodeByID[$0] { return pn.stage <= .undergraduate }
+                    return false
+                }
+                if !requiredS3Prereqs.isEmpty && requiredS3Prereqs.isSubset(of: masteredSet) {
+                    prereqReadyDirs.insert(dirID)
+                }
+            }
+
+            let unlocked = ratioUnlocked || !prereqReadyDirs.isEmpty
+            if ratioUnlocked {
+                allowedDirIDSet.formUnion(major.unlockableDirectionIDs)
+            } else {
+                allowedDirIDSet.formUnion(prereqReadyDirs)
+            }
+
+            majorProgressions.append(
+                TechTreeMajorProgressionSummary(
+                    major: major,
+                    totalNodes: totalCount,
+                    masteredNodes: doneCount,
+                    progressRatio: ratio,
+                    isSpecializationUnlocked: unlocked,
+                    isUndergraduateComplete: totalCount > 0 && doneCount >= totalCount,
+                    remainingNodesToUnlockSpec: max(0, unlockThreshold - doneCount)
+                )
+            )
+        }
+
+        let selectedSpecIDs = Set(profile.selectedSpecializationIDs).intersection(allowedDirIDSet)
+        let specNodeIDs: Set<String> = Set(
+            nodes.compactMap { n in
+                guard n.stage == .graduateResearch, selectedSpecIDs.contains(n.subfieldID) else {
+                    return nil
+                }
+                return n.id
+            }
+        )
+
+        // 若未选定任何专业且无已解锁专精，严格仅呈现已掌握节点（零未掌握节点泄露）
+        let higherSeed = majorNodeIDs.union(specNodeIDs)
+        var prereqBridgeIDs = Set<String>()
+        if !higherSeed.isEmpty {
+            switch profile.prereqPolicy {
+            case .coreOneHop:
+                var directPrereqs = Set<String>()
+                for sid in higherSeed {
+                    for pid in nodeByID[sid]?.prerequisiteIDs ?? [] where nodeByID[pid] != nil {
+                        directPrereqs.insert(pid)
+                    }
+                }
+                // 若有专精分支包含多层 Stage 4 链，补齐同一研究方向内部的直接前置以便逐层点亮到终点
+                for sid in specNodeIDs {
+                    for aid in ancestors(of: sid) {
+                        if let an = nodeByID[aid], an.stage == .graduateResearch, selectedSpecIDs.contains(an.subfieldID) {
+                            directPrereqs.insert(aid)
+                        }
+                    }
+                }
+                prereqBridgeIDs = directPrereqs.subtracting(higherSeed)
+            case .fullClosure:
+                var closure = Set<String>()
+                for sid in higherSeed {
+                    closure.formUnion(ancestors(of: sid))
+                }
+                prereqBridgeIDs = closure.subtracting(higherSeed)
+            }
+        }
+
+        let visibleSet = masteredSet.union(majorNodeIDs).union(specNodeIDs).union(prereqBridgeIDs)
+        let visibleNodes = nodes.filter { visibleSet.contains($0.id) }
+
+        var roleByID: [String: TechTreeVisibleNodeRole] = [:]
+        var bridgeDomainByID: [String: TechTreeDomain] = [:]
+        for node in visibleNodes {
+            if specNodeIDs.contains(node.id) {
+                roleByID[node.id] = .specialization
+            } else if majorNodeIDs.contains(node.id) {
+                roleByID[node.id] = .majorCore
+            } else if prereqBridgeIDs.contains(node.id) {
+                roleByID[node.id] = .prereqBridge
+                if !masteredSet.contains(node.id) {
+                    bridgeDomainByID[node.id] = node.domain
+                }
+            } else {
+                roleByID[node.id] = .foundationMastered
+            }
+        }
+
+        var visibleEdges: [TechTreeVisibleEdge] = []
+        var seenEdges = Set<String>()
+        for node in visibleNodes {
+            for pid in node.prerequisiteIDs where visibleSet.contains(pid) {
+                let key = "\(pid)->\(node.id)"
+                if seenEdges.insert(key).inserted {
+                    visibleEdges.append(TechTreeVisibleEdge(from: pid, to: node.id))
+                }
+            }
+        }
+
+        // 若开启「折叠已修基础层」且已选定专业，则将不属于当前专业/专精及直接先修桥的过往已掌握节点（含已修 K-12 与其他已完成专业）收纳入底部归档基石卡
+        var collapsedFoundationIDs = Set<String>()
+        if profile.collapseMasteredFoundation && !higherSeed.isEmpty {
+            for node in visibleNodes where masteredSet.contains(node.id) && !higherSeed.contains(node.id) && !prereqBridgeIDs.contains(node.id) {
+                collapsedFoundationIDs.insert(node.id)
+            }
+        }
+        let displayedCanvasNodes = visibleNodes.filter { !collapsedFoundationIDs.contains($0.id) }
+
+        let availableSpecSpecs: [TechTreeSubfieldSpec] = allowedDirIDSet
+            .compactMap { subfieldByID[$0] }
+            .sorted { lhs, rhs in
+                if lhs.discipline != rhs.discipline { return lhs.discipline.sortIndex < rhs.discipline.sortIndex }
+                if lhs.order != rhs.order { return lhs.order < rhs.order }
+                return lhs.title < rhs.title
+            }
+
+        let visibleMetrics = computeQuantifiedMetrics(for: visibleNodes, progress: progress)
+
+        return TechTreeVisibilityProjection(
+            visibleNodes: visibleNodes,
+            visibleNodeIDs: visibleSet,
+            visibleEdges: visibleEdges,
+            roleByNodeID: roleByID,
+            prereqBridgeSourceDomainByNodeID: bridgeDomainByID,
+            collapsedFoundationNodeIDs: collapsedFoundationIDs,
+            displayedCanvasNodes: displayedCanvasNodes,
+            majorProgressions: majorProgressions,
+            canUnlockAnySpecialization: !availableSpecSpecs.isEmpty,
+            availableSpecializationSpecs: availableSpecSpecs,
+            visibleMetrics: visibleMetrics
+        )
     }
 }

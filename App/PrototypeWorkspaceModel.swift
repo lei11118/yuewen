@@ -252,6 +252,11 @@ public final class PrototypeWorkspaceModel {
     public private(set) var techTreeMetrics: TechTreeQuantifiedMetrics = BuiltInAllIndustryTechTree.graph.computeQuantifiedMetrics(
         progress: TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
     )
+    public private(set) var techTreeVisibilityProjection: TechTreeVisibilityProjection = BuiltInAllIndustryTechTree.graph.projectVisibleSubgraph(
+        profile: TechTreeLearnerProfile(),
+        progress: TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID),
+        majorCatalog: BuiltInAllIndustryTechTree.majorCatalog
+    )
     public var techTreeValidationWarnings: [String] = []
     public var techTreeImportError: String?
     public var isPresentingTechTreeAtlas: Bool = false
@@ -3174,6 +3179,11 @@ public final class PrototypeWorkspaceModel {
         let prevMastered = previousMasteredIDs ?? techTreeProgress.masteredNodeIDs
         let next = activeTechTree.computeQuantifiedMetrics(progress: techTreeProgress)
         techTreeMetrics = next
+        techTreeVisibilityProjection = activeTechTree.projectVisibleSubgraph(
+            profile: techTreeProgress.learnerProfile,
+            progress: techTreeProgress,
+            majorCatalog: BuiltInAllIndustryTechTree.majorCatalog
+        )
         guard triggerCeremonyIfNewlyConquered else { return }
 
         if let event = activeTechTree.detectHighestBreakthrough(
@@ -3191,6 +3201,138 @@ public final class PrototypeWorkspaceModel {
                 techTreeRibbonClearTask?.cancel()
                 activeBreakthroughRibbon = nil
                 activeBreakthroughCeremony = event
+            }
+        }
+    }
+
+    public var techTreeMajorCatalog: TechTreeMajorCatalog {
+        BuiltInAllIndustryTechTree.majorCatalog
+    }
+
+    /// 首次引导或重选完成：原子写入已勾选 K-12 已修课程、所选大学专业并开启迷雾技能树。
+    public func completeTechTreeOnboarding(
+        claimedK12NodeIDs: Set<String>,
+        selectedMajorID: String?,
+        additionalMajorIDs: [String] = []
+    ) {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        let prevK12 = updated.learnerProfile.claimedK12NodeIDs
+        let removedK12 = prevK12.subtracting(claimedK12NodeIDs)
+        let now = Date()
+
+        // 取消之前在引导中勾选但本次取消勾选的 K-12 节点
+        for id in removedK12 {
+            updated.masteredNodeIDs.remove(id)
+            updated.inProgressNodeIDs.remove(id)
+            updated.completedUnitIDsByNode.removeValue(forKey: id)
+        }
+        // 点亮本次勾选的 K-12 已修节点
+        for id in claimedK12NodeIDs {
+            if let node = activeTechTree.node(for: id) {
+                updated.masteredNodeIDs.insert(id)
+                updated.inProgressNodeIDs.remove(id)
+                updated.lastReviewedAtByNode[id] = now
+                updated.completedUnitIDsByNode[id] = Set(node.resolvedKnowledgeUnits(includingCustom: updated.customUnitsByNode).map(\.id))
+            }
+        }
+
+        var majors: [String] = []
+        if let primary = selectedMajorID, techTreeMajorCatalog.major(for: primary) != nil {
+            majors.append(primary)
+        }
+        for extra in additionalMajorIDs where !majors.contains(extra) && techTreeMajorCatalog.major(for: extra) != nil {
+            majors.append(extra)
+        }
+
+        updated.learnerProfile.hasCompletedOnboarding = true
+        updated.learnerProfile.claimedK12NodeIDs = claimedK12NodeIDs
+        updated.learnerProfile.selectedMajorIDs = majors
+        updated.updatedAt = now
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+        persistTechTreeProgressStateAsync(updated, in: graphID)
+    }
+
+    public func updateTechTreeK12Selection(_ nodeIDs: Set<String>) {
+        completeTechTreeOnboarding(
+            claimedK12NodeIDs: nodeIDs,
+            selectedMajorID: techTreeProgress.learnerProfile.selectedMajorIDs.first,
+            additionalMajorIDs: Array(techTreeProgress.learnerProfile.selectedMajorIDs.dropFirst())
+        )
+    }
+
+    public func selectPrimaryTechTreeMajor(_ majorID: String?) {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        if let majorID, techTreeMajorCatalog.major(for: majorID) != nil {
+            var list = [majorID]
+            for extra in updated.learnerProfile.selectedMajorIDs where extra != majorID {
+                list.append(extra)
+            }
+            updated.learnerProfile.selectedMajorIDs = list
+        } else {
+            updated.learnerProfile.selectedMajorIDs = []
+            updated.learnerProfile.selectedSpecializationIDs = []
+        }
+        updated.learnerProfile.hasCompletedOnboarding = true
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+        persistTechTreeProgressStateAsync(updated, in: graphID)
+    }
+
+    public func toggleTechTreeSpecialization(_ subfieldID: String) {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        var specs = updated.learnerProfile.selectedSpecializationIDs
+        if let idx = specs.firstIndex(of: subfieldID) {
+            specs.remove(at: idx)
+        } else {
+            specs.append(subfieldID)
+        }
+        updated.learnerProfile.selectedSpecializationIDs = specs
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+        persistTechTreeProgressStateAsync(updated, in: graphID)
+    }
+
+    public func setTechTreeSpecializationSelection(_ subfieldIDs: [String]) {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        var deduped: [String] = []
+        for id in subfieldIDs where !deduped.contains(id) {
+            deduped.append(id)
+        }
+        updated.learnerProfile.selectedSpecializationIDs = deduped
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+        persistTechTreeProgressStateAsync(updated, in: graphID)
+    }
+
+    public func toggleCollapseMasteredFoundation() {
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        updated.learnerProfile.collapseMasteredFoundation.toggle()
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
+        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+        persistTechTreeProgressStateAsync(updated, in: graphID)
+    }
+
+    private func persistTechTreeProgressStateAsync(_ state: TechTreeProgressState, in graphID: String) {
+        let store = techTreeStore
+        Task { @MainActor [weak self] in
+            if let persisted = try? await store.restoreProgressState(state, in: graphID),
+               let self, self.activeTechTreeID == graphID {
+                self.techTreeProgressByID[graphID] = persisted
             }
         }
     }
@@ -3811,10 +3953,19 @@ public final class PrototypeWorkspaceModel {
         let graph = activeTechTree
         var updated = TechTreeProgressState(graphID: graph.id, updatedAt: Date())
         let apexNodes = graph.nodes.filter(\.isDirectionApex)
-        let lastApexID = apexNodes.last?.id ?? graph.nodes.last?.id
+        let lastApexNode = apexNodes.last ?? graph.nodes.last
+        let lastApexID = lastApexNode?.id
         for node in graph.nodes where node.id != lastApexID {
             updated.masteredNodeIDs.insert(node.id)
             updated.completedUnitIDsByNode[node.id] = Set(node.resolvedKnowledgeUnits.map(\.id))
+        }
+        updated.learnerProfile.hasCompletedOnboarding = true
+        if let targetApex = lastApexNode {
+            if let matchingMajor = techTreeMajorCatalog.majors.first(where: { $0.unlockableDirectionIDs.contains(targetApex.subfieldID) })
+                ?? techTreeMajorCatalog.majors.first {
+                updated.learnerProfile.selectedMajorIDs = [matchingMajor.id]
+            }
+            updated.learnerProfile.selectedSpecializationIDs = [targetApex.subfieldID]
         }
         techTreeProgress = updated
         techTreeProgressByID[graph.id] = updated

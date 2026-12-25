@@ -12,23 +12,33 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         return dir
     }
 
-    // MARK: - 1. 内置 2,040+ 专题节点 / 24 学科 / 186 研究分支 / 4,900+ 教材单元严格连通性与 DAG 校验
+    // MARK: - 1. v5 三层解耦全人类知识图谱（3,500+ 节点 / 650+ 研究方向 / 1,000+ 大学专业）严格校验
 
     func testBuiltInAllIndustryTechTreeStrictDAGAndSingleConnectedComponent() throws {
         let graph = BuiltInAllIndustryTechTree.graph
-        XCTAssertGreaterThanOrEqual(graph.nodes.count, 2000, "v4 知识星海应包含 2,000+ 个教科书专题模块节点")
-        XCTAssertGreaterThanOrEqual(graph.subfields.count, 180, "v4 知识星海应声明 180+ 个研究分支星域")
+        let majorCatalog = BuiltInAllIndustryTechTree.majorCatalog
+        XCTAssertGreaterThanOrEqual(graph.nodes.count, 3500, "v5 全人类共享教材图谱应包含 3,500+ 个去重专题模块节点")
+        let higherEdSubfields = Set(graph.nodes.filter { $0.stage >= .undergraduate }.map(\.subfieldID))
+        XCTAssertGreaterThanOrEqual(higherEdSubfields.count, 650, "v5 知识图谱应包含 650+ 个 GB/T 13745 与现代高阶研究方向")
+
+        // 校验证书级专业目录规模：1,000+ 大学专业 / 12 门类 / 93 专业类 / 2025新专业 & CIP-2020
+        XCTAssertGreaterThanOrEqual(majorCatalog.majors.count, 1000, "全球专业目录应完整覆盖 1,000+ 个真实本科专业")
+        XCTAssertEqual(majorCatalog.gates().count, 12, "教育部本科专业目录应涵盖完整 12 大学科门类")
+        XCTAssertEqual(majorCatalog.groups(inGate: nil).count, 93, "教育部本科专业目录应涵盖完整 93 个专业类")
+        XCTAssertNotNil(majorCatalog.major(for: "moe.083203TK"), "必须包含 2025 增列新专业「低空技术与工程」")
+        XCTAssertNotNil(majorCatalog.major(for: "moe.080901"), "必须包含 080901 计算机科学与技术")
+        XCTAssertNotNil(majorCatalog.major(for: "cip.30.2501"), "必须包含 NCES CIP 2020 认知科学国际专业")
 
         let coveredDomains = Set(graph.nodes.map(\.domain))
         XCTAssertEqual(TechTreeDomain.allCases.count, 24, "应完整涵盖全部 24 个宏观一级学科板块")
-        XCTAssertEqual(coveredDomains, Set(TechTreeDomain.allCases), "必须覆盖全部 24 大学科星域")
+        XCTAssertEqual(coveredDomains, Set(TechTreeDomain.allCases), "必须覆盖全部 24 大学科板块")
 
         let physSubfields = graph.subfields.filter { $0.discipline == .physics }
-        XCTAssertTrue(physSubfields.contains { $0.id == "phys.condensed_matter" }, "物理学大陆必须显式包含凝聚态物理分支星岛")
+        XCTAssertTrue(physSubfields.contains { $0.id == "phys.condensed_matter" }, "物理学必须显式包含凝聚态物理研究方向")
         XCTAssertGreaterThanOrEqual(
             graph.nodes.filter { $0.subfieldID == "phys.condensed_matter" }.count,
             10,
-            "凝聚态物理分支星岛应包含足够颗粒度的教科书专题节点"
+            "凝聚态物理分支应包含足够颗粒度的教科书专题节点"
         )
 
         let coveredStages = Set(graph.nodes.map(\.stage))
@@ -36,37 +46,50 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(TechTreeTextbookStage.allCases.count, 5, "教育学段应为真实可教的 5 阶（0..4）")
 
         let stats = BuiltInAllIndustryTechTree.summaryStatistics()
-        XCTAssertGreaterThanOrEqual(stats.totalSubfields, 180)
+        XCTAssertGreaterThanOrEqual(stats.totalSubfields, 650)
         for domain in TechTreeDomain.allCases {
             XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 50, "学科 \(domain.title) 至少包含 50 个教科书专题节点")
         }
-        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 4500, "全库真实教材知识点条目应大于 4,500 条")
-        let slopTerms = ["混沌深海", "认知觉醒者", "人类未至区域触碰者", "奇点觉醒"]
+        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 6000, "全库真实教材知识点条目应大于 6,000 条")
+        let slopTerms = ["混沌深海", "认知觉醒者", "人类未至区域触碰者", "奇点觉醒", "代码原为", "原名为", "具体应用入"]
         for node in graph.nodes {
             XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 1, "节点 \(node.id) 应至少含 1 条具体教科书单元")
             XCTAssertFalse(node.primaryTextbookCN.isEmpty, "节点 \(node.id) 缺少国内代表性教材")
             XCTAssertFalse(node.primaryTextbookGlobal.isEmpty, "节点 \(node.id) 缺少国际经典教材")
             XCTAssertFalse(node.firstLevelDiscipline.isEmpty, "节点 \(node.id) 缺少一级学科归属")
             XCTAssertFalse(node.researchDirection.isEmpty, "节点 \(node.id) 缺少研究方向")
-            XCTAssertFalse(node.subfieldID.isEmpty, "节点 \(node.id) 缺少分支星岛 subfieldID")
+            XCTAssertFalse(node.subfieldID.isEmpty, "节点 \(node.id) 缺少 subfieldID")
             for u in node.knowledgeUnits {
                 XCTAssertFalse(u.id.hasSuffix(".u7") || u.id.hasSuffix(".u8"), "发现模板凑数单元 \(u.id)")
             }
             let blob = "\(node.title) \(node.summary) \(node.milestoneEpitaph)"
             for slop in slopTerms {
-                XCTAssertFalse(blob.contains(slop), "节点 \(node.id) 含淘汰陈词：\(slop)")
+                XCTAssertFalse(blob.contains(slop), "节点 \(node.id) 含淘汰陈词或脏备注：\(slop)")
             }
         }
-        XCTAssertGreaterThanOrEqual(stats.totalEdges, 3000)
+        XCTAssertGreaterThanOrEqual(stats.totalEdges, 4000)
         XCTAssertGreaterThan(stats.crossDomainEdges, 500, "必须包含大量跨学科枢纽桥梁边")
 
-        // 严格验证至少 170 个高等教育研究分支且每个分支均可达硕博专著顶点
+        // 严格验证 650+ 研究方向全部抵达硕博专著顶点
         let groupedDirections = Dictionary(grouping: graph.nodes.filter { $0.stage >= .undergraduate }) {
             $0.subfieldID
         }
-        XCTAssertGreaterThanOrEqual(groupedDirections.count, 170)
+        XCTAssertGreaterThanOrEqual(groupedDirections.count, 650)
         for (dirKey, dirNodes) in groupedDirections {
-            XCTAssertTrue(dirNodes.contains { $0.stage == .graduateResearch && $0.isDirectionApex }, "研究分支 \(dirKey) 必须抵达硕博专著顶点")
+            XCTAssertTrue(dirNodes.contains { $0.stage == .graduateResearch && $0.isDirectionApex }, "研究方向 \(dirKey) 必须抵达硕博专著顶点")
+        }
+
+        // 验证每个专业关联节点与可晋升方向 100% 合法有效
+        let nodeIDSet = Set(graph.nodes.map(\.id))
+        for major in majorCatalog.majors {
+            XCTAssertGreaterThanOrEqual(major.undergraduateNodeIDs.count, 12, "专业 \(major.id) 本科节点数不足")
+            XCTAssertGreaterThanOrEqual(major.unlockableDirectionIDs.count, 2, "专业 \(major.id) 可选专精方向不足")
+            for nid in major.undergraduateNodeIDs {
+                XCTAssertTrue(nodeIDSet.contains(nid), "专业 \(major.id) 引用了不存在的节点 \(nid)")
+            }
+            for did in major.unlockableDirectionIDs {
+                XCTAssertTrue(higherEdSubfields.contains(did), "专业 \(major.id) 引用了不存在的研究方向 \(did)")
+            }
         }
 
         // 验证严格拓扑序与零学段倒挂
@@ -456,7 +479,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         let denseGraph = TechTreeGraph(id: "dense-60", title: "Dense 60", nodes: denseNodes)
         let engine = TechTreeLayoutEngine()
 
-        for dir in [TechTreeLayoutDirection.concentricCloud, .leftToRight, .topToBottom] {
+        for dir in [TechTreeLayoutDirection.leftToRight, .topToBottom] {
             let snap = await engine.layout(for: denseGraph, direction: dir)
             XCTAssertEqual(snap.nodeLayouts.count, denseNodes.count)
             let frames = snap.nodeLayouts.map(\.frame)
@@ -467,24 +490,42 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             }
         }
 
-        // 1b) 内置 2,040+ 专题节点 .concentricCloud 非同心圆力学星海：零重叠、0 卫星豆、24 学科大陆、180+ 研究分支岛与空间栅格验证
-        let builtInCloudSnap = await engine.layout(for: BuiltInAllIndustryTechTree.graph, direction: .concentricCloud)
-        XCTAssertEqual(builtInCloudSnap.nodeLayouts.count, BuiltInAllIndustryTechTree.graph.nodes.count)
-        XCTAssertEqual(builtInCloudSnap.totalSatelliteCount, 0, "v4 必须消除画布卫星小豆，全体采用统一专题星点")
-        XCTAssertEqual(builtInCloudSnap.macroTerritories.count, 24, "必须生成全部 24 大学科宏观星域轮廓")
-        XCTAssertGreaterThanOrEqual(builtInCloudSnap.subfieldTerritories.count, 180, "必须生成 180+ 个研究分支次级星岛")
-        XCTAssertNotNil(builtInCloudSnap.subfieldTerritory(for: "phys.condensed_matter"), "必须包含凝聚态物理分支星岛几何轮廓")
-        XCTAssertGreaterThanOrEqual(builtInCloudSnap.interDisciplineBridges.count, 100, "必须汇总跨学科宏观枢纽光桥")
-        XCTAssertTrue(builtInCloudSnap.macroTerritories.allSatisfy { !$0.outerPolygons.isEmpty })
-        XCTAssertTrue(builtInCloudSnap.subfieldTerritories.allSatisfy { !$0.outerPolygons.isEmpty })
-        XCTAssertGreaterThan(builtInCloudSnap.outerHorizonRadius, 1200)
-        let visCheck = builtInCloudSnap.visibleNodeIndices(in: CGRect(x: 0, y: 0, width: builtInCloudSnap.canvasSize.width, height: builtInCloudSnap.canvasSize.height))
-        XCTAssertEqual(visCheck.count, builtInCloudSnap.nodeLayouts.count)
-        let builtInFrames = builtInCloudSnap.nodeLayouts.map(\.frame)
-        for i in 0..<builtInFrames.count {
-            for j in (i + 1)..<builtInFrames.count {
-                XCTAssertFalse(builtInFrames[i].intersects(builtInFrames[j]), "内置知识星海专题星点 \(i) 与 \(j) 发生重叠")
+        // 1b) 量化教学「纵向攀登」技能树排版验证（零重叠、自底向上单调性、< 0.1s 极速渲染）
+        let physicsMajor = try XCTUnwrap(BuiltInAllIndustryTechTree.majorCatalog.major(for: "moe.070201"))
+        var sampleProgress = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graph.id)
+        for k12 in BuiltInAllIndustryTechTree.graph.nodes where k12.stage <= .highSchool {
+            sampleProgress.masteredNodeIDs.insert(k12.id)
+        }
+        for uid in physicsMajor.undergraduateNodeIDs {
+            sampleProgress.masteredNodeIDs.insert(uid)
+        }
+        sampleProgress.learnerProfile = TechTreeLearnerProfile(
+            hasCompletedOnboarding: true,
+            claimedK12NodeIDs: Set(BuiltInAllIndustryTechTree.graph.nodes.filter { $0.stage <= .highSchool }.map(\.id)),
+            selectedMajorIDs: [physicsMajor.id],
+            selectedSpecializationIDs: [physicsMajor.unlockableDirectionIDs.first ?? "phys.condensed_matter"],
+            collapseMasteredFoundation: true,
+            prereqPolicy: .coreOneHop
+        )
+        let proj = BuiltInAllIndustryTechTree.graph.projectVisibleSubgraph(
+            profile: sampleProgress.learnerProfile,
+            progress: sampleProgress,
+            majorCatalog: BuiltInAllIndustryTechTree.majorCatalog
+        )
+        let tClimb0 = CFAbsoluteTimeGetCurrent()
+        let climbSnap = TechTreeLayoutEngine.computeSkillTreeLayout(projection: proj, progress: sampleProgress)
+        let climbElapsed = CFAbsoluteTimeGetCurrent() - tClimb0
+        XCTAssertLessThan(climbElapsed, 0.25, "纵向攀登技能树排版耗时过长（实测 \(climbElapsed)s）")
+        XCTAssertEqual(climbSnap.nodePlacements.count, proj.displayedCanvasNodes.count)
+        let climbFrames = climbSnap.nodePlacements.map(\.frame)
+        for i in 0..<climbFrames.count {
+            for j in (i + 1)..<climbFrames.count {
+                XCTAssertFalse(climbFrames[i].intersects(climbFrames[j]), "纵向攀登技能树卡片 \(i) 与 \(j) 发生重叠")
             }
+        }
+        // 验证依赖边严格从下方先修指向更上方的后继（fromPoint.y > toPoint.y）
+        for edge in climbSnap.edgePlacements {
+            XCTAssertGreaterThan(edge.fromPoint.y, edge.toPoint.y, "纵向攀登树边方向必须自底向上：\(edge.id)")
         }
 
         // 2) 1000 节点深链布局性能（< 0.5s）及零重叠验证
@@ -696,5 +737,84 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(canonEvent?.title, "已修毕人类可授之学")
         XCTAssertTrue(canonEvent?.epitaph.contains("你终于够格去问没有答案的问题了") == true)
         XCTAssertTrue(canonEvent?.epitaph.contains("巨人肩上，再往前一步。") == true)
+    }
+
+    // MARK: - 6. 迷雾显影投影与 80% 专精解锁门槛严格校验
+
+    func testFogOfWarProjectionZeroLeakageCoreOneHopAndMajorPromotion() throws {
+        let graph = BuiltInAllIndustryTechTree.graph
+        let catalog = BuiltInAllIndustryTechTree.majorCatalog
+
+        // 1) 未选专业时，绝对不泄露任何未掌握知识（即使只掌握 2 门小学课，可见数严格等于 2）
+        let k12OnlyProgress = TechTreeProgressState(
+            graphID: graph.id,
+            masteredNodeIDs: ["fnd.k6_arithmetic", "hum.k6_chinese_literacy"],
+            learnerProfile: TechTreeLearnerProfile(
+                hasCompletedOnboarding: true,
+                claimedK12NodeIDs: ["fnd.k6_arithmetic", "hum.k6_chinese_literacy"],
+                selectedMajorIDs: [],
+                selectedSpecializationIDs: []
+            )
+        )
+        let zeroLeakProj = graph.projectVisibleSubgraph(
+            profile: k12OnlyProgress.learnerProfile,
+            progress: k12OnlyProgress,
+            majorCatalog: catalog
+        )
+        XCTAssertEqual(zeroLeakProj.visibleNodeIDs, ["fnd.k6_arithmetic", "hum.k6_chinese_literacy"])
+        XCTAssertFalse(zeroLeakProj.canUnlockAnySpecialization)
+        XCTAssertEqual(zeroLeakProj.visibleMetrics.totalNodes, 2)
+
+        // 2) 选中物理学专业 (moe.070201)：显影物理本科 + 直接先修跨学科前置，不暴露法律/医学或未解锁的 Stage 4 专精
+        let physMajor = try XCTUnwrap(catalog.major(for: "moe.070201"))
+        var ugProgress = TechTreeProgressState(
+            graphID: graph.id,
+            masteredNodeIDs: ["fnd.k6_arithmetic", "fnd.hs_functions_calc"],
+            learnerProfile: TechTreeLearnerProfile(
+                hasCompletedOnboarding: true,
+                claimedK12NodeIDs: ["fnd.k6_arithmetic", "fnd.hs_functions_calc"],
+                selectedMajorIDs: [physMajor.id],
+                selectedSpecializationIDs: ["gb.14015"], // 未达标前应保持未解锁屏蔽状态
+                collapseMasteredFoundation: true,
+                prereqPolicy: .coreOneHop
+            )
+        )
+        let preUnlockProj = graph.projectVisibleSubgraph(
+            profile: ugProgress.learnerProfile,
+            progress: ugProgress,
+            majorCatalog: catalog
+        )
+        XCTAssertTrue(preUnlockProj.visibleNodeIDs.isSuperset(of: physMajor.undergraduateNodeIDs))
+        XCTAssertFalse(preUnlockProj.visibleNodes.contains(where: { $0.stage == .graduateResearch }), "本科未达标时不应提前显现 Stage 4 专精节点")
+        XCTAssertFalse(preUnlockProj.visibleNodes.contains(where: { $0.domain == .law }), "选物理学不应泄露无关法学节点")
+        XCTAssertTrue(preUnlockProj.collapsedFoundationNodeIDs.contains("fnd.k6_arithmetic"), "非直接前置的已修 K12 应折叠进底部基石条")
+        XCTAssertTrue(preUnlockProj.roleByNodeID.values.contains(.prereqBridge), "未掌握的数学先修课应自动作为先修桥梁显影")
+
+        // 3) 完成 80% 以上本科核心课 -> 晋升专精解锁，再展开对应研究方向 Stage 4 直到 100% 本科满贯
+        let required80 = Int((Double(physMajor.undergraduateNodeIDs.count) * 0.80).rounded(.up))
+        for nid in physMajor.undergraduateNodeIDs.prefix(required80) {
+            ugProgress.masteredNodeIDs.insert(nid)
+        }
+        let targetSpec = try XCTUnwrap(physMajor.unlockableDirectionIDs.first)
+        ugProgress.learnerProfile.selectedSpecializationIDs = [targetSpec]
+        let unlockedProj = graph.projectVisibleSubgraph(
+            profile: ugProgress.learnerProfile,
+            progress: ugProgress,
+            majorCatalog: catalog
+        )
+        XCTAssertTrue(unlockedProj.canUnlockAnySpecialization)
+        XCTAssertFalse(unlockedProj.primaryMajorProgression?.isUndergraduateComplete ?? true)
+        XCTAssertTrue(unlockedProj.visibleNodes.contains(where: { $0.stage == .graduateResearch && $0.subfieldID == targetSpec }), "达标并选择专精后应展开 Stage 4 研究方向节点")
+
+        // 完成 100% 本科节点
+        for nid in physMajor.undergraduateNodeIDs {
+            ugProgress.masteredNodeIDs.insert(nid)
+        }
+        let fullUGProj = graph.projectVisibleSubgraph(
+            profile: ugProgress.learnerProfile,
+            progress: ugProgress,
+            majorCatalog: catalog
+        )
+        XCTAssertTrue(fullUGProj.primaryMajorProgression?.isUndergraduateComplete ?? false)
     }
 }

@@ -428,8 +428,17 @@ public actor TechTreeStore {
         cleaned.inProgressNodeIDs = Set(cleaned.inProgressNodeIDs.compactMap(resolveID)).subtracting(cleaned.masteredNodeIDs)
         cleaned.bookmarkedGoalNodeIDs = Set(cleaned.bookmarkedGoalNodeIDs.compactMap(resolveID))
 
+        let validSubfields = Set(graph.subfields.map(\.id))
+        let cleanedK12 = Set(cleaned.learnerProfile.claimedK12NodeIDs.compactMap(resolveID))
+        let cleanedSpecs = cleaned.learnerProfile.selectedSpecializationIDs.filter { validSubfields.contains($0) }
+        let profileChanged = cleanedK12 != cleaned.learnerProfile.claimedK12NodeIDs || cleanedSpecs != cleaned.learnerProfile.selectedSpecializationIDs
+        if profileChanged {
+            cleaned.learnerProfile.claimedK12NodeIDs = cleanedK12
+            cleaned.learnerProfile.selectedSpecializationIDs = cleanedSpecs
+        }
+
         var newCompletedByNode: [String: Set<String>] = [:]
-        var changed = (cleaned.masteredNodeIDs != origMastered) || (cleaned.inProgressNodeIDs != origInProg)
+        var changed = (cleaned.masteredNodeIDs != origMastered) || (cleaned.inProgressNodeIDs != origInProg) || profileChanged
         for (rawNid, uids) in cleaned.completedUnitIDsByNode {
             guard let nid = resolveID(rawNid), let validUids = unitMap[nid] else {
                 changed = true

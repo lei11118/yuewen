@@ -392,154 +392,69 @@ final class YuewenUITests: XCTestCase {
 
         let atlas = app.descendants(matching: .any)["techtree.atlas"].firstMatch
         XCTAssertTrue(atlas.waitForExistence(timeout: 6.0), "TechTreeAtlasView must present cleanly")
-        Thread.sleep(forTimeInterval: 0.75)
-        attachScreenshot(named: "11_tech_tree_full_atlas")
 
-        // 打开全息量化雷达面板 + 国内基础教育主科认领确认窗 + 撤回条验证
-        let dashboardToggle = app.buttons["techtree.dashboardToggleBtn"]
-        XCTAssertTrue(dashboardToggle.waitForExistence(timeout: 3.0), "Cosmic HUD dashboard toggle must exist")
-        dashboardToggle.tap()
-        let dashboard = app.descendants(matching: .any)["techtree.dashboardSheet"].firstMatch
-        XCTAssertTrue(dashboard.waitForExistence(timeout: 3.0), "Quantified holographic dashboard must open")
+        // 第 1 步引导：勾选高中物理物化生全套基础课
+        let step1 = app.descendants(matching: .any)["techtree.onboarding.step1"].firstMatch
+        XCTAssertTrue(step1.waitForExistence(timeout: 4.0), "First entry must show K-12 onboarding step 1")
 
-        let claimPrimary = app.buttons["techtree.claim.elementary"]
-        if !claimPrimary.waitForExistence(timeout: 2.0) || !claimPrimary.isHittable {
-            dashboard.swipeUp()
-        }
-        if claimPrimary.waitForExistence(timeout: 2.0) {
-            claimPrimary.tap()
-            let claimSheet = app.descendants(matching: .any)["techtree.claim.confirmSheet"].firstMatch
-            XCTAssertTrue(claimSheet.waitForExistence(timeout: 3.0), "China main-subject confirm modal must open")
-            let excludedSection = app.descendants(matching: .any)["techtree.claim.excludedSection"].firstMatch
-            XCTAssertTrue(excludedSection.exists, "Excluded non-core literacy courses section must be shown")
-            Thread.sleep(forTimeInterval: 0.35)
-            attachScreenshot(named: "11b_tech_tree_china_claim_modal")
+        let hsPhysPreset = app.buttons["techtree.onboarding.preset.hsPhys"]
+        XCTAssertTrue(hsPhysPreset.waitForExistence(timeout: 3.0))
+        hsPhysPreset.tap()
+        Thread.sleep(forTimeInterval: 0.25)
+        attachScreenshot(named: "11_tech_tree_onboarding_k12")
 
-            let confirmClaim = app.buttons["techtree.claim.confirmBtn"]
-            XCTAssertTrue(confirmClaim.exists)
-            confirmClaim.tap()
-            Thread.sleep(forTimeInterval: 0.35)
-        }
+        let nextBtn = app.buttons["techtree.onboarding.nextBtn"]
+        XCTAssertTrue(nextBtn.waitForExistence(timeout: 3.0))
+        nextBtn.tap()
 
-        // 从 24 学科大陆矩阵点击「物理」，执行连续光学飞跃与缩放入岛（显影研究分支与未决空洞海岸）
-        let physicsDomain = app.buttons["techtree.domain.physics"]
-        if !physicsDomain.isHittable {
-            dashboard.swipeDown()
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        XCTAssertTrue(physicsDomain.waitForExistence(timeout: 3.0), "Physics discipline pill must exist in 24-discipline matrix")
-        physicsDomain.tap()
-        Thread.sleep(forTimeInterval: 0.65)
+        // 第 2 步引导：从 1,086 专业中检索「070201」选中物理学并开启技能树
+        let step2 = app.descendants(matching: .any)["techtree.onboarding.step2"].firstMatch
+        XCTAssertTrue(step2.waitForExistence(timeout: 4.0), "Step 2 major selector must appear")
 
-        let zoomInBtn = app.buttons["techtree.zoomInBtn"]
-        if zoomInBtn.waitForExistence(timeout: 2.0) && zoomInBtn.isHittable {
-            zoomInBtn.tap()
-            Thread.sleep(forTimeInterval: 0.28)
-            zoomInBtn.tap()
-        }
-        Thread.sleep(forTimeInterval: 0.65)
-        attachScreenshot(named: "11c_tech_tree_physics_optical_zoom")
-
-        // 切换观测透镜验证
-        let questLens = app.buttons["techtree.lens.quest_frontier"]
-        if questLens.exists && questLens.isHittable {
-            questLens.tap()
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        let defaultLens = app.buttons["techtree.lens.domain_nebula"]
-        if defaultLens.exists && defaultLens.isHittable {
-            defaultLens.tap()
-        }
-
-        // 检索聚焦凝聚态物理前沿专题模块并打开右侧透明钛金 Inspector Blade
-        let searchField = app.textFields["techtree.searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 3.0), "Cosmic HUD search field must exist")
+        let searchField = app.textFields["techtree.onboarding.majorSearch"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 3.0))
         searchField.tap()
         Thread.sleep(forTimeInterval: 0.3)
         if (searchField.value(forKey: "hasKeyboardFocus") as? Bool) != true {
             searchField.tap()
             Thread.sleep(forTimeInterval: 0.3)
         }
-        searchField.typeText("phys.cm_superconductivity_bcs\n")
-        Thread.sleep(forTimeInterval: 0.75)
-
-        let targetNodeBtn = app.buttons["techtree.node.phys.cm_superconductivity_bcs"]
-        if targetNodeBtn.waitForExistence(timeout: 4.0) && targetNodeBtn.isHittable {
-            targetNodeBtn.tap()
-        } else {
-            let anyPhysicsBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.node.phys.'")).firstMatch
-            if anyPhysicsBtn.waitForExistence(timeout: 3.0) && anyPhysicsBtn.isHittable {
-                anyPhysicsBtn.tap()
-            } else {
-                let anyVisibleBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.node.'")).firstMatch
-                XCTAssertTrue(anyVisibleBtn.waitForExistence(timeout: 4.0), "At least one cosmic star node must be hittable")
-                anyVisibleBtn.tap()
-            }
-        }
-
-        let drawer = app.descendants(matching: .any)["techtree.detailDrawer"].firstMatch
-        XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Cosmic Inspector Blade must open")
-        let textbooksCard = app.descendants(matching: .any)["techtree.detail.textbooksCard"].firstMatch
-        XCTAssertTrue(textbooksCard.waitForExistence(timeout: 3.0), "Dual CN/Global classic textbooks card must appear in inspector blade")
-
-        let firstUnitBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.unit.'")).firstMatch
-        if firstUnitBtn.waitForExistence(timeout: 3.0) {
-            firstUnitBtn.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-        let bookmarkGoalBtn = app.buttons["techtree.detail.bookmarkBtn"]
-        if bookmarkGoalBtn.exists {
-            bookmarkGoalBtn.tap()
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        Thread.sleep(forTimeInterval: 0.35)
-        attachScreenshot(named: "12_tech_tree_domain_detail")
-
-        let prereqRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.prereq.'")).firstMatch
-        let nextStepRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.nextStep.'")).firstMatch
-        if nextStepRow.exists && nextStepRow.isHittable {
-            nextStepRow.tap()
-            Thread.sleep(forTimeInterval: 0.3)
-        } else if prereqRow.exists && prereqRow.isHittable {
-            prereqRow.tap()
-            Thread.sleep(forTimeInterval: 0.3)
-        }
-
-        let closeDrawer = app.buttons["techtree.detailCloseBtn"]
-        if closeDrawer.exists {
-            closeDrawer.tap()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-
-        // 切换「横脉」布局再切回「星云」验证三态无卡顿切换
-        let dirBtn = app.buttons["techtree.directionBtn"]
-        if dirBtn.exists && dirBtn.isHittable {
-            dirBtn.tap()
-            Thread.sleep(forTimeInterval: 0.4)
-        }
-
-        // 打开大纲导入向导 -> 点击 Markdown 示例 -> 预览校验 -> 确认导入
-        let importBtn = app.buttons["techtree.importButton"]
-        XCTAssertTrue(importBtn.waitForExistence(timeout: 3.0))
-        importBtn.tap()
-
-        let mdSampleBtn = app.buttons["techtree.import.sample.markdown"]
-        XCTAssertTrue(mdSampleBtn.waitForExistence(timeout: 4.0), "Markdown template sample button must exist")
-        mdSampleBtn.tap()
+        searchField.typeText("070201\n")
         Thread.sleep(forTimeInterval: 0.45)
 
-        let previewCard = app.descendants(matching: .any)["techtree.import.previewCard"].firstMatch
-        XCTAssertTrue(previewCard.waitForExistence(timeout: 3.0), "Import validation preview card must appear")
-        attachScreenshot(named: "13_tech_tree_import_flow")
+        let physicsMajorCard = app.buttons["techtree.onboarding.major.moe.070201"]
+        XCTAssertTrue(physicsMajorCard.waitForExistence(timeout: 4.0), "Physics major card moe.070201 must appear")
+        physicsMajorCard.tap()
+        Thread.sleep(forTimeInterval: 0.25)
+        attachScreenshot(named: "11b_tech_tree_onboarding_major")
 
-        let confirmImport = app.buttons["techtree.import.confirmBtn"]
-        if confirmImport.exists && confirmImport.isEnabled {
-            confirmImport.tap()
-            Thread.sleep(forTimeInterval: 0.5)
-        } else {
-            let closeImport = app.buttons["techtree.import.closeBtn"]
-            if closeImport.exists { closeImport.tap() }
-        }
+        let startBtn = app.buttons["techtree.onboarding.startBtn"]
+        XCTAssertTrue(startBtn.waitForExistence(timeout: 3.0))
+        startBtn.tap()
+
+        // 验证进入精装纵向攀登技能树画布（无星云/全息雷达残留）
+        let climbingCanvas = app.descendants(matching: .any)["techtree.climbingCanvas"].firstMatch
+        XCTAssertTrue(climbingCanvas.waitForExistence(timeout: 5.0), "Vertical climbing skill tree canvas must appear")
+        XCTAssertFalse(app.buttons["techtree.dashboardToggleBtn"].exists, "Cosmic nebula dashboard must be completely removed")
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "12_tech_tree_climbing_canvas")
+
+        // 点击「下一关」直达当前可学前线节点并在右侧教学抽屉打卡/标记掌握
+        let quickQuest = app.buttons["techtree.quickQuestBtn"]
+        XCTAssertTrue(quickQuest.waitForExistence(timeout: 4.0), "Frontier quest pill must appear")
+        quickQuest.tap()
+
+        let drawer = app.descendants(matching: .any)["techtree.inspectorDrawer"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Teaching inspector drawer must slide open")
+
+        let masterBtn = app.buttons["techtree.status.mastered"]
+        XCTAssertTrue(masterBtn.waitForExistence(timeout: 3.0))
+        masterBtn.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+        attachScreenshot(named: "13_tech_tree_inspector_mastered")
+
+        let closeDrawer = app.buttons["techtree.inspector.closeBtn"]
+        if closeDrawer.exists { closeDrawer.tap() }
 
         let closeAtlas = app.buttons["techtree.closeBtn"]
         XCTAssertTrue(closeAtlas.waitForExistence(timeout: 3.0))

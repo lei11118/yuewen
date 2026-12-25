@@ -1,8 +1,9 @@
 import CoreGraphics
 import Foundation
 
-/// 科技树排版布局模式：同心扩圈知识云（默认）、横向学段脉络、纵向梯阶。
+/// 科技树排版布局模式：纵向攀登技能树（默认）、横向学段脉络、纵向梯阶与旧版兼容别名。
 public enum TechTreeLayoutDirection: String, CaseIterable, Codable, Hashable, Sendable {
+    case verticalClimbTree = "vertical_climb_tree"
     case concentricCloud = "concentric_cloud"
     case leftToRight = "left_to_right"
     case topToBottom = "top_to_bottom"
@@ -1002,6 +1003,14 @@ public actor TechTreeLayoutEngine {
     // MARK: - 混合星系知识星云布局引擎（K12 共享核 × 近邻 9 域扇区 × 研究方向子星座 × 严格零重叠）
 
     // computeSemanticNebulaLayout implemented in TechTreeSemanticNebulaLayout.swift
+
+    /// 为迷雾显影子图计算自底向上纵向攀登技能树布局。
+    public nonisolated static func computeSkillTreeLayout(
+        projection: TechTreeVisibilityProjection,
+        progress: TechTreeProgressState
+    ) -> TechTreeSkillTreeSnapshot {
+        TechTreeSkillTreeLayout.compute(projection: projection, progress: progress)
+    }
 
     private static func barycenterScore(
         for nodeID: String,

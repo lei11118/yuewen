@@ -57,6 +57,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
     }
 
     public static let graph: TechTreeGraph = buildGraph()
+    public static let majorCatalog: TechTreeMajorCatalog = loadMajorCatalog()
 
     public static func buildGraph() -> TechTreeGraph {
         if let payload = loadBundledCatalogPayload(), !payload.nodes.isEmpty {
@@ -69,10 +70,10 @@ public enum BuiltInAllIndustryTechTree: Sendable {
             let activeDisciplines = Set(payload.nodes.map(\.domain)).count
             return TechTreeGraph(
                 id: graphID,
-                title: payload.title ?? "人类可授全学科多尺度知识星云",
-                subtitle: payload.subtitle ?? "\(activeDisciplines) 大学科 · \(max(1, activeSubfields)) 研究分支 · \(payload.nodes.count) 专题模块 / \(totalUnits) 教材单元",
-                sourceFormat: "builtin_catalog_v4",
-                revision: max(4, payload.revision ?? 4),
+                title: payload.title ?? "人类全学科教科书与专业技能树",
+                subtitle: payload.subtitle ?? "\(activeDisciplines) 学科门域 · \(max(1, activeSubfields)) 研究方向 · \(payload.nodes.count) 专题模块 / \(totalUnits) 教材单元",
+                sourceFormat: "builtin_catalog_v5",
+                revision: max(5, payload.revision ?? 5),
                 nodes: payload.nodes,
                 subfields: subfields,
                 createdAt: Date(timeIntervalSince1970: 1_735_689_600)
@@ -80,13 +81,27 @@ public enum BuiltInAllIndustryTechTree: Sendable {
         }
         return TechTreeGraph(
             id: graphID,
-            title: "人类可授全学科多尺度知识星云（最小应急回退）",
-            subtitle: "未能定位 yuewen_knowledge_universe_v4.json 时启用应急锚点图谱",
+            title: "人类全学科教科书与专业技能树（最小应急回退）",
+            subtitle: "未能定位 yuewen_knowledge_universe_v5.json 时启用应急锚点图谱",
             sourceFormat: "built-in-fallback",
             revision: 1,
             nodes: emergencyFallbackNodes(),
             createdAt: Date(timeIntervalSince1970: 1_735_689_600)
         )
+    }
+
+    public static func loadMajorCatalog() -> TechTreeMajorCatalog {
+        for url in candidateResourceURLs(name: "yuewen_major_catalog_v5", ext: "json") {
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let data = try? Data(contentsOf: url) else {
+                continue
+            }
+            if let decoded = try? JSONDecoder().decode(TechTreeMajorCatalog.self, from: data),
+               !decoded.majors.isEmpty {
+                return decoded
+            }
+        }
+        return .empty
     }
 
     public static func summaryStatistics() -> BuiltInTechTreeStatistics {
@@ -132,7 +147,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
     }
 
     private static func loadBundledCatalogPayload() -> CloudCatalogPayload? {
-        for url in candidateCatalogURLs() {
+        for url in candidateResourceURLs(name: "yuewen_knowledge_universe_v5", ext: "json") {
             guard FileManager.default.fileExists(atPath: url.path),
                   let data = try? Data(contentsOf: url) else {
                 continue
@@ -145,7 +160,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
         return nil
     }
 
-    private static func candidateCatalogURLs() -> [URL] {
+    private static func candidateResourceURLs(name: String, ext: String) -> [URL] {
         var candidates: [URL] = []
         let bundles: [Bundle] = [
             .main,
@@ -154,11 +169,11 @@ public enum BuiltInAllIndustryTechTree: Sendable {
 
         var seenPaths = Set<String>()
         for bundle in bundles {
-            if let u1 = bundle.url(forResource: "yuewen_knowledge_universe_v4", withExtension: "json", subdirectory: "Fixtures"),
+            if let u1 = bundle.url(forResource: name, withExtension: ext, subdirectory: "Fixtures"),
                seenPaths.insert(u1.path).inserted {
                 candidates.append(u1)
             }
-            if let u2 = bundle.url(forResource: "yuewen_knowledge_universe_v4", withExtension: "json"),
+            if let u2 = bundle.url(forResource: name, withExtension: ext),
                seenPaths.insert(u2.path).inserted {
                 candidates.append(u2)
             }
@@ -170,7 +185,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures", isDirectory: true)
-            .appendingPathComponent("yuewen_knowledge_universe_v4.json")
+            .appendingPathComponent("\(name).\(ext)")
         if seenPaths.insert(sourceURL.path).inserted {
             candidates.append(sourceURL)
         }
