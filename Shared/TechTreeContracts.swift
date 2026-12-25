@@ -753,19 +753,24 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         let rawUnits = try c.decodeIfPresent([RawKnowledgeUnit].self, forKey: .knowledgeUnits) ?? []
         let perUnitXP = max(12, min(40, (decodedHours * 10) / max(1, rawUnits.count)))
         let defaultRef = !primaryTextbookCN.isEmpty ? primaryTextbookCN : (!primaryTextbookGlobal.isEmpty ? primaryTextbookGlobal : subtitle)
-        knowledgeUnits = rawUnits.enumerated().map { idx, item in
+        var resolvedUnits: [TechTreeKnowledgeUnit] = []
+        resolvedUnits.reserveCapacity(rawUnits.count)
+        for (idx, item) in rawUnits.enumerated() {
             switch item {
             case .object(let unit):
-                return unit
+                resolvedUnits.append(unit)
             case .compactTitle(let unitTitle):
-                return TechTreeKnowledgeUnit(
-                    id: "\(id).u\(idx + 1)",
-                    title: unitTitle,
-                    textbookRef: defaultRef,
-                    xp: perUnitXP
+                resolvedUnits.append(
+                    TechTreeKnowledgeUnit(
+                        id: "\(id).u\(idx + 1)",
+                        title: unitTitle,
+                        textbookRef: defaultRef,
+                        xp: perUnitXP
+                    )
                 )
             }
         }
+        knowledgeUnits = resolvedUnits
         prerequisiteIDs = try c.decodeIfPresent([String].self, forKey: .prerequisiteIDs) ?? []
         isMilestone = try c.decodeIfPresent(Bool.self, forKey: .isMilestone) ?? false
         let decodedApex = try c.decodeIfPresent(Bool.self, forKey: .isDirectionApex) ?? false
