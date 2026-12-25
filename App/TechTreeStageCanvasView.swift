@@ -366,10 +366,11 @@ public struct StarCloudStageCanvasView: View {
                     )
                 }
 
-                // 在 0.26..0.92 缩放段绘制 59 枚研究方向星座短铭文
-                if zoom >= 0.26 && zoom < 0.92 && (isDirMatch || isCompletedDir) {
+                // 在 0.30..0.72 中景缩放段（或显式聚焦方向时）绘制研究方向星座外环短铭文（置于顶点星外缘空隙圈，防遮挡星点）
+                if ((zoom >= 0.30 && zoom < 0.72) || isExplicitFocusDir) && (isDirMatch || isCompletedDir) {
                     let midAng = cluster.midAngleRadians
-                    let tagR = (cluster.outerRadius + 14) * zoom
+                    let worldTagR = max(cluster.outerRadius + 28, min(snapshot.outerHorizonRadius - 22, cluster.outerRadius + 36))
+                    let tagR = worldTagR * zoom
                     let tagPt = CGPoint(
                         x: centerScreen.x + cos(midAng) * tagR,
                         y: centerScreen.y + sin(midAng) * tagR
@@ -380,7 +381,7 @@ public struct StarCloudStageCanvasView: View {
                             : cluster.researchDirection
                         let dirLabel = Text(isCompletedDir ? "★ \(shortDir)" : shortDir)
                             .font(.system(size: max(8.0, min(10.5, 9.2 * sqrt(zoom * 1.9))), weight: isExplicitFocusDir || isCompletedDir ? .bold : .medium, design: .rounded))
-                            .foregroundStyle((isCompletedDir ? Color(hexString: "#FDE68A") : dirAccent).opacity(isExplicitFocusDir ? 0.95 : 0.72))
+                            .foregroundStyle((isCompletedDir ? Color(hexString: "#FDE68A") : dirAccent).opacity(isExplicitFocusDir ? 0.96 : 0.76))
                         context.draw(dirLabel, at: tagPt, anchor: .center)
                     }
                 }

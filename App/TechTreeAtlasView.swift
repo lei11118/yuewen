@@ -1884,7 +1884,7 @@ public struct TechTreeAtlasView: View {
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                             VStack(alignment: .leading, spacing: 0) {
-                                Text("推荐攻克：\(nextQuest.node.title)")
+                                Text("推荐研习：\(nextQuest.node.title)")
                                     .font(YuewenFonts.humanistUI(size: 10.5, weight: .bold))
                                     .foregroundStyle(fg)
                                     .lineLimit(1)
@@ -1933,7 +1933,7 @@ public struct TechTreeAtlasView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "shield.lefthalf.filled")
                             .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                        Text("打怪升级雷达 · 全系统量化")
+                        Text("学海进度雷达 · 全系统量化")
                             .font(YuewenFonts.displaySerif(size: 15.5, bold: true))
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
                     }
