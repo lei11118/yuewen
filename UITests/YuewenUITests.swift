@@ -390,36 +390,52 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.75)
         attachScreenshot(named: "11_tech_tree_full_atlas")
 
-        // 打开量化升级雷达仪表盘（含九大学科雷达图） + 国内基础教育主科认领确认窗 + 撤回条验证
+        // 打开全息量化雷达面板 + 国内基础教育主科认领确认窗 + 撤回条验证
         let dashboardToggle = app.buttons["techtree.dashboardToggleBtn"]
-        if dashboardToggle.waitForExistence(timeout: 3.0) {
-            dashboardToggle.tap()
-            let dashboard = app.descendants(matching: .any)["techtree.dashboardSheet"].firstMatch
-            XCTAssertTrue(dashboard.waitForExistence(timeout: 3.0), "Quantified RPG dashboard must open")
+        XCTAssertTrue(dashboardToggle.waitForExistence(timeout: 3.0), "Cosmic HUD dashboard toggle must exist")
+        dashboardToggle.tap()
+        let dashboard = app.descendants(matching: .any)["techtree.dashboardSheet"].firstMatch
+        XCTAssertTrue(dashboard.waitForExistence(timeout: 3.0), "Quantified holographic dashboard must open")
 
-            let claimPrimary = app.buttons["techtree.claim.elementary"]
-            if claimPrimary.waitForExistence(timeout: 2.0) {
-                claimPrimary.tap()
-                let claimSheet = app.descendants(matching: .any)["techtree.claim.confirmSheet"].firstMatch
-                XCTAssertTrue(claimSheet.waitForExistence(timeout: 3.0), "China main-subject confirm modal must open")
-                let excludedSection = app.descendants(matching: .any)["techtree.claim.excludedSection"].firstMatch
-                XCTAssertTrue(excludedSection.exists, "Excluded non-core literacy courses section must be shown")
-                Thread.sleep(forTimeInterval: 0.35)
-                attachScreenshot(named: "11b_tech_tree_china_claim_modal")
+        let claimPrimary = app.buttons["techtree.claim.elementary"]
+        if !claimPrimary.waitForExistence(timeout: 2.0) || !claimPrimary.isHittable {
+            dashboard.swipeUp()
+        }
+        if claimPrimary.waitForExistence(timeout: 2.0) {
+            claimPrimary.tap()
+            let claimSheet = app.descendants(matching: .any)["techtree.claim.confirmSheet"].firstMatch
+            XCTAssertTrue(claimSheet.waitForExistence(timeout: 3.0), "China main-subject confirm modal must open")
+            let excludedSection = app.descendants(matching: .any)["techtree.claim.excludedSection"].firstMatch
+            XCTAssertTrue(excludedSection.exists, "Excluded non-core literacy courses section must be shown")
+            Thread.sleep(forTimeInterval: 0.35)
+            attachScreenshot(named: "11b_tech_tree_china_claim_modal")
 
-                let confirmClaim = app.buttons["techtree.claim.confirmBtn"]
-                XCTAssertTrue(confirmClaim.exists)
-                confirmClaim.tap()
-                Thread.sleep(forTimeInterval: 0.35)
-            }
-            let closeDashboard = app.buttons["techtree.dashboardCloseBtn"]
-            if closeDashboard.exists {
-                closeDashboard.tap()
-                Thread.sleep(forTimeInterval: 0.25)
-            }
+            let confirmClaim = app.buttons["techtree.claim.confirmBtn"]
+            XCTAssertTrue(confirmClaim.exists)
+            confirmClaim.tap()
+            Thread.sleep(forTimeInterval: 0.35)
         }
 
-        // 切换计算领域过滤器与开荒棱镜，点击星点验证最短缺口路线/逐条知识星粒/专注计时
+        // 从 24 学科大陆矩阵点击「物理」，执行连续光学飞跃与缩放入岛（显影研究分支与未决空洞海岸）
+        let physicsDomain = app.buttons["techtree.domain.physics"]
+        if !physicsDomain.isHittable {
+            dashboard.swipeDown()
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertTrue(physicsDomain.waitForExistence(timeout: 3.0), "Physics discipline pill must exist in 24-discipline matrix")
+        physicsDomain.tap()
+        Thread.sleep(forTimeInterval: 0.65)
+
+        let zoomInBtn = app.buttons["techtree.zoomInBtn"]
+        if zoomInBtn.waitForExistence(timeout: 2.0) && zoomInBtn.isHittable {
+            zoomInBtn.tap()
+            Thread.sleep(forTimeInterval: 0.28)
+            zoomInBtn.tap()
+        }
+        Thread.sleep(forTimeInterval: 0.65)
+        attachScreenshot(named: "11c_tech_tree_physics_optical_zoom")
+
+        // 切换观测透镜验证
         let questLens = app.buttons["techtree.lens.quest_frontier"]
         if questLens.exists && questLens.isHittable {
             questLens.tap()
@@ -430,28 +446,36 @@ final class YuewenUITests: XCTestCase {
             defaultLens.tap()
         }
 
-        // 领域过滤 + 研究方向细分筛条 + 打开计算星点 + 验证国内外双轨教材与逐条打卡
-        let computingDomain = app.buttons["techtree.domain.computing_ai"]
-        if computingDomain.waitForExistence(timeout: 3.0) {
-            computingDomain.tap()
-            let allDirectionsBtn = app.buttons["techtree.directionFilter.all"]
-            XCTAssertTrue(allDirectionsBtn.waitForExistence(timeout: 3.0), "Research direction ribbon must appear after domain filter selection")
-            Thread.sleep(forTimeInterval: 0.45)
+        // 检索聚焦凝聚态物理前沿专题模块并打开右侧透明钛金 Inspector Blade
+        let searchField = app.textFields["techtree.searchField"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 3.0), "Cosmic HUD search field must exist")
+        searchField.tap()
+        Thread.sleep(forTimeInterval: 0.3)
+        if (searchField.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            searchField.tap()
+            Thread.sleep(forTimeInterval: 0.3)
         }
+        searchField.typeText("phys.cm_superconductivity_bcs\n")
+        Thread.sleep(forTimeInterval: 0.75)
 
-        let targetNodeBtn = app.buttons["techtree.node.cmp.k6_digital_spark"]
+        let targetNodeBtn = app.buttons["techtree.node.phys.cm_superconductivity_bcs"]
         if targetNodeBtn.waitForExistence(timeout: 4.0) && targetNodeBtn.isHittable {
             targetNodeBtn.tap()
         } else {
-            let anyComputingBtn = app.buttons["techtree.node.cmp.computational_thinking"]
-            XCTAssertTrue(anyComputingBtn.waitForExistence(timeout: 4.0), "Computing star dot must be hittable")
-            anyComputingBtn.tap()
+            let anyPhysicsBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.node.phys.'")).firstMatch
+            if anyPhysicsBtn.waitForExistence(timeout: 3.0) && anyPhysicsBtn.isHittable {
+                anyPhysicsBtn.tap()
+            } else {
+                let anyVisibleBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.node.'")).firstMatch
+                XCTAssertTrue(anyVisibleBtn.waitForExistence(timeout: 4.0), "At least one cosmic star node must be hittable")
+                anyVisibleBtn.tap()
+            }
         }
 
         let drawer = app.descendants(matching: .any)["techtree.detailDrawer"].firstMatch
-        XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Node detail drawer must open")
+        XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Cosmic Inspector Blade must open")
         let textbooksCard = app.descendants(matching: .any)["techtree.detail.textbooksCard"].firstMatch
-        XCTAssertTrue(textbooksCard.waitForExistence(timeout: 3.0), "Dual CN/Global classic textbooks card must appear in node detail drawer")
+        XCTAssertTrue(textbooksCard.waitForExistence(timeout: 3.0), "Dual CN/Global classic textbooks card must appear in inspector blade")
 
         let firstUnitBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.unit.'")).firstMatch
         if firstUnitBtn.waitForExistence(timeout: 3.0) {
@@ -466,9 +490,13 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.35)
         attachScreenshot(named: "12_tech_tree_domain_detail")
 
+        let prereqRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.prereq.'")).firstMatch
         let nextStepRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'techtree.nextStep.'")).firstMatch
         if nextStepRow.exists && nextStepRow.isHittable {
             nextStepRow.tap()
+            Thread.sleep(forTimeInterval: 0.3)
+        } else if prereqRow.exists && prereqRow.isHittable {
+            prereqRow.tap()
             Thread.sleep(forTimeInterval: 0.3)
         }
 

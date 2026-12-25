@@ -3211,7 +3211,7 @@ public final class PrototypeWorkspaceModel {
         let event = TechTreeBreakthroughEvent(
             id: "bt.canon.reopen.\(activeTechTree.id)",
             kind: .humanCanonComplete,
-            domain: anchor?.domain ?? .foundations,
+            domain: anchor?.domain ?? .mathematics,
             anchorNodeID: anchor?.id ?? "",
             relatedNodeIDs: Array(activeTechTree.nodes.map(\.id).prefix(48)),
             disciplineName: "全学科门类",
@@ -3832,7 +3832,7 @@ public final class PrototypeWorkspaceModel {
         let dirNodes = graph.nodes.filter {
             $0.stage >= .undergraduate
                 && $0.domain == targetApex.domain
-                && $0.researchDirection == targetApex.researchDirection
+                && ($0.subfieldID == targetApex.subfieldID || $0.researchDirection == targetApex.researchDirection)
                 && $0.id != targetApex.id
         }
         var requiredIDs = Set(dirNodes.map(\.id))

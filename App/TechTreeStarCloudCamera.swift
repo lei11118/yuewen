@@ -140,26 +140,32 @@ public struct StarCloudGrandAtlasPulseEffect: Identifiable, Equatable, Sendable 
     }
 }
 
-/// Apple Pencil 悬停或手指长按雷达探测到的星点即时预览。
+/// Apple Pencil 悬停或手指长按十字准星雷达探测到的星点/星域即时遥测预览。
 public struct StarCloudHoverProbe: Equatable, Sendable {
     public let screenPoint: CGPoint
-    public let node: TechTreeNode
+    public let node: TechTreeNode?
     public let satelliteUnit: TechTreeSatelliteUnitLayout?
+    public let territory: TechTreeTerritoryContour?
+    public let subfieldTitle: String
     public let status: TechTreeNodeStatus
     public let doneUnits: Int
     public let totalUnits: Int
 
     public init(
         screenPoint: CGPoint,
-        node: TechTreeNode,
-        satelliteUnit: TechTreeSatelliteUnitLayout?,
-        status: TechTreeNodeStatus,
-        doneUnits: Int,
-        totalUnits: Int
+        node: TechTreeNode? = nil,
+        satelliteUnit: TechTreeSatelliteUnitLayout? = nil,
+        territory: TechTreeTerritoryContour? = nil,
+        subfieldTitle: String = "",
+        status: TechTreeNodeStatus = .locked,
+        doneUnits: Int = 0,
+        totalUnits: Int = 0
     ) {
         self.screenPoint = screenPoint
         self.node = node
         self.satelliteUnit = satelliteUnit
+        self.territory = territory
+        self.subfieldTitle = subfieldTitle
         self.status = status
         self.doneUnits = doneUnits
         self.totalUnits = totalUnits
@@ -174,7 +180,7 @@ public struct StarCloudHoverProbe: Equatable, Sendable {
 @MainActor
 @Observable
 public final class StarCloudViewportCamera {
-    public var zoomScale: CGFloat = 0.24
+    public var zoomScale: CGFloat = 0.16
     public var panOffset: CGSize = .zero
     public var isInteracting: Bool = false
     public var ripples: [StarCloudRippleEffect] = []
@@ -183,6 +189,13 @@ public final class StarCloudViewportCamera {
     public var dominoChains: [StarCloudDominoChainEffect] = []
     public var grandAtlasPulses: [StarCloudGrandAtlasPulseEffect] = []
     public var hoverProbe: StarCloudHoverProbe?
+
+    /// 纯光学缩放语义层级：0=宏观学科单色星域 (<0.36), 1=中观研究分支与空洞边界 (0.36..<0.84), 2=微观专题星点 (>=0.84)
+    public var opticalScaleStage: Int {
+        if zoomScale < 0.36 { return 0 }
+        if zoomScale < 0.84 { return 1 }
+        return 2
+    }
 
     public var hasActiveEffects: Bool {
         let now = CACurrentMediaTime()
@@ -193,7 +206,7 @@ public final class StarCloudViewportCamera {
             || grandAtlasPulses.contains { now - $0.createdAt <= $0.duration }
     }
 
-    public let minZoom: CGFloat = 0.14
+    public let minZoom: CGFloat = 0.08
     public let maxZoom: CGFloat = 3.20
 
     private var screenVelocity: CGPoint = .zero
@@ -228,20 +241,35 @@ public final class StarCloudViewportCamera {
 
     public func fitSnapshot(_ snapshot: TechTreeLayoutSnapshot, viewportSize: CGSize) {
         let usableW = max(240, viewportSize.width - 72)
-        let usableH = max(240, viewportSize.height - 140)
+        let usableH = max(240, viewportSize.height - 120)
         let fitScale = min(usableW / max(1, snapshot.canvasSize.width), usableH / max(1, snapshot.canvasSize.height))
-        let resolvedZoom = clampZoom(max(0.16, min(0.55, fitScale)))
+        let resolvedZoom = clampZoom(max(minZoom, min(0.55, fitScale)))
         let centerWorld = snapshot.cloudCenter ?? CGPoint(x: snapshot.canvasSize.width * 0.5, y: snapshot.canvasSize.height * 0.5)
         flyTo(worldPoint: centerWorld, targetZoom: resolvedZoom, viewportSize: viewportSize)
     }
 
     public func fitSnapshotImmediate(_ snapshot: TechTreeLayoutSnapshot, viewportSize: CGSize) {
         let usableW = max(240, viewportSize.width - 72)
-        let usableH = max(240, viewportSize.height - 140)
+        let usableH = max(240, viewportSize.height - 120)
         let fitScale = min(usableW / max(1, snapshot.canvasSize.width), usableH / max(1, snapshot.canvasSize.height))
-        let resolvedZoom = clampZoom(max(0.16, min(0.55, fitScale)))
+        let resolvedZoom = clampZoom(max(minZoom, min(0.55, fitScale)))
         let centerWorld = snapshot.cloudCenter ?? CGPoint(x: snapshot.canvasSize.width * 0.5, y: snapshot.canvasSize.height * 0.5)
         snapImmediate(worldPoint: centerWorld, zoom: resolvedZoom, viewportSize: viewportSize)
+    }
+
+    /// 丝滑光学飞跃聚焦到指定大学科或研究分支星域大陆（无模态隔离锁定）。
+    public func flyToTerritory(_ territory: TechTreeTerritoryContour, viewportSize: CGSize) {
+        let usableW = max(220, viewportSize.width * 0.72)
+        let usableH = max(220, viewportSize.height * 0.72)
+        let box = territory.boundingRect
+        let rawScale = min(usableW / max(180, box.width * 1.18), usableH / max(180, box.height * 1.18))
+        let targetZoom: CGFloat
+        if territory.isMacroDiscipline {
+            targetZoom = clampZoom(max(0.52, min(0.76, rawScale)))
+        } else {
+            targetZoom = clampZoom(max(1.06, min(1.58, rawScale)))
+        }
+        flyTo(worldPoint: territory.centroid, targetZoom: targetZoom, viewportSize: viewportSize)
     }
 
     public func applyFocalPinchStep(factor: CGFloat, focalScreenPoint: CGPoint) {
@@ -514,6 +542,7 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
     public let progress: TechTreeProgressState
     public let resolveStatus: (String) -> TechTreeNodeStatus
     public let onTapNode: (String) -> Void
+    public let onTapTerritory: (TechTreeTerritoryContour) -> Void
     public let onTapSatelliteUnit: (TechTreeSatelliteUnitLayout) -> Void
     public let onTapEmpty: () -> Void
 
@@ -525,7 +554,8 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
         progress: TechTreeProgressState,
         resolveStatus: @escaping (String) -> TechTreeNodeStatus,
         onTapNode: @escaping (String) -> Void,
-        onTapSatelliteUnit: @escaping (TechTreeSatelliteUnitLayout) -> Void,
+        onTapTerritory: @escaping (TechTreeTerritoryContour) -> Void = { _ in },
+        onTapSatelliteUnit: @escaping (TechTreeSatelliteUnitLayout) -> Void = { _ in },
         onTapEmpty: @escaping () -> Void
     ) {
         self.camera = camera
@@ -535,6 +565,7 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
         self.progress = progress
         self.resolveStatus = resolveStatus
         self.onTapNode = onTapNode
+        self.onTapTerritory = onTapTerritory
         self.onTapSatelliteUnit = onTapSatelliteUnit
         self.onTapEmpty = onTapEmpty
     }
@@ -745,28 +776,36 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
             let pt = gesture.location(in: view)
             host.camera.hoverProbe = nil
 
-            // 1. 优先命中放大可见或已聚焦星群的微知识点卫星星粒（直达打勾得 XP）
-            if let hitSat = hitTestSatellite(at: pt) {
-                let isCustom = (host.progress.customUnitsByNode[hitSat.nodeID]?.isEmpty == false)
-                _ = isCustom
-                host.camera.triggerRipple(
-                    at: hitSat.worldPosition,
-                    colorHex: hitSat.domain.accentHex,
-                    isUnlockBurst: true
-                )
-                let impact = UIImpactFeedbackGenerator(style: .light)
-                impact.impactOccurred()
-                host.onTapSatelliteUnit(hitSat)
-                return
+            // 1. 若位于宏观/早期中观缩放层，点选星域先光学飞入（除非精准命中某焦点星核）
+            if host.camera.zoomScale < 0.36, let snapshot = host.snapshot {
+                let worldPt = host.camera.screenToWorld(pt)
+                if let territory = snapshot.territoryContaining(worldPoint: worldPt, at: host.camera.zoomScale) {
+                    host.camera.triggerRipple(at: territory.centroid, colorHex: territory.accentHex)
+                    let impact = UIImpactFeedbackGenerator(style: .light)
+                    impact.impactOccurred()
+                    host.onTapTerritory(territory)
+                    return
+                }
             }
 
-            // 2. 命中课程分类主星
+            // 2. 命中统一教材专题节点
             if let hitNode = hitTestNodeLayout(at: pt) {
                 host.camera.triggerRipple(at: hitNode.position, colorHex: hitNode.domain.accentHex)
                 let impact = UIImpactFeedbackGenerator(style: .soft)
                 impact.impactOccurred()
                 host.onTapNode(hitNode.nodeID)
                 return
+            }
+
+            // 3. 若命中分支岛屿边缘空白区且在中观层级，轻触温和拉近聚焦该研究分支
+            if host.camera.zoomScale < 0.84, let snapshot = host.snapshot {
+                let worldPt = host.camera.screenToWorld(pt)
+                if let sfTerritory = snapshot.territoryContaining(worldPoint: worldPt, at: host.camera.zoomScale),
+                   !sfTerritory.isMacroDiscipline {
+                    host.camera.triggerRipple(at: sfTerritory.centroid, colorHex: sfTerritory.accentHex)
+                    host.onTapTerritory(sfTerritory)
+                    return
+                }
             }
 
             host.onTapEmpty()
@@ -799,29 +838,31 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
         }
 
         private func updateProbe(at screenPoint: CGPoint) {
-            if let sat = hitTestSatellite(at: screenPoint), let node = host.nodesByID[sat.nodeID] {
+            if let nl = hitTestNodeLayout(at: screenPoint), let node = host.nodesByID[nl.nodeID] {
                 let counts = countsForNode(node)
+                let sf = host.snapshot?.subfieldTerritory(for: node.subfieldID)
                 host.camera.hoverProbe = StarCloudHoverProbe(
                     screenPoint: screenPoint,
                     node: node,
-                    satelliteUnit: sat,
+                    territory: sf,
+                    subfieldTitle: sf?.title ?? node.researchDirection,
                     status: host.resolveStatus(node.id),
                     doneUnits: counts.done,
                     totalUnits: counts.total
                 )
                 return
             }
-            if let nl = hitTestNodeLayout(at: screenPoint), let node = host.nodesByID[nl.nodeID] {
-                let counts = countsForNode(node)
-                host.camera.hoverProbe = StarCloudHoverProbe(
-                    screenPoint: screenPoint,
-                    node: node,
-                    satelliteUnit: nil,
-                    status: host.resolveStatus(node.id),
-                    doneUnits: counts.done,
-                    totalUnits: counts.total
-                )
-                return
+            if let snapshot = host.snapshot {
+                let worldPt = host.camera.screenToWorld(screenPoint)
+                if let territory = snapshot.territoryContaining(worldPoint: worldPt, at: host.camera.zoomScale) {
+                    host.camera.hoverProbe = StarCloudHoverProbe(
+                        screenPoint: screenPoint,
+                        node: nil,
+                        territory: territory,
+                        subfieldTitle: territory.title
+                    )
+                    return
+                }
             }
             host.camera.hoverProbe = nil
         }
@@ -842,14 +883,23 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
             let worldPt = host.camera.screenToWorld(screenPoint)
             let maxScreenHitRadius: CGFloat = (snapshot.direction == .concentricCloud) ? 26.0 : 90.0
             let maxWorldDist = maxScreenHitRadius / z
+            let searchHalf = max(maxWorldDist + 36.0, 96.0)
+            let queryRect = CGRect(
+                x: worldPt.x - searchHalf,
+                y: worldPt.y - searchHalf,
+                width: searchHalf * 2.0,
+                height: searchHalf * 2.0
+            )
+            let candidates = snapshot.visibleNodeIndices(in: queryRect)
 
             var best: TechTreeNodeLayout?
             var bestDist = CGFloat.greatestFiniteMagnitude
 
-            for nl in snapshot.nodeLayouts {
+            for idx in candidates {
+                let nl = snapshot.nodeLayouts[idx]
                 if snapshot.direction == .concentricCloud {
                     let dist = hypot(nl.position.x - worldPt.x, nl.position.y - worldPt.y)
-                    let baseR = (nl.size.width * 0.5 + 10.0)
+                    let baseR = (nl.size.width * 0.5 + 8.0)
                     let hitR = max(baseR, maxWorldDist)
                     if dist <= hitR && dist < bestDist {
                         bestDist = dist
@@ -869,51 +919,6 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
             return best
         }
 
-        private func hitTestSatellite(at screenPoint: CGPoint) -> TechTreeSatelliteUnitLayout? {
-            guard let snapshot = host.snapshot,
-                  snapshot.direction == .concentricCloud else { return nil }
-            let z = host.camera.zoomScale
-            let focus = host.focusedNodeID
-            guard z >= 1.05 || focus != nil else { return nil }
-
-            let worldPt = host.camera.screenToWorld(screenPoint)
-            let screenThreshold: CGFloat = 18.0
-            let worldThreshold = screenThreshold / max(0.001, z)
-
-            var best: TechTreeSatelliteUnitLayout?
-            var bestDist = CGFloat.greatestFiniteMagnitude
-
-            if let focus, let focusedSats = snapshot.satelliteUnitsByNode[focus] {
-                for sat in focusedSats {
-                    let d = hypot(sat.worldPosition.x - worldPt.x, sat.worldPosition.y - worldPt.y)
-                    if d <= max(worldThreshold, 9.5) && d < bestDist {
-                        bestDist = d
-                        best = sat
-                    }
-                }
-                if best != nil { return best }
-            }
-
-            guard z >= 1.05 else { return nil }
-            let searchRect = CGRect(
-                x: worldPt.x - worldThreshold - 10,
-                y: worldPt.y - worldThreshold - 10,
-                width: (worldThreshold + 10) * 2,
-                height: (worldThreshold + 10) * 2
-            )
-            for nl in snapshot.nodeLayouts where abs(nl.position.x - worldPt.x) < 90 && abs(nl.position.y - worldPt.y) < 90 {
-                guard let sats = snapshot.satelliteUnitsByNode[nl.nodeID] else { continue }
-                for sat in sats where searchRect.contains(sat.worldPosition) {
-                    let d = hypot(sat.worldPosition.x - worldPt.x, sat.worldPosition.y - worldPt.y)
-                    if d <= worldThreshold && d < bestDist {
-                        bestDist = d
-                        best = sat
-                    }
-                }
-            }
-            return best
-        }
-
         @objc func handleNodeButtonTap(_ sender: StarCloudNodeButton) {
             host.camera.hoverProbe = nil
             host.camera.triggerRipple(at: sender.nodeWorldPosition, colorHex: sender.nodeDomainHex)
@@ -924,17 +929,56 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
 
         func syncNodeButtonsIfNeeded(in view: StarCloudInteractiveUIView) {
             guard let snapshot = host.snapshot else { return }
-            let token = "\(snapshot.graphID)#\(snapshot.revision)#\(snapshot.direction.rawValue)#\(snapshot.nodeLayouts.count)"
+            let panQX = Int(floor(host.camera.panOffset.width / 220.0))
+            let panQY = Int(floor(host.camera.panOffset.height / 220.0))
+            let token = "\(snapshot.graphID)#\(snapshot.revision)#\(snapshot.direction.rawValue)#\(snapshot.nodeLayouts.count)#\(Int(round(host.camera.zoomScale * 10)))#\(panQX),\(panQY)#\(host.focusedNodeID ?? "")"
             if token == syncedLayoutToken {
                 return
             }
             syncedLayoutToken = token
-            visibleButtonIDs.removeAll(keepingCapacity: true)
-            for btn in nodeButtonsByID.values {
-                btn.removeFromSuperview()
+
+            // 优化 UIKit 无障碍元素池上限（<=180 视图）：低缩放仅暴露各学科代表锚点与当前聚焦星点，高缩放暴露视口邻近节点
+            var wantedIDs = Set<String>()
+            if let focus = host.focusedNodeID {
+                wantedIDs.insert(focus)
             }
-            nodeButtonsByID.removeAll(keepingCapacity: true)
-            for nl in snapshot.nodeLayouts {
+            let zoom = host.camera.zoomScale
+            if zoom < 0.42 && snapshot.direction == .concentricCloud {
+                var coveredDomains = Set<TechTreeDomain>()
+                for nl in snapshot.nodeLayouts {
+                    if !coveredDomains.contains(nl.domain) {
+                        coveredDomains.insert(nl.domain)
+                        wantedIDs.insert(nl.nodeID)
+                    }
+                }
+            } else {
+                for (dom, _) in Dictionary(grouping: snapshot.nodeLayouts, by: \.domain) {
+                    if let rep = snapshot.nodeLayouts.first(where: { $0.domain == dom }) {
+                        wantedIDs.insert(rep.nodeID)
+                    }
+                }
+            }
+
+            let centerWorld = host.camera.screenToWorld(CGPoint(x: view.bounds.midX, y: view.bounds.midY))
+            let visWorld = host.camera.visibleWorldRect(for: view.bounds.size, screenMargin: 60)
+            let visIndices = snapshot.visibleNodeIndices(in: visWorld)
+            let sortedNear = visIndices.sorted { a, b in
+                let pa = snapshot.nodeLayouts[a].position
+                let pb = snapshot.nodeLayouts[b].position
+                return hypot(pa.x - centerWorld.x, pa.y - centerWorld.y) < hypot(pb.x - centerWorld.x, pb.y - centerWorld.y)
+            }
+            for idx in sortedNear.prefix(zoom >= 0.42 ? 160 : 32) {
+                wantedIDs.insert(snapshot.nodeLayouts[idx].nodeID)
+            }
+
+            for (existingID, btn) in nodeButtonsByID where !wantedIDs.contains(existingID) {
+                btn.removeFromSuperview()
+                nodeButtonsByID.removeValue(forKey: existingID)
+                visibleButtonIDs.remove(existingID)
+            }
+
+            for id in wantedIDs where nodeButtonsByID[id] == nil {
+                guard let nl = snapshot.nodeLayoutByID[id] else { continue }
                 let btn = StarCloudNodeButton(type: .custom)
                 btn.nodeID = nl.nodeID
                 btn.nodeWorldPosition = nl.position
@@ -951,52 +995,34 @@ public struct StarCloudGestureCanvasHost: UIViewRepresentable {
         }
 
         func repositionNodeButtons(in view: StarCloudInteractiveUIView) {
+            syncNodeButtonsIfNeeded(in: view)
             guard let snapshot = host.snapshot else { return }
             let bounds = view.bounds
             guard bounds.width > 10, bounds.height > 10 else { return }
             let activeBounds = bounds.insetBy(dx: -24, dy: -24)
             let zoom = host.camera.zoomScale
             let isCloud = (snapshot.direction == .concentricCloud)
-            let visWorld = host.camera.visibleWorldRect(for: bounds.size, screenMargin: 90)
-            let visibleIndices = snapshot.visibleNodeIndices(in: visWorld)
 
             var nextVisibleIDs = Set<String>()
-            nextVisibleIDs.reserveCapacity(visibleIndices.count)
-
             UIView.performWithoutAnimation {
-                for idx in visibleIndices {
-                    let nl = snapshot.nodeLayouts[idx]
-                    guard let btn = nodeButtonsByID[nl.nodeID] else { continue }
+                for (id, btn) in nodeButtonsByID {
+                    guard let nl = snapshot.nodeLayoutByID[id] else {
+                        btn.isHidden = true
+                        continue
+                    }
                     let sc = host.camera.worldToScreen(nl.position)
                     if activeBounds.contains(sc) {
-                        nextVisibleIDs.insert(nl.nodeID)
-                        let w: CGFloat
-                        let h: CGFloat
-                        if isCloud {
-                            let d = max(22.0, min(46.0, nl.size.width * zoom + 4.0))
-                            w = d
-                            h = d
-                        } else {
-                            w = max(28.0, nl.size.width * zoom)
-                            h = max(28.0, nl.size.height * zoom)
-                        }
-                        if btn.isHidden {
-                            btn.isHidden = false
-                        }
-                        let targetFrame = CGRect(x: sc.x - w * 0.5, y: sc.y - h * 0.5, width: w, height: h)
+                        nextVisibleIDs.insert(id)
+                        let d: CGFloat = isCloud ? max(24.0, min(46.0, nl.size.width * zoom + 4.0)) : max(28.0, nl.size.width * zoom)
+                        let h: CGFloat = isCloud ? d : max(28.0, nl.size.height * zoom)
+                        if btn.isHidden { btn.isHidden = false }
+                        let targetFrame = CGRect(x: sc.x - d * 0.5, y: sc.y - h * 0.5, width: d, height: h)
                         if abs(btn.frame.origin.x - targetFrame.origin.x) > 0.25
                             || abs(btn.frame.origin.y - targetFrame.origin.y) > 0.25
                             || abs(btn.frame.size.width - targetFrame.size.width) > 0.25 {
                             btn.frame = targetFrame
                         }
                     } else if !btn.isHidden {
-                        btn.isHidden = true
-                    }
-                }
-
-                // 仅隐藏上一帧可见但本帧滑出视口的按钮（O(上一帧可见数量)）
-                for prevID in visibleButtonIDs where !nextVisibleIDs.contains(prevID) {
-                    if let btn = nodeButtonsByID[prevID], !btn.isHidden {
                         btn.isHidden = true
                     }
                 }

@@ -1,133 +1,320 @@
 import Foundation
 
-/// 全行业全知识科技树 9 大核心领域（对标 UNESCO ISCED-F 2013 与 OpenAlex 全学科脉络，完全独立于文档系统）。
+/// 全人类完整一级学科星域（对标 OpenAlex 26 Fields × 教育部 2022 目录 × GB/T 13745-2009 × UNESCO ISCED-F 2013）。
+/// 缩小至宏观视野时，每个学科星域及其内全部知识点严格统一呈现单一学科主色。
 public enum TechTreeDomain: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
-    case foundations = "foundations"
-    case computingAI = "computing_ai"
-    case naturalSciences = "natural_sciences"
-    case lifeMedicine = "life_medicine"
-    case engineeringTech = "engineering_tech"
-    case economicsBusiness = "economics_business"
-    case societyLaw = "society_law"
-    case humanitiesArts = "humanities_arts"
-    case agricultureServices = "agriculture_services"
+    case mathematics = "mathematics"
+    case physics = "physics"
+    case chemistry = "chemistry"
+    case astronomy = "astronomy"
+    case earthScience = "earth_science"
+    case biology = "biology"
+    case neuroscience = "neuroscience"
+    case medicine = "medicine"
+    case agricultureFood = "agriculture_food"
+    case computerScience = "computer_science"
+    case aiData = "ai_data"
+    case electricalEngineering = "electrical_engineering"
+    case mechanicalAerospace = "mechanical_aerospace"
+    case materialsChemicalEng = "materials_chemical_eng"
+    case civilArchitectureEnv = "civil_architecture_env"
+    case economics = "economics"
+    case managementFinance = "management_finance"
+    case law = "law"
+    case politicsSociology = "politics_sociology"
+    case psychologyEducation = "psychology_education"
+    case linguisticsLiterature = "linguistics_literature"
+    case historyArchaeology = "history_archaeology"
+    case philosophyLogic = "philosophy_logic"
+    case artsDesign = "arts_design"
+
+    // MARK: - 向后兼容旧版 9 大伞域静态别名（确保历史导入脚本与测试无缝衔接）
+
+    public static let foundations: TechTreeDomain = .mathematics
+    public static let computingAI: TechTreeDomain = .computerScience
+    public static let naturalSciences: TechTreeDomain = .physics
+    public static let lifeMedicine: TechTreeDomain = .biology
+    public static let engineeringTech: TechTreeDomain = .mechanicalAerospace
+    public static let economicsBusiness: TechTreeDomain = .economics
+    public static let societyLaw: TechTreeDomain = .politicsSociology
+    public static let humanitiesArts: TechTreeDomain = .linguisticsLiterature
+    public static let agricultureServices: TechTreeDomain = .agricultureFood
 
     public var id: String { rawValue }
 
-    public var sortIndex: Int {
-        switch self {
-        case .foundations: return 0
-        case .computingAI: return 1
-        case .naturalSciences: return 2
-        case .lifeMedicine: return 3
-        case .engineeringTech: return 4
-        case .economicsBusiness: return 5
-        case .societyLaw: return 6
-        case .humanitiesArts: return 7
-        case .agricultureServices: return 8
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let raw = try c.decode(String.self)
+        if let matched = Self.fromString(raw) {
+            self = matched
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: c,
+                debugDescription: "Unrecognized TechTreeDomain: \(raw)"
+            )
         }
     }
 
-    /// 跨学科边耦合度最小交叉闭环顺位（数理 <-> 计科 <-> 工程 <-> 物化 <-> 生医 <-> 农林 <-> 文史 <-> 社科 <-> 经管 <-> 数理）。
-    public static let spectralRingOrder: [TechTreeDomain] = [
-        .foundations,
-        .computingAI,
-        .engineeringTech,
-        .naturalSciences,
-        .lifeMedicine,
-        .agricultureServices,
-        .humanitiesArts,
-        .societyLaw,
-        .economicsBusiness
-    ]
+    public static func fromString(_ raw: String) -> TechTreeDomain? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if let direct = TechTreeDomain(rawValue: lower) {
+            return direct
+        }
+        for dom in TechTreeDomain.allCases where dom.title == trimmed || dom.shortTitle == trimmed {
+            return dom
+        }
+        let compact = lower
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        switch compact {
+        case "mathematics", "math", "foundations", "logic", "数学", "数理通识", "基础数学", "数理统计":
+            return .mathematics
+        case "physics", "naturalsciences", "物质科学", "物理学", "物理", "自然科学":
+            return .physics
+        case "chemistry", "化学", "应用化学":
+            return .chemistry
+        case "astronomy", "astrophysics", "天文学", "天体物理":
+            return .astronomy
+        case "earthscience", "geoscience", "geography", "地球科学", "地质", "大气科学", "海洋科学":
+            return .earthScience
+        case "biology", "lifesciences", "lifemedicine", "生物学", "生命科学", "生命医学", "生态学":
+            return .biology
+        case "neuroscience", "brainscience", "神经科学", "脑科学":
+            return .neuroscience
+        case "medicine", "clinicalmedicine", "pharmacy", "publichealth", "医学", "临床医学", "药学", "公共卫生":
+            return .medicine
+        case "agriculturefood", "agricultureservices", "agriculture", "forestry", "foodscience", "农学", "林学", "农林科学", "农林服务", "食品科学":
+            return .agricultureFood
+        case "computerscience", "computingai", "computing", "cs", "软件工程", "计算机科学", "计算机", "计算与ai":
+            return .computerScience
+        case "aidata", "ai", "artificialintelligence", "datascience", "control", "人工智能", "数据科学", "控制科学":
+            return .aiData
+        case "electricalengineering", "ee", "electronics", "电子信息", "电气工程", "通信工程":
+            return .electricalEngineering
+        case "mechanicalaerospace", "engineeringtech", "mechanical", "aerospace", "mechanics", "机械工程", "航空航天", "工程制造", "能源动力":
+            return .mechanicalAerospace
+        case "materialschemicaleng", "materials", "chemicalengineering", "材料科学", "化学工程", "冶金":
+            return .materialsChemicalEng
+        case "civilarchitectureenv", "civil", "architecture", "environmental", "土木工程", "建筑学", "水利工程", "环境科学":
+            return .civilArchitectureEnv
+        case "economics", "economicsbusiness", "econ", "经济学", "经管金融", "计量经济学":
+            return .economics
+        case "managementfinance", "finance", "business", "management", "accounting", "金融学", "工商管理", "会计学", "管理学":
+            return .managementFinance
+        case "law", "jurisprudence", "legal", "法学", "法律":
+            return .law
+        case "politicssociology", "societylaw", "politics", "sociology", "communication", "政治学", "社会学", "新闻传播", "社科法学":
+            return .politicsSociology
+        case "psychologyeducation", "psychology", "education", "心理学", "教育学":
+            return .psychologyEducation
+        case "linguisticsliterature", "humanitiesarts", "linguistics", "literature", "语言学", "文学", "人文艺术":
+            return .linguisticsLiterature
+        case "historyarchaeology", "history", "archaeology", "历史学", "考古学":
+            return .historyArchaeology
+        case "philosophylogic", "philosophy", "religion", "ethics", "哲学", "逻辑学", "宗教学":
+            return .philosophyLogic
+        case "artsdesign", "arts", "music", "design", "艺术学", "音乐学", "设计学":
+            return .artsDesign
+        default:
+            return nil
+        }
+    }
+
+    public var sortIndex: Int {
+        Self.allCases.firstIndex(of: self) ?? 0
+    }
+
+    public static var spectralRingOrder: [TechTreeDomain] {
+        allCases
+    }
 
     public var spectralRingIndex: Int {
-        Self.spectralRingOrder.firstIndex(of: self) ?? sortIndex
+        sortIndex
     }
 
     public var title: String {
         switch self {
-        case .foundations: return "数理逻辑与通识基础"
-        case .computingAI: return "信息计算与人工智能"
-        case .naturalSciences: return "物理化学与地球宇宙"
-        case .lifeMedicine: return "生命科学与现代医学"
-        case .engineeringTech: return "工程制造与能源材料"
-        case .economicsBusiness: return "经济金融与商业管理"
-        case .societyLaw: return "社会心理与法学治理"
-        case .humanitiesArts: return "哲学历史与人文艺术"
-        case .agricultureServices: return "农林生态与现代服务"
+        case .mathematics: return "数学与数理统计"
+        case .physics: return "物理学与量子科学"
+        case .chemistry: return "化学与分子合成"
+        case .astronomy: return "天文学与天体物理"
+        case .earthScience: return "地球与行星科学"
+        case .biology: return "生物学与进化生态"
+        case .neuroscience: return "神经与脑科学"
+        case .medicine: return "医学、药学与公卫"
+        case .agricultureFood: return "农林水产与食品科学"
+        case .computerScience: return "计算机科学"
+        case .aiData: return "人工智能与控制论"
+        case .electricalEngineering: return "电子电气与通信工程"
+        case .mechanicalAerospace: return "机械航空与能源动力"
+        case .materialsChemicalEng: return "材料与化学工程"
+        case .civilArchitectureEnv: return "土木建筑与环境工程"
+        case .economics: return "经济学"
+        case .managementFinance: return "金融会计与管理学"
+        case .law: return "法学与法理学"
+        case .politicsSociology: return "政治、社会与传播"
+        case .psychologyEducation: return "心理学与教育科学"
+        case .linguisticsLiterature: return "语言学与比较文学"
+        case .historyArchaeology: return "历史学与考古学"
+        case .philosophyLogic: return "哲学、逻辑与宗教学"
+        case .artsDesign: return "艺术学、音乐与设计"
         }
     }
 
     public var shortTitle: String {
         switch self {
-        case .foundations: return "数理通识"
-        case .computingAI: return "计算与 AI"
-        case .naturalSciences: return "物质科学"
-        case .lifeMedicine: return "生命医学"
-        case .engineeringTech: return "工程制造"
-        case .economicsBusiness: return "经管金融"
-        case .societyLaw: return "社科法学"
-        case .humanitiesArts: return "人文艺术"
-        case .agricultureServices: return "农林服务"
+        case .mathematics: return "数学"
+        case .physics: return "物理学"
+        case .chemistry: return "化学"
+        case .astronomy: return "天文学"
+        case .earthScience: return "地球科学"
+        case .biology: return "生物学"
+        case .neuroscience: return "神经科学"
+        case .medicine: return "医学"
+        case .agricultureFood: return "农林食品"
+        case .computerScience: return "计算机"
+        case .aiData: return "人工智能"
+        case .electricalEngineering: return "电子电气"
+        case .mechanicalAerospace: return "机械航空"
+        case .materialsChemicalEng: return "材料化工"
+        case .civilArchitectureEnv: return "土木建筑"
+        case .economics: return "经济学"
+        case .managementFinance: return "金融管理"
+        case .law: return "法学"
+        case .politicsSociology: return "政治社会"
+        case .psychologyEducation: return "心理教育"
+        case .linguisticsLiterature: return "语言文学"
+        case .historyArchaeology: return "历史考古"
+        case .philosophyLogic: return "哲学"
+        case .artsDesign: return "艺术设计"
         }
     }
 
     public var englishSubtitle: String {
         switch self {
-        case .foundations: return "Mathematics, Logic & General Literacy"
-        case .computingAI: return "Computing, Systems & Artificial Intelligence"
-        case .naturalSciences: return "Physics, Chemistry, Earth & Cosmos"
-        case .lifeMedicine: return "Biology, Genetics & Clinical Medicine"
-        case .engineeringTech: return "Engineering, Energy & Advanced Materials"
-        case .economicsBusiness: return "Economics, Finance & Management"
-        case .societyLaw: return "Society, Psychology, Education & Law"
-        case .humanitiesArts: return "Philosophy, History, Literature & Arts"
-        case .agricultureServices: return "Agriculture, Ecology & Modern Services"
+        case .mathematics: return "Mathematics & Statistics"
+        case .physics: return "Physics"
+        case .chemistry: return "Chemistry"
+        case .astronomy: return "Astronomy & Astrophysics"
+        case .earthScience: return "Earth & Planetary Sciences"
+        case .biology: return "Biological Sciences & Ecology"
+        case .neuroscience: return "Neuroscience & Brain Science"
+        case .medicine: return "Medicine & Public Health"
+        case .agricultureFood: return "Agriculture, Forestry & Food"
+        case .computerScience: return "Computer Science"
+        case .aiData: return "AI, Data Science & Control"
+        case .electricalEngineering: return "Electrical & Electronic Eng."
+        case .mechanicalAerospace: return "Mechanical & Aerospace Eng."
+        case .materialsChemicalEng: return "Materials & Chemical Eng."
+        case .civilArchitectureEnv: return "Civil, Architecture & Env."
+        case .economics: return "Economics"
+        case .managementFinance: return "Finance & Management"
+        case .law: return "Law & Jurisprudence"
+        case .politicsSociology: return "Politics, Sociology & Media"
+        case .psychologyEducation: return "Psychology & Education"
+        case .linguisticsLiterature: return "Linguistics & Literature"
+        case .historyArchaeology: return "History & Archaeology"
+        case .philosophyLogic: return "Philosophy, Logic & Religion"
+        case .artsDesign: return "Arts, Music & Design"
         }
     }
 
     public var symbolName: String {
         switch self {
-        case .foundations: return "function"
-        case .computingAI: return "cpu"
-        case .naturalSciences: return "atom"
-        case .lifeMedicine: return "cross.case"
-        case .engineeringTech: return "gearshape.2"
-        case .economicsBusiness: return "chart.line.uptrend.xyaxis"
-        case .societyLaw: return "scale.3d"
-        case .humanitiesArts: return "books.vertical"
-        case .agricultureServices: return "leaf"
+        case .mathematics: return "function"
+        case .physics: return "atom"
+        case .chemistry: return "flask"
+        case .astronomy: return "sparkles"
+        case .earthScience: return "globe.asia.australia"
+        case .biology: return "dna"
+        case .neuroscience: return "brain.head.profile"
+        case .medicine: return "cross.case"
+        case .agricultureFood: return "leaf"
+        case .computerScience: return "cpu"
+        case .aiData: return "network"
+        case .electricalEngineering: return "waveform.path.ecg"
+        case .mechanicalAerospace: return "gearshape.2"
+        case .materialsChemicalEng: return "cube.transparent"
+        case .civilArchitectureEnv: return "building.2"
+        case .economics: return "chart.line.uptrend.xyaxis"
+        case .managementFinance: return "briefcase"
+        case .law: return "scale.3d"
+        case .politicsSociology: return "person.3"
+        case .psychologyEducation: return "eye"
+        case .linguisticsLiterature: return "text.book.closed"
+        case .historyArchaeology: return "clock.arrow.circlepath"
+        case .philosophyLogic: return "lightbulb"
+        case .artsDesign: return "paintpalette"
         }
     }
 
-    /// 遵循天文星图分区星云色阶（9 大领域在深色宇宙底布与暖杏纸面上皆清晰可辨）。
+    /// 宇宙科技极简天文纯色阶（宏观视野下全学科板块与全点云严格统一此单一主色，缩放进入后再揭示研究方向次级色块）。
     public var accentHex: String {
         switch self {
-        case .foundations: return "#3ECF8E"       // 翠玉星辉
-        case .computingAI: return "#2CD4D9"       // 青瓷星云
-        case .naturalSciences: return "#5B9EFF"   // 天枢星蓝
-        case .lifeMedicine: return "#FF786B"      // 朱砂丹辉
-        case .engineeringTech: return "#F59E3F"   // 琥珀铜辉
-        case .economicsBusiness: return "#E5C158" // 珀金天秤
-        case .societyLaw: return "#A78BFA"        // 紫微星纬
-        case .humanitiesArts: return "#E879A6"    // 茜红文脉
-        case .agricultureServices: return "#84CC5C"// 竹青生息
+        case .mathematics: return "#38BDF8"          // 天枢天蓝
+        case .physics: return "#6366F1"              // 深空靛紫
+        case .chemistry: return "#14B8A6"            // 离子碧青
+        case .astronomy: return "#8B5CF6"            // 深宙星紫
+        case .earthScience: return "#0EA5E9"         // 行星海蓝
+        case .biology: return "#22C55E"              // 生命翠绿
+        case .neuroscience: return "#EC4899"         // 突触玫红
+        case .medicine: return "#F43F5E"             // 生医绯红
+        case .agricultureFood: return "#84CC16"      // 生态苔绿
+        case .computerScience: return "#06B6D4"      // 算力青曜
+        case .aiData: return "#A855F7"               // 矩阵电紫
+        case .electricalEngineering: return "#F59E0B"// 信号琥珀
+        case .mechanicalAerospace: return "#F97316"  // 推进炽橙
+        case .materialsChemicalEng: return "#EA580C" // 晶格铜橙
+        case .civilArchitectureEnv: return "#10B981" // 构筑苍翠
+        case .economics: return "#EAB308"            // 均衡鎏金
+        case .managementFinance: return "#D97706"    // 资本古铜
+        case .law: return "#C084FC"                  // 法度紫晶
+        case .politicsSociology: return "#818CF8"    // 群落矢车菊
+        case .psychologyEducation: return "#FB7185"  // 心智珊瑚
+        case .linguisticsLiterature: return "#34D399"// 辞章玉绿
+        case .historyArchaeology: return "#FBBF24"   // 纪年琥珀
+        case .philosophyLogic: return "#94A3B8"      // 思辨钛银
+        case .artsDesign: return "#F472B6"           // 韵律绯粉
         }
     }
 
     public var colorRoleDescription: String {
-        switch self {
-        case .foundations: return "翡翠主脉"
-        case .computingAI: return "青瓷算力"
-        case .naturalSciences: return "松翠格物"
-        case .lifeMedicine: return "丹朱生命"
-        case .engineeringTech: return "日晖造物"
-        case .economicsBusiness: return "珀金经世"
-        case .societyLaw: return "苍苔法度"
-        case .humanitiesArts: return "朱砂文脉"
-        case .agricultureServices: return "竹青生息"
-        }
+        "\(shortTitle)星域"
+    }
+}
+
+/// 学科大星域内部的「研究方向 / 次级分支子星域」元数据（仅在缩放进入对应学科时显现其独立色块与空洞海岸）。
+public struct TechTreeSubfieldSpec: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let discipline: TechTreeDomain
+    public let title: String
+    public let englishTitle: String
+    public let accentHex: String
+    public let classificationCode: String
+    public let unsolvedFrontierSummary: String
+    public let order: Int
+
+    public init(
+        id: String,
+        discipline: TechTreeDomain,
+        title: String,
+        englishTitle: String = "",
+        accentHex: String? = nil,
+        classificationCode: String = "",
+        unsolvedFrontierSummary: String = "",
+        order: Int = 0
+    ) {
+        self.id = id
+        self.discipline = discipline
+        self.title = title
+        self.englishTitle = englishTitle
+        self.accentHex = accentHex ?? discipline.accentHex
+        self.classificationCode = classificationCode
+        self.unsolvedFrontierSummary = unsolvedFrontierSummary
+        self.order = order
     }
 }
 
@@ -365,7 +552,7 @@ public enum TechTreeAtlasLens: String, CaseIterable, Identifiable, Codable, Hash
 
     public var title: String {
         switch self {
-        case .domainNebula: return "九域星云"
+        case .domainNebula: return "24域星海"
         case .questFrontier: return "开荒前线"
         case .crossDomainHub: return "枢纽桥梁"
         case .memoryRetention: return "温故热力"
@@ -392,13 +579,14 @@ public struct TechTreeAchievementBadge: Identifiable, Equatable, Hashable, Senda
     public let unlocked: Bool
 }
 
-/// 学习科技树节点模型：代表一个包含具体国内外权威教材章节单元的课程类别，
-/// 明确刻画学段 (`stage`)、一级学科 (`firstLevelDiscipline`)、研究方向 (`researchDirection`) 与前置依赖 (`prerequisiteIDs`)。
+/// 学习星云知识节点模型：全体图谱仅此唯一节点形态（知识专题模块级），
+/// 学科与研究方向皆表现为星域（Territory），节点通过先修链与跨星域连接体现知识流向，边缘空洞表示可教极限。
 public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let title: String
     public let subtitle: String
     public let domain: TechTreeDomain
+    public let subfieldID: String
     public let tier: TechTreeTier
     public let stage: TechTreeTextbookStage
     public let subjectTag: String
@@ -417,7 +605,22 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     public let isDirectionApex: Bool
     public let apexOpenProblemHint: String
     public let milestoneEpitaph: String
+    public let isTeachableFrontierEdge: Bool
+    public let frontierVoidTopic: String
     public let customOrder: Int
+
+    private enum RawKnowledgeUnit: Decodable {
+        case object(TechTreeKnowledgeUnit)
+        case compactTitle(String)
+
+        init(from decoder: Decoder) throws {
+            if let c = try? decoder.singleValueContainer(), let title = try? c.decode(String.self) {
+                self = .compactTitle(title)
+            } else {
+                self = .object(try TechTreeKnowledgeUnit(from: decoder))
+            }
+        }
+    }
 
     public var primaryTextbook: String {
         let cn = primaryTextbookCN.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -431,11 +634,12 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, subtitle, domain, tier, stage, subjectTag
+        case id, title, subtitle, domain, subfieldID, tier, stage, subjectTag
         case disciplineCode, firstLevelDiscipline, researchDirection
         case primaryTextbookCN, primaryTextbookGlobal
         case curriculumRole, summary, keyConcepts, knowledgeUnits, estimatedHours
-        case prerequisiteIDs, isMilestone, isDirectionApex, apexOpenProblemHint, milestoneEpitaph, customOrder
+        case prerequisiteIDs, isMilestone, isDirectionApex, apexOpenProblemHint, milestoneEpitaph
+        case isTeachableFrontierEdge, frontierVoidTopic, customOrder
     }
 
     public init(
@@ -443,6 +647,7 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         title: String,
         subtitle: String = "",
         domain: TechTreeDomain,
+        subfieldID: String? = nil,
         tier: TechTreeTier,
         stage: TechTreeTextbookStage? = nil,
         subjectTag: String? = nil,
@@ -461,6 +666,8 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         isDirectionApex: Bool = false,
         apexOpenProblemHint: String = "",
         milestoneEpitaph: String = "",
+        isTeachableFrontierEdge: Bool? = nil,
+        frontierVoidTopic: String? = nil,
         customOrder: Int = 0
     ) {
         let resolvedStage = stage ?? TechTreeTextbookStage.fallbackStage(for: tier)
@@ -474,10 +681,17 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
             ? subjectTag!
             : inferred.subjectTag
         let fallbackDisc = Self.inferDisciplineFallback(domain: domain, stage: resolvedStage, subjectTag: resolvedTag)
+        let resolvedDirection = researchDirection?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? researchDirection!
+            : fallbackDisc.direction
+        let resolvedSubfieldID = subfieldID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? subfieldID!
+            : "\(domain.rawValue)::\(resolvedDirection)"
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.domain = domain
+        self.subfieldID = resolvedSubfieldID
         self.tier = tier
         self.stage = resolvedStage
         self.subjectTag = resolvedTag
@@ -487,9 +701,7 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         self.firstLevelDiscipline = firstLevelDiscipline?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             ? firstLevelDiscipline!
             : fallbackDisc.discipline
-        self.researchDirection = researchDirection?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? researchDirection!
-            : fallbackDisc.direction
+        self.researchDirection = resolvedDirection
         self.primaryTextbookCN = primaryTextbookCN ?? ""
         self.primaryTextbookGlobal = primaryTextbookGlobal ?? ""
         self.curriculumRole = curriculumRole ?? inferred.role
@@ -502,6 +714,8 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         self.isDirectionApex = isDirectionApex
         self.apexOpenProblemHint = apexOpenProblemHint
         self.milestoneEpitaph = milestoneEpitaph
+        self.isTeachableFrontierEdge = isTeachableFrontierEdge ?? isDirectionApex
+        self.frontierVoidTopic = (frontierVoidTopic?.isEmpty == false) ? frontierVoidTopic! : apexOpenProblemHint
         self.customOrder = customOrder
     }
 
@@ -523,21 +737,46 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         let decodedCode = try c.decodeIfPresent(String.self, forKey: .disciplineCode)
         let decodedDisc = try c.decodeIfPresent(String.self, forKey: .firstLevelDiscipline)
         let decodedDir = try c.decodeIfPresent(String.self, forKey: .researchDirection)
+        let resolvedDir = (decodedDir?.isEmpty == false) ? decodedDir! : fallbackDisc.direction
+        let decodedSubID = try c.decodeIfPresent(String.self, forKey: .subfieldID)
         disciplineCode = (decodedCode?.isEmpty == false) ? decodedCode! : fallbackDisc.code
         firstLevelDiscipline = (decodedDisc?.isEmpty == false) ? decodedDisc! : fallbackDisc.discipline
-        researchDirection = (decodedDir?.isEmpty == false) ? decodedDir! : fallbackDisc.direction
+        researchDirection = resolvedDir
+        subfieldID = (decodedSubID?.isEmpty == false) ? decodedSubID! : "\(domain.rawValue)::\(resolvedDir)"
         primaryTextbookCN = try c.decodeIfPresent(String.self, forKey: .primaryTextbookCN) ?? ""
         primaryTextbookGlobal = try c.decodeIfPresent(String.self, forKey: .primaryTextbookGlobal) ?? ""
         curriculumRole = decodedRole ?? inferred.role
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         keyConcepts = try c.decodeIfPresent([String].self, forKey: .keyConcepts) ?? []
-        knowledgeUnits = try c.decodeIfPresent([TechTreeKnowledgeUnit].self, forKey: .knowledgeUnits) ?? []
-        estimatedHours = max(1, try c.decodeIfPresent(Int.self, forKey: .estimatedHours) ?? 12)
+        let decodedHours = max(1, try c.decodeIfPresent(Int.self, forKey: .estimatedHours) ?? 12)
+        estimatedHours = decodedHours
+        let rawUnits = try c.decodeIfPresent([RawKnowledgeUnit].self, forKey: .knowledgeUnits) ?? []
+        let perUnitXP = max(12, min(40, (decodedHours * 10) / max(1, rawUnits.count)))
+        let defaultRef = !primaryTextbookCN.isEmpty ? primaryTextbookCN : (!primaryTextbookGlobal.isEmpty ? primaryTextbookGlobal : subtitle)
+        knowledgeUnits = rawUnits.enumerated().map { idx, item in
+            switch item {
+            case .object(let unit):
+                return unit
+            case .compactTitle(let unitTitle):
+                return TechTreeKnowledgeUnit(
+                    id: "\(id).u\(idx + 1)",
+                    title: unitTitle,
+                    textbookRef: defaultRef,
+                    xp: perUnitXP
+                )
+            }
+        }
         prerequisiteIDs = try c.decodeIfPresent([String].self, forKey: .prerequisiteIDs) ?? []
         isMilestone = try c.decodeIfPresent(Bool.self, forKey: .isMilestone) ?? false
-        isDirectionApex = try c.decodeIfPresent(Bool.self, forKey: .isDirectionApex) ?? false
-        apexOpenProblemHint = try c.decodeIfPresent(String.self, forKey: .apexOpenProblemHint) ?? ""
+        let decodedApex = try c.decodeIfPresent(Bool.self, forKey: .isDirectionApex) ?? false
+        let decodedHint = try c.decodeIfPresent(String.self, forKey: .apexOpenProblemHint) ?? ""
+        let decodedVoid = try c.decodeIfPresent(String.self, forKey: .frontierVoidTopic)
+        let decodedFrontierEdge = try c.decodeIfPresent(Bool.self, forKey: .isTeachableFrontierEdge)
+        isDirectionApex = decodedApex
+        apexOpenProblemHint = decodedHint
         milestoneEpitaph = try c.decodeIfPresent(String.self, forKey: .milestoneEpitaph) ?? ""
+        isTeachableFrontierEdge = decodedFrontierEdge ?? decodedApex
+        frontierVoidTopic = (decodedVoid?.isEmpty == false) ? decodedVoid! : decodedHint
         customOrder = try c.decodeIfPresent(Int.self, forKey: .customOrder) ?? 0
     }
 
@@ -547,26 +786,35 @@ public struct TechTreeNode: Identifiable, Codable, Hashable, Sendable {
         subjectTag: String
     ) -> (code: String, discipline: String, direction: String) {
         if stage <= .highSchool {
-            let groupLabel: String
-            switch stage {
-            case .elementary: groupLabel = "义务教育小学阶段"
-            case .middleSchool: groupLabel = "义务教育初中分科"
-            default: groupLabel = "高中必修与选择性必修"
-            }
-            return ("K12-\(subjectTag)", subjectTag, groupLabel)
+            return ("K12-\(subjectTag)", domain.shortTitle, "\(domain.shortTitle)基础与先导")
         }
         let codeMap: [TechTreeDomain: String] = [
-            .foundations: "0701",
-            .computingAI: "0812",
-            .naturalSciences: "0702",
-            .lifeMedicine: "0710",
-            .engineeringTech: "0802",
-            .economicsBusiness: "0201",
-            .societyLaw: "0301",
-            .humanitiesArts: "0501",
-            .agricultureServices: "0901"
+            .mathematics: "0701",
+            .physics: "0702",
+            .chemistry: "0703",
+            .astronomy: "0704",
+            .earthScience: "0705",
+            .biology: "0710",
+            .neuroscience: "0710N",
+            .medicine: "1002",
+            .agricultureFood: "0901",
+            .computerScience: "0812",
+            .aiData: "0811A",
+            .electricalEngineering: "0808",
+            .mechanicalAerospace: "0802",
+            .materialsChemicalEng: "0805",
+            .civilArchitectureEnv: "0814",
+            .economics: "0201",
+            .managementFinance: "1202",
+            .law: "0301",
+            .politicsSociology: "0302",
+            .psychologyEducation: "0402",
+            .linguisticsLiterature: "0501",
+            .historyArchaeology: "0602",
+            .philosophyLogic: "0101",
+            .artsDesign: "1301"
         ]
-        return (codeMap[domain] ?? "0000", domain.shortTitle, "\(domain.shortTitle)专业核心")
+        return (codeMap[domain] ?? "0000", domain.shortTitle, "\(domain.shortTitle)核心分支")
     }
 
     /// 兼容旧版节点的国内学科名称与主科/拓展分类推导。
@@ -746,7 +994,12 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
     public let sourceFormat: String
     public let revision: Int
     public let nodes: [TechTreeNode]
+    public let subfields: [TechTreeSubfieldSpec]
     public let createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, subtitle, sourceFormat, revision, nodes, subfields, createdAt
+    }
 
     public init(
         id: String,
@@ -755,6 +1008,7 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
         sourceFormat: String = "built-in",
         revision: Int = 1,
         nodes: [TechTreeNode],
+        subfields: [TechTreeSubfieldSpec] = [],
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -763,11 +1017,32 @@ public struct TechTreeGraph: Identifiable, Codable, Hashable, Sendable {
         self.sourceFormat = sourceFormat
         self.revision = max(1, revision)
         self.nodes = nodes
+        self.subfields = subfields
         self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        sourceFormat = try c.decodeIfPresent(String.self, forKey: .sourceFormat) ?? "built-in"
+        revision = max(1, try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1)
+        nodes = try c.decode([TechTreeNode].self, forKey: .nodes)
+        subfields = try c.decodeIfPresent([TechTreeSubfieldSpec].self, forKey: .subfields) ?? []
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
     }
 
     public func node(for id: String) -> TechTreeNode? {
         nodes.first { $0.id == id }
+    }
+
+    public func subfield(for id: String) -> TechTreeSubfieldSpec? {
+        subfields.first { $0.id == id }
+    }
+
+    public func subfields(for discipline: TechTreeDomain) -> [TechTreeSubfieldSpec] {
+        subfields.filter { $0.discipline == discipline }.sorted { $0.order < $1.order }
     }
 
     /// 校验科技树图结构（重复 ID、悬空前置、Kahn 环路检测 + 模式专属连通性检查）。
@@ -1588,8 +1863,8 @@ extension TechTreeGraph {
             dCur.cu += nodeDoneUnits
             domainAgg[node.domain] = dCur
 
-            if node.stage >= .undergraduate {
-                let dirKey = "\(node.domain.rawValue)::\(node.researchDirection)"
+            if node.stage >= .undergraduate || !subfields.isEmpty {
+                let dirKey = node.subfieldID.isEmpty ? "\(node.domain.rawValue)::\(node.researchDirection)" : node.subfieldID
                 var db = dirAgg[dirKey] ?? DirBucket(
                     domain: node.domain,
                     code: node.disciplineCode,
@@ -1821,28 +2096,58 @@ extension TechTreeGraph {
         )
     }
 
-    /// 学科「理论奇点」默认科学本质寄语（若节点未提供定制词时按星域精准匹配）。
+    /// 学科关键节点科学本质寄语（覆盖全部 24 大学科）。
     public static func defaultSingularityQuote(for node: TechTreeNode) -> String {
         if !node.milestoneEpitaph.isEmpty { return node.milestoneEpitaph }
         switch node.domain {
-        case .foundations:
-            return "无穷小、极限与线性空间在这里收束成统一语言——后面整个工科、物理和现代计算的大厦，都坐落在这几块承重墙上。"
-        case .computingAI:
-            return "在抽象逻辑和硅片电流之间，你搭通了那座桥。从这以后，任何复杂系统在你眼里都可以拆解。"
-        case .naturalSciences:
-            return "经典直觉在这里被打破又重建。宏观的场、微观的波与分子热力学方向，开始在同一套框架里自洽运转。"
-        case .lifeMedicine:
-            return "几亿年演化出的细胞工厂、基因编码与稳态网络，第一次在你心里按因果逻辑接上了电线。"
-        case .engineeringTech:
-            return "真实世界的材料会弯折、信号会有噪声、系统会有延迟——你学会了在约束条件里造出能稳定运行的造物。"
-        case .agricultureServices:
-            return "阳光、土壤养分、微生物与群落循环连成了一张生命网，人类安身立命与养活自己的秘密都在这里。"
-        case .humanitiesArts:
-            return "几千年的语言流变、造型规律与思想交锋有了清晰的坐标，你读书时再也不只是在看单篇零碎的词句。"
-        case .societyLaw:
-            return "你学会了区分‘愿望应该怎样’和‘社会制度实际上如何运转’，有了分析复杂人群与法理的冷峻尺度。"
-        case .economicsBusiness:
-            return "稀缺、激励、风险与跨期选择串成了一条逻辑链，现实里零散的经济波动在你面前显现出背后的机制。"
+        case .mathematics:
+            return "无穷小、极限与抽象结构在这里收束为通用语言——所有定量科学与计算系统的根基都坐落于此。"
+        case .physics:
+            return "对称性、守恒律与最小作用量贯穿尺度；宏观经典直觉在这里被量子场与时空曲率重构。"
+        case .chemistry:
+            return "从价键轨道、热力学势垒到动态反应机理，物质转化的全部规律在分子尺度接上了齿轮。"
+        case .astronomy:
+            return "核聚变、引力塌缩与宇宙膨胀共同书写着从恒星演化到原初微波背景的尺度史诗。"
+        case .earthScience:
+            return "地幔对流、板块俯冲与海气耦合以千万年和秒为双钟表，维持着行星表层的动态平衡。"
+        case .biology:
+            return "中心法则、代谢网络与自然选择演化共同解释了生命如何在熵增宇宙里自我复制与分化。"
+        case .neuroscience:
+            return "离子通道的毫秒脉冲与大规模突触可塑性一起，把物理电信号编织成感知、记忆与意识基础。"
+        case .medicine:
+            return "从分子病理机制、免疫应答平衡到循证临床决策，认识疾病与守护生命的防线在这里打通。"
+        case .agricultureFood:
+            return "光照合成、土壤微生态与遗传育种连成一张生命支持网，支撑人类生存所需的物质循环。"
+        case .computerScience:
+            return "在图灵可计算边界与晶体管开关之间，形式语言、算法复杂度与并发架构建起了精密计算世界。"
+        case .aiData:
+            return "高维统计推断、表征优化与反馈控制交汇成自主学习框架，在不确定性环境中完成近似理性决策。"
+        case .electricalEngineering:
+            return "麦克斯韦波导、模拟反馈与香农信道编码一起，解决了能量与比特在高噪声媒介中的可靠传输。"
+        case .mechanicalAerospace:
+            return "连续体应力、流体边界层与控制推力共同决定人造装置如何在极端机械与气动载荷下稳定服役。"
+        case .materialsChemicalEng:
+            return "原子微缺陷、相变动力学与传递过程耦合起来，让你学会按需设计结构强度与电光功能材料。"
+        case .civilArchitectureEnv:
+            return "静定超静定骨架、水土渗流力学与生态承载力协同平衡，塑造出安全耐久的人居建造体系。"
+        case .economics:
+            return "稀缺性、激励相容、一般均衡与因果识别串成解释框架，看清市场表象背后的制度逻辑。"
+        case .managementFinance:
+            return "跨期贴现、无套利定价与组织激励把风险度量与资源配置变成可精确建模的决策科学。"
+        case .law:
+            return "在权利界定、程序正义与法益衡平之间，成文法与判例传统构建起复杂社会的冲突解决尺度。"
+        case .politicsSociology:
+            return "你学会区分应然价值与制度实际运行机制，拥有剖析集体行动、分层结构与国际秩序的分析尺度。"
+        case .psychologyEducation:
+            return "实验设计、心理测量与学习迁移模型把内隐认知活动转化成可检验的行为科学与教育规律。"
+        case .linguisticsLiterature:
+            return "音系句法规则与跨越时空的文学传统交织，为你提供了透视人类符号意义构造的清晰坐标。"
+        case .historyArchaeology:
+            return "田野器物地层与文献考据互证，揭示长时段社会经济与制度变迁中真实可考的因果脉络。"
+        case .philosophyLogic:
+            return "形式推理严密性与存在论、认识论的根本追问并立，为你标出科学公理之外的概念地基。"
+        case .artsDesign:
+            return "造型比例、声学和声规律与材料媒介约束彼此呼应，在秩序与感知张力之间完成创造性表达。"
         }
     }
 
@@ -1877,13 +2182,12 @@ extension TechTreeGraph {
             )
         }
 
-        // 3) 第三重：研究方向 / 一级学科登顶（已修毕〔方向名〕可授之学）
+        // 3) 第三重：研究方向 / 子星域登顶（已修毕〔方向名〕可授之学）
         let prevCompletedDirs = Set(previousMetrics.directionBreakdowns.filter(\.isCompleted).map(\.id))
         if let completedDir = nextMetrics.directionBreakdowns.first(where: { $0.isCompleted && !prevCompletedDirs.contains($0.id) }) {
             let dirNodes = nodes.filter {
-                $0.stage >= .undergraduate
-                    && $0.domain == completedDir.domain
-                    && $0.researchDirection == completedDir.researchDirection
+                $0.domain == completedDir.domain
+                    && ($0.subfieldID == completedDir.id || $0.researchDirection == completedDir.researchDirection)
             }
             let apexID = anchorNode?.id ?? completedDir.apexNodeIDs.first ?? dirNodes.last?.id ?? ""
             let chainIDs = dirNodes.sorted { $0.stage < $1.stage }.map(\.id)

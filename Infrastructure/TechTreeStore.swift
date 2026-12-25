@@ -392,34 +392,55 @@ public actor TechTreeStore {
         return state
     }
 
-    /// 清洗并对齐旧版存档（例如下线 v2 `frontierHorizon` 节点或旧版自动生成的 `.u7/.u8` 单元 ID 时保留有效进度、避免幽灵统计）。
+    /// 清洗并对齐旧版存档（兼容下线节点、旧版 `.u7/.u8` 及旧版 -> v4 专题节点映射），无损保留既有进度。
     public func reconcileProgress(
         _ state: TechTreeProgressState,
         against graph: TechTreeGraph
     ) throws -> TechTreeProgressState {
         let validNodeIDs = Set(graph.nodes.map(\.id))
-        let unitMap = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, Set($0.knowledgeUnits.map(\.id))) })
+        let unitMap = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, Set($0.resolvedKnowledgeUnits.map(\.id))) })
+
+        let legacyBridgeMap: [String: String] = [
+            "nat.condensed_matter": "phys.cm.band_theory",
+            "nat.quantum_mechanics": "phys.qm.wave_mechanics",
+            "nat.electromagnetism": "phys.em.maxwell_waves",
+            "nat.classical_mechanics": "phys.cm_mech.lagrangian",
+            "nat.thermodynamics_stat": "phys.stat.ensembles",
+            "nat.general_relativity": "phys.rel.einstein_equations",
+            "nat.particle_qft": "phys.qft.gauge_standard_model",
+            "fnd.calculus": "math.an.calculus_core",
+            "fnd.real_analysis": "math.an.measure_lebesgue",
+            "cmp.llm_alignment": "ai.nlp.transformer_llm",
+            "cmp.operating_systems": "cs.os.virtual_memory_sched"
+        ]
+
+        func resolveID(_ rawID: String) -> String? {
+            if validNodeIDs.contains(rawID) { return rawID }
+            if let mapped = legacyBridgeMap[rawID], validNodeIDs.contains(mapped) { return mapped }
+            return nil
+        }
 
         var cleaned = state
         let origMastered = cleaned.masteredNodeIDs
         let origInProg = cleaned.inProgressNodeIDs
 
-        cleaned.masteredNodeIDs = cleaned.masteredNodeIDs.intersection(validNodeIDs)
-        cleaned.inProgressNodeIDs = cleaned.inProgressNodeIDs.intersection(validNodeIDs).subtracting(cleaned.masteredNodeIDs)
-        cleaned.bookmarkedGoalNodeIDs = cleaned.bookmarkedGoalNodeIDs.intersection(validNodeIDs)
+        cleaned.masteredNodeIDs = Set(cleaned.masteredNodeIDs.compactMap(resolveID))
+        cleaned.inProgressNodeIDs = Set(cleaned.inProgressNodeIDs.compactMap(resolveID)).subtracting(cleaned.masteredNodeIDs)
+        cleaned.bookmarkedGoalNodeIDs = Set(cleaned.bookmarkedGoalNodeIDs.compactMap(resolveID))
 
         var newCompletedByNode: [String: Set<String>] = [:]
         var changed = (cleaned.masteredNodeIDs != origMastered) || (cleaned.inProgressNodeIDs != origInProg)
-        for (nid, uids) in cleaned.completedUnitIDsByNode {
-            guard validNodeIDs.contains(nid), let validUids = unitMap[nid] else {
+        for (rawNid, uids) in cleaned.completedUnitIDsByNode {
+            guard let nid = resolveID(rawNid), let validUids = unitMap[nid] else {
                 changed = true
                 continue
             }
+            if nid != rawNid { changed = true }
             let customIds = Set((cleaned.customUnitsByNode[nid] ?? []).map(\.id))
             let filtered = uids.intersection(validUids.union(customIds))
             if filtered != uids { changed = true }
             if !filtered.isEmpty {
-                newCompletedByNode[nid] = filtered
+                newCompletedByNode[nid, default: []].formUnion(filtered)
             }
         }
         cleaned.completedUnitIDsByNode = newCompletedByNode

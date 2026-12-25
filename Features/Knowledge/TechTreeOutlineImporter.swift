@@ -238,6 +238,7 @@ public struct TechTreeOutlineImporter: Sendable {
         var resolvedTitle = explicitGraphTitle
         var resolvedSubtitle = "用户导入 JSON 科技树"
         let rawNodeObjects: [[String: Any]]
+        var parsedSubfields: [TechTreeSubfieldSpec] = []
 
         if let dict = jsonObject as? [String: Any] {
             if resolvedGraphID == nil, let rawID = stringValue(dict["id"]), !rawID.isEmpty {
@@ -248,6 +249,27 @@ public struct TechTreeOutlineImporter: Sendable {
             }
             if let sub = stringValue(dict["subtitle"]), !sub.isEmpty {
                 resolvedSubtitle = sub
+            }
+            if let sfArray = dict["subfields"] as? [[String: Any]] {
+                for (sfIdx, sfObj) in sfArray.enumerated() {
+                    if let sfID = firstNonEmptyString(sfObj, keys: ["id"]),
+                       let sfTitle = firstNonEmptyString(sfObj, keys: ["title", "name"]),
+                       let discRaw = firstNonEmptyString(sfObj, keys: ["discipline", "domain"]),
+                       let disc = TechTreeDomain.fromString(discRaw) {
+                        parsedSubfields.append(
+                            TechTreeSubfieldSpec(
+                                id: sfID,
+                                discipline: disc,
+                                title: sfTitle,
+                                englishTitle: firstNonEmptyString(sfObj, keys: ["englishTitle", "subtitle"]) ?? "",
+                                accentHex: firstNonEmptyString(sfObj, keys: ["accentHex", "color"]),
+                                classificationCode: firstNonEmptyString(sfObj, keys: ["classificationCode", "code"]) ?? "",
+                                unsolvedFrontierSummary: firstNonEmptyString(sfObj, keys: ["unsolvedFrontierSummary", "frontier"]) ?? "",
+                                order: intValue(sfObj["order"]) ?? sfIdx
+                            )
+                        )
+                    }
+                }
             }
             if let nodesArray = dict["nodes"] as? [Any] {
                 rawNodeObjects = try extractJSONNodeDicts(nodesArray, format: .json)
@@ -292,7 +314,8 @@ public struct TechTreeOutlineImporter: Sendable {
             }
 
             let subtitle = firstNonEmptyString(obj, keys: ["subtitle", "englishTitle", "sub"]) ?? ""
-            let domainRaw = firstNonEmptyString(obj, keys: ["domain", "category", "field"])
+            let domainRaw = firstNonEmptyString(obj, keys: ["domain", "category", "field", "disciplineDomain"])
+            let subfieldID = firstNonEmptyString(obj, keys: ["subfieldID", "subfield_id", "subfield"])
             let tierRaw = firstStringOrNumber(obj, keys: ["tier", "level", "stage"])
             let stageRaw = firstStringOrNumber(obj, keys: ["stage", "grade", "学段"])
             let subjectRaw = firstNonEmptyString(obj, keys: ["subjectTag", "subject", "学科"])
@@ -309,8 +332,8 @@ public struct TechTreeOutlineImporter: Sendable {
                 obj["prerequisiteIDs"] ?? obj["prerequisites"] ?? obj["prereqs"] ?? obj["prereq"] ?? obj["dependsOn"]
             )
             let isMilestone = boolValue(obj["isMilestone"] ?? obj["milestone"])
-            let isDirectionApex = boolValue(obj["isDirectionApex"] ?? obj["directionApex"] ?? obj["apex"]) ?? false
-            let apexOpenProblemHint = firstNonEmptyString(obj, keys: ["apexOpenProblemHint", "openProblem"]) ?? ""
+            let isDirectionApex = boolValue(obj["isDirectionApex"] ?? obj["directionApex"] ?? obj["apex"] ?? obj["isTeachableFrontierEdge"]) ?? false
+            let apexOpenProblemHint = firstNonEmptyString(obj, keys: ["apexOpenProblemHint", "frontierVoidTopic", "openProblem"]) ?? ""
             let milestoneEpitaph = firstNonEmptyString(obj, keys: ["milestoneEpitaph", "epitaph"]) ?? ""
             let customOrder = intValue(obj["customOrder"] ?? obj["order"]) ?? ((drafts.count + 1) * 10)
 
@@ -322,6 +345,7 @@ public struct TechTreeOutlineImporter: Sendable {
                     title: title,
                     subtitle: subtitle,
                     domainRaw: domainRaw,
+                    subfieldID: subfieldID,
                     tierRaw: tierRaw,
                     stageRaw: stageRaw,
                     subjectRaw: subjectRaw,
@@ -362,7 +386,8 @@ public struct TechTreeOutlineImporter: Sendable {
             format: .json,
             graphID: resolvedGraphID,
             graphTitle: resolvedTitle ?? fallbackTitle ?? "导入的 JSON 科技树",
-            graphSubtitle: resolvedSubtitle
+            graphSubtitle: resolvedSubtitle,
+            subfields: parsedSubfields
         )
     }
 
@@ -742,7 +767,8 @@ public struct TechTreeOutlineImporter: Sendable {
         format: TechTreeImportFormat,
         graphID: String?,
         graphTitle: String,
-        graphSubtitle: String
+        graphSubtitle: String,
+        subfields: [TechTreeSubfieldSpec] = []
     ) throws -> TechTreeImportResult {
         // Pass 1：为全部节点分配/验证唯一 ID，建立索引与别名映射，不解析前向引用
         var assignedIDs = [String](repeating: "", count: drafts.count)
@@ -860,7 +886,7 @@ public struct TechTreeOutlineImporter: Sendable {
         nodes.reserveCapacity(drafts.count)
 
         for (index, draft) in drafts.enumerated() {
-            let domain = Self.parseDomain(draft.domainRaw) ?? .foundations
+            let domain = Self.parseDomain(draft.domainRaw) ?? .mathematics
             let explicitStage = Self.parseStage(draft.stageRaw ?? draft.tierRaw)
             let tier: TechTreeTier
             if let explicitTier = Self.parseTier(draft.tierRaw) {
@@ -888,6 +914,7 @@ public struct TechTreeOutlineImporter: Sendable {
                     title: draft.title,
                     subtitle: draft.subtitle,
                     domain: domain,
+                    subfieldID: draft.subfieldID,
                     tier: tier,
                     stage: stage,
                     subjectTag: draft.subjectRaw,
@@ -920,7 +947,8 @@ public struct TechTreeOutlineImporter: Sendable {
             subtitle: graphSubtitle,
             sourceFormat: format.rawValue,
             revision: 1,
-            nodes: nodes
+            nodes: nodes,
+            subfields: subfields
         )
 
         let report: TechTreeValidationReport
@@ -951,6 +979,7 @@ public struct TechTreeOutlineImporter: Sendable {
         let title: String
         let subtitle: String
         let domainRaw: String?
+        let subfieldID: String?
         let tierRaw: String?
         let stageRaw: String?
         let subjectRaw: String?
@@ -978,6 +1007,7 @@ public struct TechTreeOutlineImporter: Sendable {
             title: String,
             subtitle: String,
             domainRaw: String?,
+            subfieldID: String? = nil,
             tierRaw: String?,
             stageRaw: String? = nil,
             subjectRaw: String? = nil,
@@ -1004,6 +1034,7 @@ public struct TechTreeOutlineImporter: Sendable {
             self.title = title
             self.subtitle = subtitle
             self.domainRaw = domainRaw
+            self.subfieldID = subfieldID
             self.tierRaw = tierRaw
             self.stageRaw = stageRaw
             self.subjectRaw = subjectRaw
@@ -1037,6 +1068,7 @@ public struct TechTreeOutlineImporter: Sendable {
         let explicitID: String?
         let subtitle: String?
         let domainRaw: String?
+        let subfieldID: String?
         let tierRaw: String?
         let stageRaw: String?
         let subjectRaw: String?
@@ -1119,41 +1151,8 @@ public struct TechTreeOutlineImporter: Sendable {
     }
 
     private static func parseDomain(_ raw: String?) -> TechTreeDomain? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        let lower = raw.lowercased()
-        if let direct = TechTreeDomain(rawValue: lower) {
-            return direct
-        }
-        for domain in TechTreeDomain.allCases {
-            if domain.title == raw || domain.shortTitle == raw {
-                return domain
-            }
-        }
-        let compact = lower.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: " ", with: "")
-        switch compact {
-        case "foundations", "math", "mathematics", "logic", "数理通识", "基础":
-            return .foundations
-        case "computingai", "computing", "cs", "ai", "计算机", "人工智能":
-            return .computingAI
-        case "naturalsciences", "physics", "chemistry", "science", "物质科学", "自然科学":
-            return .naturalSciences
-        case "lifemedicine", "biology", "medicine", "bio", "生命医学", "生命科学", "医学":
-            return .lifeMedicine
-        case "engineeringtech", "engineering", "工程", "工程制造":
-            return .engineeringTech
-        case "economicsbusiness", "economics", "finance", "business", "经管金融", "经济", "金融":
-            return .economicsBusiness
-        case "societylaw", "society", "law", "psychology", "education", "社科法学", "法学", "社会":
-            return .societyLaw
-        case "humanitiesarts", "humanities", "arts", "history", "philosophy", "人文艺术", "哲学", "历史":
-            return .humanitiesArts
-        case "agricultureservices", "agriculture", "ecology", "services", "农林服务", "农业", "生态":
-            return .agricultureServices
-        default:
-            return nil
-        }
+        guard let raw else { return nil }
+        return TechTreeDomain.fromString(raw)
     }
 
     private static func parseStage(_ raw: String?) -> TechTreeTextbookStage? {

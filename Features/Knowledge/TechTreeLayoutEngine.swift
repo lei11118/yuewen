@@ -123,6 +123,93 @@ public struct TechTreeSpatialCell: Hashable, Sendable {
     }
 }
 
+/// 多尺度语义知识星云中的学科/研究方向星域疆域轮廓（支持平滑外边界、内部空洞孔洞及教学边界锚点）。
+public struct TechTreeTerritoryContour: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let discipline: TechTreeDomain
+    public let subfieldID: String?
+    public let title: String
+    public let englishTitle: String
+    public let classificationCode: String
+    public let accentHex: String
+    public let unsolvedFrontierSummary: String
+    public let outerPolygons: [[CGPoint]]
+    public let holePolygons: [[CGPoint]]
+    public let centroid: CGPoint
+    public let boundingRect: CGRect
+    public let nodeCount: Int
+    public let apexNodeIDs: [String]
+    public let frontierMarkers: [CGPoint]
+
+    public var isMacroDiscipline: Bool {
+        subfieldID == nil
+    }
+
+    public init(
+        id: String,
+        discipline: TechTreeDomain,
+        subfieldID: String? = nil,
+        title: String,
+        englishTitle: String,
+        classificationCode: String = "",
+        accentHex: String,
+        unsolvedFrontierSummary: String = "",
+        outerPolygons: [[CGPoint]],
+        holePolygons: [[CGPoint]] = [],
+        centroid: CGPoint,
+        boundingRect: CGRect,
+        nodeCount: Int,
+        apexNodeIDs: [String] = [],
+        frontierMarkers: [CGPoint] = []
+    ) {
+        self.id = id
+        self.discipline = discipline
+        self.subfieldID = subfieldID
+        self.title = title
+        self.englishTitle = englishTitle
+        self.classificationCode = classificationCode
+        self.accentHex = accentHex
+        self.unsolvedFrontierSummary = unsolvedFrontierSummary
+        self.outerPolygons = outerPolygons
+        self.holePolygons = holePolygons
+        self.centroid = centroid
+        self.boundingRect = boundingRect
+        self.nodeCount = nodeCount
+        self.apexNodeIDs = apexNodeIDs
+        self.frontierMarkers = frontierMarkers
+    }
+}
+
+/// 宏观学科大陆之间的聚合知识流桥接光丝束（用于极小缩放全览）。
+public struct TechTreeDisciplineBridge: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let fromDiscipline: TechTreeDomain
+    public let toDiscipline: TechTreeDomain
+    public let fromPoint: CGPoint
+    public let toPoint: CGPoint
+    public let controlPoint: CGPoint
+    public let edgeCount: Int
+
+    public init(
+        fromDiscipline: TechTreeDomain,
+        toDiscipline: TechTreeDomain,
+        fromPoint: CGPoint,
+        toPoint: CGPoint,
+        controlPoint: CGPoint,
+        edgeCount: Int
+    ) {
+        let a = min(fromDiscipline.rawValue, toDiscipline.rawValue)
+        let b = max(fromDiscipline.rawValue, toDiscipline.rawValue)
+        self.id = "\(a)<->\(b)"
+        self.fromDiscipline = fromDiscipline
+        self.toDiscipline = toDiscipline
+        self.fromPoint = fromPoint
+        self.toPoint = toPoint
+        self.controlPoint = controlPoint
+        self.edgeCount = edgeCount
+    }
+}
+
 /// 单个科技树节点的布局结果。
 public struct TechTreeNodeLayout: Identifiable, Equatable, Hashable, Sendable {
     public var id: String { nodeID }
@@ -133,6 +220,7 @@ public struct TechTreeNodeLayout: Identifiable, Equatable, Hashable, Sendable {
     public let layer: Int
     public let lane: Int
     public let domain: TechTreeDomain
+    public let subfieldID: String?
     public let tier: TechTreeTier
 
     public init(
@@ -142,6 +230,7 @@ public struct TechTreeNodeLayout: Identifiable, Equatable, Hashable, Sendable {
         layer: Int,
         lane: Int,
         domain: TechTreeDomain,
+        subfieldID: String? = nil,
         tier: TechTreeTier
     ) {
         self.nodeID = nodeID
@@ -156,6 +245,7 @@ public struct TechTreeNodeLayout: Identifiable, Equatable, Hashable, Sendable {
         self.layer = layer
         self.lane = lane
         self.domain = domain
+        self.subfieldID = subfieldID
         self.tier = tier
     }
 }
@@ -286,6 +376,9 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
     public let concentricRings: [TechTreeConcentricRing]
     public let cloudSectors: [TechTreeCloudSector]
     public let directionClusters: [TechTreeDirectionClusterLayout]
+    public let macroTerritories: [TechTreeTerritoryContour]
+    public let subfieldTerritories: [TechTreeTerritoryContour]
+    public let interDisciplineBridges: [TechTreeDisciplineBridge]
     public let cloudCenter: CGPoint?
     public let outerHorizonRadius: CGFloat
     public let nodeLayouts: [TechTreeNodeLayout]
@@ -307,6 +400,9 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
         concentricRings: [TechTreeConcentricRing] = [],
         cloudSectors: [TechTreeCloudSector] = [],
         directionClusters: [TechTreeDirectionClusterLayout] = [],
+        macroTerritories: [TechTreeTerritoryContour] = [],
+        subfieldTerritories: [TechTreeTerritoryContour] = [],
+        interDisciplineBridges: [TechTreeDisciplineBridge] = [],
         cloudCenter: CGPoint? = nil,
         outerHorizonRadius: CGFloat = 0,
         nodeLayouts: [TechTreeNodeLayout],
@@ -322,6 +418,9 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
         self.concentricRings = concentricRings
         self.cloudSectors = cloudSectors
         self.directionClusters = directionClusters
+        self.macroTerritories = macroTerritories
+        self.subfieldTerritories = subfieldTerritories
+        self.interDisciplineBridges = interDisciplineBridges
         self.cloudCenter = cloudCenter
         self.outerHorizonRadius = outerHorizonRadius
         self.nodeLayouts = nodeLayouts
@@ -341,6 +440,56 @@ public struct TechTreeLayoutSnapshot: Equatable, Hashable, Sendable {
             buckets[cell, default: []].append(idx)
         }
         self.nodeIndicesByCell512 = buckets
+    }
+
+    public func macroTerritory(for discipline: TechTreeDomain) -> TechTreeTerritoryContour? {
+        macroTerritories.first { $0.discipline == discipline }
+    }
+
+    public func subfieldTerritory(for subfieldID: String) -> TechTreeTerritoryContour? {
+        subfieldTerritories.first { $0.subfieldID == subfieldID || $0.id == subfieldID }
+    }
+
+    /// 命中当前屏幕缩放层级对应的星域轮廓（微观/中观优先命中研究分支，宏观命中大学科）。
+    public func territoryContaining(worldPoint: CGPoint, at zoomScale: CGFloat) -> TechTreeTerritoryContour? {
+        if zoomScale >= 0.42 {
+            for sf in subfieldTerritories where sf.boundingRect.contains(worldPoint) {
+                if Self.polygonSetContains(worldPoint, outers: sf.outerPolygons, holes: sf.holePolygons) {
+                    return sf
+                }
+            }
+        }
+        for macro in macroTerritories where macro.boundingRect.contains(worldPoint) {
+            if Self.polygonSetContains(worldPoint, outers: macro.outerPolygons, holes: macro.holePolygons) {
+                return macro
+            }
+        }
+        return nil
+    }
+
+    private static func polygonSetContains(_ pt: CGPoint, outers: [[CGPoint]], holes: [[CGPoint]]) -> Bool {
+        let inOuter = outers.contains { poly in pointInPolygon(pt, polygon: poly) }
+        guard inOuter else { return false }
+        let inHole = holes.contains { hole in pointInPolygon(pt, polygon: hole) }
+        return !inHole
+    }
+
+    private static func pointInPolygon(_ p: CGPoint, polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var inside = false
+        var j = polygon.count - 1
+        for i in 0..<polygon.count {
+            let pi = polygon[i]
+            let pj = polygon[j]
+            if (pi.y > p.y) != (pj.y > p.y) {
+                let intersectX = (pj.x - pi.x) * (p.y - pi.y) / max(1e-7, pj.y - pi.y) + pi.x
+                if p.x < intersectX {
+                    inside.toggle()
+                }
+            }
+            j = i
+        }
+        return inside
     }
 
     /// 通过 512pt 空间哈希栅格快速提取当前可见视口内的节点下标。
@@ -467,7 +616,7 @@ public actor TechTreeLayoutEngine {
         }
 
         if direction == .concentricCloud {
-            return computeConcentricCloudLayout(for: graph)
+            return computeSemanticNebulaLayout(for: graph)
         }
 
         let orderedNodes = graph.topologicalOrder()
@@ -509,7 +658,7 @@ public actor TechTreeLayoutEngine {
         let presentDomains = TechTreeDomain.spectralRingOrder.filter { domain in
             orderedNodes.contains { $0.domain == domain }
         }
-        let domainList = presentDomains.isEmpty ? [.foundations] : presentDomains
+        let domainList = presentDomains.isEmpty ? [.mathematics] : presentDomains
 
         // 2. 初始化同层节点排序，并按 (layer, domain) 分组进行 Barycenter 重心降交叉迭代
         var layerDomainBuckets: [Int: [TechTreeDomain: [TechTreeNode]]] = [:]
@@ -849,730 +998,7 @@ public actor TechTreeLayoutEngine {
 
     // MARK: - 混合星系知识星云布局引擎（K12 共享核 × 近邻 9 域扇区 × 研究方向子星座 × 严格零重叠）
 
-    private static func computeConcentricCloudLayout(for graph: TechTreeGraph) -> TechTreeLayoutSnapshot {
-        let orderedNodes = graph.topologicalOrder()
-        let nodeByID = Dictionary(uniqueKeysWithValues: orderedNodes.map { ($0.id, $0) })
-
-        var prereqsByID: [String: [String]] = [:]
-        var outgoingByID: [String: [String]] = [:]
-        for n in orderedNodes {
-            prereqsByID[n.id] = []
-            outgoingByID[n.id] = []
-        }
-        for n in orderedNodes {
-            var seen = Set<String>()
-            for pID in n.prerequisiteIDs where nodeByID[pID] != nil && pID != n.id && seen.insert(pID).inserted {
-                prereqsByID[n.id, default: []].append(pID)
-                outgoingByID[pID, default: []].append(n.id)
-            }
-        }
-
-        let k12Nodes = orderedNodes.filter { $0.stage <= .highSchool }
-        let higherNodes = orderedNodes.filter { $0.stage >= .undergraduate }
-
-        let sectorSourceNodes = higherNodes.isEmpty ? orderedNodes : higherNodes
-        let presentDomains = TechTreeDomain.spectralRingOrder.filter { dom in
-            sectorSourceNodes.contains { $0.domain == dom }
-        }
-        let domainList = presentDomains.isEmpty ? [.foundations] : presentDomains
-        let domainCount = domainList.count
-
-        let regularSize = CGSize(width: 40, height: 40)
-        let milestoneSize = CGSize(width: 46, height: 46)
-        let maxDiag = hypot(milestoneSize.width, milestoneSize.height)
-        // 为 480+ 主星与 2,780+ 卫星星粒保留绝对防重叠几何边界
-        let minChordGap: CGFloat = maxDiag + 26.0   // ~91.05 pt
-        let minRadialStep: CGFloat = maxDiag + 22.0 // ~87.05 pt
-        let maxRadialJitter: CGFloat = 4.5          // 87.05 - 9.0 = 78.05 > maxDiag (65.05)
-
-        // 1. 按各领域实际高阶课程量与研究方向数分配加权扇区弧度（取代僵硬的 40 度均分）
-        struct SectorBounds {
-            let start: Double
-            let end: Double
-            let usableStart: Double
-            let usableEnd: Double
-            let center: Double
-        }
-
-        var domainWeights: [TechTreeDomain: Double] = [:]
-        var higherDirectionsByDomain: [TechTreeDomain: [String]] = [:]
-
-        for dom in domainList {
-            let domNodes = sectorSourceNodes.filter { $0.domain == dom }
-            let dirSet = Array(Set(domNodes.map(\.researchDirection)))
-            let dirFirstMeta: [String: (code: String, order: Int)] = {
-                var m: [String: (String, Int)] = [:]
-                for n in domNodes {
-                    let existing = m[n.researchDirection]
-                    if existing == nil || (n.disciplineCode, n.customOrder) < (existing!.0, existing!.1) {
-                        m[n.researchDirection] = (n.disciplineCode, n.customOrder)
-                    }
-                }
-                return m
-            }()
-            let sortedDirs = dirSet.sorted { lhs, rhs in
-                let ml = dirFirstMeta[lhs] ?? ("9999", Int.max)
-                let mr = dirFirstMeta[rhs] ?? ("9999", Int.max)
-                if ml.code != mr.code { return ml.code < mr.code }
-                if ml.order != mr.order { return ml.order < mr.order }
-                return lhs < rhs
-            }
-            higherDirectionsByDomain[dom] = sortedDirs
-            domainWeights[dom] = max(1.0, Double(domNodes.count) + 1.45 * Double(sortedDirs.count))
-        }
-
-        let fullCircle = 2.0 * Double.pi
-        let sectorMinFloor = min(0.32, (fullCircle * 0.46) / Double(max(1, domainCount)))
-        let remainingRadians = max(0.0, fullCircle - sectorMinFloor * Double(domainCount))
-        let totalWeight = max(1.0, domainList.reduce(0.0) { $0 + (domainWeights[$1] ?? 1.0) })
-
-        var sectorSpanByDomain: [TechTreeDomain: Double] = [:]
-        for dom in domainList {
-            let w = domainWeights[dom] ?? 1.0
-            sectorSpanByDomain[dom] = sectorMinFloor + remainingRadians * (w / totalWeight)
-        }
-
-        let firstSpan = sectorSpanByDomain[domainList[0]] ?? (fullCircle / Double(max(1, domainCount)))
-        var cursorAngle = -Double.pi * 0.5 - firstSpan * 0.5
-        var sectorBoundsByDomain: [TechTreeDomain: SectorBounds] = [:]
-        for dom in domainList {
-            let span = sectorSpanByDomain[dom] ?? (fullCircle / Double(max(1, domainCount)))
-            let pad = min(0.055, span * 0.08)
-            let s0 = cursorAngle
-            let s1 = cursorAngle + span
-            sectorBoundsByDomain[dom] = SectorBounds(
-                start: s0,
-                end: s1,
-                usableStart: s0 + pad,
-                usableEnd: s1 - pad,
-                center: (s0 + s1) * 0.5
-            )
-            cursorAngle = s1
-        }
-
-        func normalizeAngle(_ angle: Double, base: Double = -Double.pi) -> Double {
-            var a = angle
-            while a < base { a += fullCircle }
-            while a >= base + fullCircle { a -= fullCircle }
-            return a
-        }
-
-        // 2. O(V + E) 反向拓扑 DP：计算每颗 K-12 基础课受下游大学专业分布的牵引方位角
-        var pullVecX: [String: Double] = [:]
-        var pullVecY: [String: Double] = [:]
-        pullVecX.reserveCapacity(orderedNodes.count)
-        pullVecY.reserveCapacity(orderedNodes.count)
-
-        for n in orderedNodes.reversed() {
-            if n.stage >= .undergraduate || higherNodes.isEmpty {
-                let theta = sectorBoundsByDomain[n.domain]?.center ?? 0.0
-                pullVecX[n.id] = cos(theta)
-                pullVecY[n.id] = sin(theta)
-            } else {
-                var sx = 0.0
-                var sy = 0.0
-                for childID in outgoingByID[n.id] ?? [] {
-                    let cx = pullVecX[childID] ?? 0.0
-                    let cy = pullVecY[childID] ?? 0.0
-                    let len = hypot(cx, cy)
-                    if len > 1e-5 {
-                        sx += cx / len
-                        sy += cy / len
-                    }
-                }
-                if hypot(sx, sy) < 1e-4 {
-                    let fallback = sectorBoundsByDomain[n.domain]?.center ?? 0.0
-                    sx = cos(fallback)
-                    sy = sin(fallback)
-                }
-                pullVecX[n.id] = sx
-                pullVecY[n.id] = sy
-            }
-        }
-
-        func deterministicUnitPair(_ key: String) -> (Double, Double) {
-            var h: UInt64 = 14_695_981_039_346_656_037
-            for b in key.utf8 {
-                h ^= UInt64(b)
-                h &*= 1_099_511_628_211
-            }
-            let a = Double(h & 0xFFFF) / 65535.0
-            let b = Double((h >> 16) & 0xFFFF) / 65535.0
-            return (a * 2.0 - 1.0, b * 2.0 - 1.0)
-        }
-
-        // 记录同心环放置条目与阶段标记
-        struct PolarPlacement {
-            let node: TechTreeNode
-            let angle: Double
-            let radius: CGFloat
-            let ringIndex: Int
-        }
-
-        var polarPlacements: [PolarPlacement] = []
-        polarPlacements.reserveCapacity(orderedNodes.count)
-        var thetaByID: [String: Double] = [:]
-        thetaByID.reserveCapacity(orderedNodes.count)
-
-        var concentricRings: [TechTreeConcentricRing] = []
-        var nextRingIndex = 0
-        var lastPlacedRadius: CGFloat = 0.0
-
-        func minAngleForChord(at radius: CGFloat, gap: CGFloat = minChordGap) -> Double {
-            guard radius > gap * 0.52 else { return Double.pi }
-            return 2.0 * asin(min(0.98, Double(gap) / (2.0 * Double(radius))))
-        }
-
-        // 3. 布局中心 K-12 共享核（Stages 0–2）：沿理想牵引方位角做无碰撞环带分布
-        let k12Stages: [TechTreeTextbookStage] = [.elementary, .middleSchool, .highSchool]
-        let ringBaseAnchor = sectorBoundsByDomain[domainList[0]]?.start ?? -Double.pi
-
-        for stage in k12Stages {
-            let stageItems = k12Nodes.filter { $0.stage == stage }.sorted { lhs, rhs in
-                if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
-                if lhs.domain.spectralRingIndex != rhs.domain.spectralRingIndex {
-                    return lhs.domain.spectralRingIndex < rhs.domain.spectralRingIndex
-                }
-                return lhs.id < rhs.id
-            }
-            guard !stageItems.isEmpty else { continue }
-
-            let maxPerK12Ring = 24
-            let subRingCount = max(1, Int(ceil(Double(stageItems.count) / Double(maxPerK12Ring))))
-
-            for sub in 0..<subRingCount {
-                let sliceStart = (stageItems.count * sub) / subRingCount
-                let sliceEnd = (stageItems.count * (sub + 1)) / subRingCount
-                let chunk = Array(stageItems[sliceStart..<sliceEnd])
-                guard !chunk.isEmpty else { continue }
-
-                let sortedByAzimuth = chunk.map { node -> (node: TechTreeNode, targetTheta: Double) in
-                    let raw = atan2(pullVecY[node.id] ?? 0.0, pullVecX[node.id] ?? 1.0)
-                    return (node, normalizeAngle(raw, base: ringBaseAnchor))
-                }.sorted { lhs, rhs in
-                    if abs(lhs.targetTheta - rhs.targetTheta) > 1e-4 { return lhs.targetTheta < rhs.targetTheta }
-                    return lhs.node.id < rhs.node.id
-                }
-
-                let m = sortedByAzimuth.count
-                let minSafeBaseR: CGFloat = (nextRingIndex == 0) ? 190.0 : (lastPlacedRadius + minRadialStep)
-                let minCircumferenceR: CGFloat = m <= 1 ? minSafeBaseR : (CGFloat(m) * (minChordGap + 8.0) / CGFloat(fullCircle))
-                let chosenR = max(minSafeBaseR, minCircumferenceR)
-
-                let reqStep = minAngleForChord(at: chosenR, gap: minChordGap + 6.0)
-                let uniformStep = fullCircle / Double(m)
-
-                // 按圆周最大空隙展开排序，再叠加严格不碰撞的方位吸引
-                var assignedAngles = [Double](repeating: 0, count: m)
-                if m == 1 {
-                    assignedAngles[0] = sortedByAzimuth[0].targetTheta
-                } else {
-                    var startGapIdx = 0
-                    var largestGap = -1.0
-                    for i in 0..<m {
-                        let a0 = sortedByAzimuth[i].targetTheta
-                        let a1 = (i + 1 < m) ? sortedByAzimuth[i + 1].targetTheta : (sortedByAzimuth[0].targetTheta + fullCircle)
-                        let g = a1 - a0
-                        if g > largestGap {
-                            largestGap = g
-                            startGapIdx = (i + 1) % m
-                        }
-                    }
-
-                    let rotated = (0..<m).map { idx -> (node: TechTreeNode, theta: Double) in
-                        let src = sortedByAzimuth[(startGapIdx + idx) % m]
-                        var th = src.targetTheta
-                        if (startGapIdx + idx) >= m { th += fullCircle }
-                        return (src.node, th)
-                    }
-                    let originTheta = rotated[0].theta
-                    var unwrapped = [Double](repeating: 0, count: m)
-                    for i in 0..<m {
-                        let uniformT = originTheta + Double(i) * uniformStep
-                        unwrapped[i] = rotated[i].theta * 0.58 + uniformT * 0.42
-                    }
-                    for i in 1..<m {
-                        if unwrapped[i] - unwrapped[i - 1] < reqStep {
-                            unwrapped[i] = unwrapped[i - 1] + reqStep
-                        }
-                    }
-                    // 检查尾首相邻是否依然保持安全弦距
-                    if (originTheta + fullCircle) - unwrapped[m - 1] < reqStep {
-                        let meanAnchor = rotated[0].theta
-                        for i in 0..<m {
-                            unwrapped[i] = meanAnchor + Double(i) * uniformStep
-                        }
-                    }
-                    for i in 0..<m {
-                        let origIdx = (startGapIdx + i) % m
-                        assignedAngles[origIdx] = unwrapped[i]
-                    }
-                }
-
-                // 轻量防错写位置记录
-                if sub == 0 {
-                    concentricRings.append(
-                        TechTreeConcentricRing(
-                            id: "ring.\(stage.rawValue).0",
-                            stage: stage,
-                            title: stage.title,
-                            englishLabel: stage.englishLabel,
-                            radius: chosenR,
-                            isOutermostHorizon: false
-                        )
-                    )
-                }
-
-                for (i, pair) in sortedByAzimuth.enumerated() {
-                    let node = pair.node
-                    let (_, jRad) = deterministicUnitPair(node.id)
-                    let finalR = chosenR + CGFloat(jRad) * maxRadialJitter * 0.75
-                    let finalTheta = assignedAngles[i]
-                    polarPlacements.append(PolarPlacement(node: node, angle: finalTheta, radius: finalR, ringIndex: nextRingIndex))
-                    thetaByID[node.id] = finalTheta
-                }
-
-                lastPlacedRadius = chosenR
-                nextRingIndex += 1
-            }
-        }
-
-        // 4. 构建 59 个研究方向星座扇区角边界，并布局 Stages 3–4 专业与专著星域
-        struct DirSliceBounds {
-            let domain: TechTreeDomain
-            let researchDirection: String
-            let disciplineCode: String
-            let firstLevelDiscipline: String
-            let startAngle: Double
-            let endAngle: Double
-            let usableStart: Double
-            let usableEnd: Double
-        }
-
-        var dirSlicesByKey: [String: DirSliceBounds] = [:]
-        var orderedDirKeys: [String] = []
-        let higherNodesByDir = Dictionary(grouping: higherNodes) { "\($0.domain.rawValue)::\($0.researchDirection)" }
-
-        for dom in domainList {
-            guard let sec = sectorBoundsByDomain[dom] else { continue }
-            let dirs = higherDirectionsByDomain[dom] ?? []
-            guard !dirs.isEmpty else { continue }
-
-            let usableSpan = max(0.05, sec.usableEnd - sec.usableStart)
-            let gapCount = max(0, dirs.count - 1)
-            let dirGap = dirs.count <= 1 ? 0.0 : min(0.032, (usableSpan * 0.22) / Double(gapCount))
-            let netSpan = max(0.03, usableSpan - dirGap * Double(gapCount))
-
-            var weights: [Double] = []
-            for d in dirs {
-                let key = "\(dom.rawValue)::\(d)"
-                let nodesInDir = higherNodesByDir[key] ?? []
-                weights.append(max(1.0, Double(nodesInDir.count) * 0.75 + 1.2))
-            }
-            let sumW = max(1.0, weights.reduce(0.0, +))
-
-            var angleCursor = sec.usableStart
-            for (idx, d) in dirs.enumerated() {
-                let key = "\(dom.rawValue)::\(d)"
-                let sliceW = netSpan * (weights[idx] / sumW)
-                let sliceEnd = angleCursor + sliceW
-                let pad = min(0.012, sliceW * 0.14)
-                let nodesInDir = higherNodesByDir[key] ?? []
-                let sample = nodesInDir.first
-                dirSlicesByKey[key] = DirSliceBounds(
-                    domain: dom,
-                    researchDirection: d,
-                    disciplineCode: sample?.disciplineCode ?? "0000",
-                    firstLevelDiscipline: sample?.firstLevelDiscipline ?? dom.shortTitle,
-                    startAngle: angleCursor,
-                    endAngle: sliceEnd,
-                    usableStart: angleCursor + pad,
-                    usableEnd: sliceEnd - pad
-                )
-                orderedDirKeys.append(key)
-                angleCursor = sliceEnd + dirGap
-            }
-        }
-
-        // 计算高阶方向内部相对拓扑深度（Stage 3 与 Stage 4 严格分离分层，顶点星稳居最外沿）
-        var ugTrackByID: [String: Int] = [:]
-        var gradTrackByID: [String: Int] = [:]
-
-        var maxGradNonApexDepthByDir: [String: Int] = [:]
-        for node in orderedNodes where node.stage >= .undergraduate {
-            let dirKey = "\(node.domain.rawValue)::\(node.researchDirection)"
-            var sameDirDepth = 0
-            for pID in prereqsByID[node.id] ?? [] {
-                guard let pNode = nodeByID[pID], pNode.stage == node.stage,
-                      pNode.domain == node.domain, pNode.researchDirection == node.researchDirection else { continue }
-                if node.stage == .undergraduate {
-                    sameDirDepth = max(sameDirDepth, (ugTrackByID[pID] ?? 0) + 1)
-                } else {
-                    sameDirDepth = max(sameDirDepth, (gradTrackByID[pID] ?? 0) + 1)
-                }
-            }
-            if node.stage == .undergraduate {
-                ugTrackByID[node.id] = sameDirDepth
-            } else {
-                gradTrackByID[node.id] = sameDirDepth
-                if !node.isDirectionApex {
-                    maxGradNonApexDepthByDir[dirKey] = max(maxGradNonApexDepthByDir[dirKey] ?? 0, sameDirDepth)
-                }
-            }
-        }
-        // 将研究方向顶点节点统一校准到该方向专著外沿之后（确保峰顶信标向外清晰展开）
-        for node in orderedNodes where node.stage == .graduateResearch && node.isDirectionApex {
-            let dirKey = "\(node.domain.rawValue)::\(node.researchDirection)"
-            let baseMin = (maxGradNonApexDepthByDir[dirKey] ?? 0) + 1
-            var prereqApexTrack = baseMin
-            for pID in prereqsByID[node.id] ?? [] {
-                if let pNode = nodeByID[pID], pNode.stage == .graduateResearch,
-                   pNode.domain == node.domain, pNode.researchDirection == node.researchDirection {
-                    prereqApexTrack = max(prereqApexTrack, (gradTrackByID[pID] ?? 0) + 1)
-                }
-            }
-            gradTrackByID[node.id] = max(baseMin, prereqApexTrack)
-        }
-
-        // 将每个方向子弧内的多个同层节点按局部 Barycenter 排布，并执行贪心无碰撞环带推进
-        func placeHigherStageNodes(
-            stage: TechTreeTextbookStage,
-            initialTracks: [String: Int],
-            ringGapMultiplier: CGFloat
-        ) {
-            let stageNodes = orderedNodes.filter { $0.stage == stage }
-            guard !stageNodes.isEmpty else { return }
-
-            var trackNodesMap: [Int: [TechTreeNode]] = [:]
-            for n in stageNodes {
-                let t = initialTracks[n.id] ?? 0
-                trackNodesMap[t, default: []].append(n)
-            }
-
-            let sortedInitialTracks = trackNodesMap.keys.sorted()
-            var pendingFromPrevious: [TechTreeNode] = []
-            var isFirstRingOfStage = true
-            var cursorTrack = sortedInitialTracks.first ?? 0
-            let maxInitialTrack = sortedInitialTracks.last ?? 0
-
-            while cursorTrack <= maxInitialTrack || !pendingFromPrevious.isEmpty {
-                var candidates = pendingFromPrevious
-                if let atTrack = trackNodesMap[cursorTrack] {
-                    candidates.append(contentsOf: atTrack)
-                }
-                pendingFromPrevious.removeAll(keepingCapacity: true)
-
-                if candidates.isEmpty {
-                    cursorTrack += 1
-                    continue
-                }
-
-                // 按方向分组，并在各方向子弧内根据前置节点角度排序（Barycenter 光滑化）
-                let groupedByDir = Dictionary(grouping: candidates) { "\($0.domain.rawValue)::\($0.researchDirection)" }
-                var candidatePolar: [(node: TechTreeNode, targetTheta: Double, isVertex: Bool)] = []
-                candidatePolar.reserveCapacity(candidates.count)
-
-                for (dirKey, group) in groupedByDir {
-                    let slice = dirSlicesByKey[dirKey]
-                    let uStart = slice?.usableStart ?? (sectorBoundsByDomain[group[0].domain]?.usableStart ?? 0.0)
-                    let uEnd = slice?.usableEnd ?? (sectorBoundsByDomain[group[0].domain]?.usableEnd ?? 0.2)
-                    let midTheta = (uStart + uEnd) * 0.5
-
-                    let orderedGroup = group.sorted { lhs, rhs in
-                        if lhs.isDirectionApex != rhs.isDirectionApex { return !lhs.isDirectionApex }
-                        let avgPrereqTheta: (TechTreeNode) -> Double = { n in
-                            let pts = (prereqsByID[n.id] ?? []).compactMap { thetaByID[$0] }
-                            if pts.isEmpty { return midTheta }
-                            var sx = 0.0, sy = 0.0
-                            for pt in pts { sx += cos(pt); sy += sin(pt) }
-                            return atan2(sy, sx)
-                        }
-                        let aL = normalizeAngle(avgPrereqTheta(lhs), base: uStart - Double.pi * 0.5)
-                        let aR = normalizeAngle(avgPrereqTheta(rhs), base: uStart - Double.pi * 0.5)
-                        if abs(aL - aR) > 1e-4 { return aL < aR }
-                        if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
-                        return lhs.id < rhs.id
-                    }
-
-                    let cnt = orderedGroup.count
-                    for (idx, n) in orderedGroup.enumerated() {
-                        let th: Double
-                        if cnt == 1 {
-                            th = midTheta
-                        } else {
-                            let frac = Double(idx) / Double(max(1, cnt - 1))
-                            th = uStart + frac * max(0.005, uEnd - uStart)
-                        }
-                        candidatePolar.append((n, normalizeAngle(th, base: ringBaseAnchor), n.isDirectionApex))
-                    }
-                }
-
-                candidatePolar.sort { lhs, rhs in
-                    if abs(lhs.targetTheta - rhs.targetTheta) > 1e-6 { return lhs.targetTheta < rhs.targetTheta }
-                    return lhs.node.id < rhs.node.id
-                }
-
-                let minStep = isFirstRingOfStage ? (minRadialStep * ringGapMultiplier) : minRadialStep
-                let ringBaseR = lastPlacedRadius == 0 ? 220.0 : (lastPlacedRadius + minStep)
-                // 允许适度自适应扩径以一次吸纳本层多数星点，上限保证不引爆画布
-                let maxSoftR = ringBaseR + 28.0
-                let requiredMinGap = minAngleForChord(at: maxSoftR, gap: minChordGap + 4.0)
-
-                // 若单层包含顶点与非顶点混合，优先保留非顶点节点在内圈、顶点可自然顺延至外层，确保峰顶稳踞外缘
-                var accepted: [(node: TechTreeNode, theta: Double)] = []
-                for item in candidatePolar {
-                    if let prev = accepted.last, (item.targetTheta - prev.theta) < requiredMinGap {
-                        pendingFromPrevious.append(item.node)
-                    } else {
-                        accepted.append((item.node, item.targetTheta))
-                    }
-                }
-                // 校验末位与首位跨 2π 回环处是否重叠
-                while accepted.count >= 2,
-                      (accepted[0].theta + fullCircle - accepted[accepted.count - 1].theta) < requiredMinGap {
-                    let popped = accepted.removeLast()
-                    pendingFromPrevious.append(popped.node)
-                }
-
-                // 若所有剩余节点都是极窄角度冲突，强制兜底收容其中 1 颗推进环，保证环路必定收敛
-                if accepted.isEmpty, let forced = candidatePolar.first {
-                    accepted.append((forced.node, forced.targetTheta))
-                    pendingFromPrevious = candidatePolar.dropFirst().map(\.node)
-                }
-
-                var actualMinAngleGap = Double.pi
-                if accepted.count >= 2 {
-                    for i in 0..<accepted.count {
-                        let a0 = accepted[i].theta
-                        let a1 = (i + 1 < accepted.count) ? accepted[i + 1].theta : (accepted[0].theta + fullCircle)
-                        actualMinAngleGap = min(actualMinAngleGap, max(0.004, a1 - a0))
-                    }
-                }
-                let chordRadius = minChordGap / (2.0 * CGFloat(max(0.003, sin(actualMinAngleGap * 0.5))))
-                let finalRingR = max(ringBaseR, chordRadius)
-
-                if isFirstRingOfStage {
-                    concentricRings.append(
-                        TechTreeConcentricRing(
-                            id: "ring.\(stage.rawValue).0",
-                            stage: stage,
-                            title: stage.title,
-                            englishLabel: stage.englishLabel,
-                            radius: finalRingR,
-                            isOutermostHorizon: (stage == .graduateResearch)
-                        )
-                    )
-                    isFirstRingOfStage = false
-                }
-
-                for item in accepted {
-                    let (jAngle, jRad) = deterministicUnitPair(item.node.id)
-                    let angleJitter = item.node.isDirectionApex ? 0.0 : jAngle * min(0.0045, actualMinAngleGap * 0.08)
-                    let radJitter = item.node.isDirectionApex ? 0.0 : CGFloat(jRad) * maxRadialJitter
-                    let posR = finalRingR + radJitter
-                    let posT = item.theta + angleJitter
-                    polarPlacements.append(
-                        PolarPlacement(node: item.node, angle: posT, radius: posR, ringIndex: nextRingIndex)
-                    )
-                    thetaByID[item.node.id] = posT
-                }
-
-                lastPlacedRadius = finalRingR
-                nextRingIndex += 1
-                cursorTrack += 1
-            }
-        }
-
-        placeHigherStageNodes(stage: .undergraduate, initialTracks: ugTrackByID, ringGapMultiplier: 1.25)
-        placeHigherStageNodes(stage: .graduateResearch, initialTracks: gradTrackByID, ringGapMultiplier: 1.22)
-
-        // 5. 计算最终画布几何与所有笛卡尔坐标、卫星微粒与方向星座区块
-        let outermostNodeRadius = max(220.0, lastPlacedRadius)
-        let outerHorizonRadius = outermostNodeRadius + maxDiag * 0.85 + 68.0
-        let canvasHalf = outerHorizonRadius + 240.0
-        let center = CGPoint(x: canvasHalf, y: canvasHalf)
-        let canvasSize = CGSize(width: canvasHalf * 2.0, height: canvasHalf * 2.0)
-
-        var cloudSectors: [TechTreeCloudSector] = []
-        for dom in domainList {
-            guard let sb = sectorBoundsByDomain[dom] else { continue }
-            let cnt = orderedNodes.filter { $0.domain == dom }.count
-            cloudSectors.append(
-                TechTreeCloudSector(
-                    domain: dom,
-                    title: dom.title,
-                    accentHex: dom.accentHex,
-                    centerAngleRadians: sb.center,
-                    startAngleRadians: sb.start,
-                    endAngleRadians: sb.end,
-                    nodeCount: cnt
-                )
-            )
-        }
-
-        var nodeLayouts: [TechTreeNodeLayout] = []
-        nodeLayouts.reserveCapacity(orderedNodes.count)
-        var layoutByID: [String: TechTreeNodeLayout] = [:]
-        var satelliteUnitsByNode: [String: [TechTreeSatelliteUnitLayout]] = [:]
-        satelliteUnitsByNode.reserveCapacity(orderedNodes.count)
-        var laneCountersByRing: [Int: Int] = [:]
-        let goldenAngle = 2.39996322972865332
-
-        for p in polarPlacements {
-            let sz = (p.node.isMilestone || p.node.isDirectionApex) ? milestoneSize : regularSize
-            let pos = CGPoint(
-                x: center.x + p.radius * CGFloat(cos(p.angle)),
-                y: center.y + p.radius * CGFloat(sin(p.angle))
-            )
-            let lane = laneCountersByRing[p.ringIndex, default: 0]
-            laneCountersByRing[p.ringIndex] = lane + 1
-
-            let layout = TechTreeNodeLayout(
-                nodeID: p.node.id,
-                position: pos,
-                size: sz,
-                layer: p.ringIndex,
-                lane: lane,
-                domain: p.node.domain,
-                tier: p.node.tier
-            )
-            nodeLayouts.append(layout)
-            layoutByID[p.node.id] = layout
-
-            let units = p.node.resolvedKnowledgeUnits
-            if !units.isEmpty {
-                let (jAngle, _) = deterministicUnitPair(p.node.id)
-                let phaseOffset = (jAngle + 1.0) * Double.pi
-                var satellites: [TechTreeSatelliteUnitLayout] = []
-                satellites.reserveCapacity(units.count)
-                for (uIdx, unit) in units.enumerated() {
-                    let orbitR = CGFloat(20.0 + 5.6 * sqrt(Double(uIdx) + 0.65))
-                    let theta = phaseOffset + Double(uIdx) * goldenAngle
-                    let worldPt = CGPoint(
-                        x: pos.x + orbitR * CGFloat(cos(theta)),
-                        y: pos.y + orbitR * CGFloat(sin(theta))
-                    )
-                    satellites.append(
-                        TechTreeSatelliteUnitLayout(
-                            unitID: unit.id,
-                            nodeID: p.node.id,
-                            title: unit.title,
-                            textbookRef: unit.textbookRef,
-                            xp: unit.xp,
-                            indexInNode: uIdx,
-                            worldPosition: worldPt,
-                            radius: 3.1,
-                            domain: p.node.domain
-                        )
-                    )
-                }
-                satelliteUnitsByNode[p.node.id] = satellites
-            }
-        }
-
-        // 生成研究方向星座元数据（供视图 LOD 渲染扇区弧带、峰顶信标光锥与筛选锚点飞行）
-        var dirPlacementsMap: [String: [PolarPlacement]] = [:]
-        for p in polarPlacements where p.node.stage >= .undergraduate {
-            dirPlacementsMap["\(p.node.domain.rawValue)::\(p.node.researchDirection)", default: []].append(p)
-        }
-        var directionClusters: [TechTreeDirectionClusterLayout] = []
-        directionClusters.reserveCapacity(orderedDirKeys.count)
-        for key in orderedDirKeys {
-            guard let slice = dirSlicesByKey[key], let items = dirPlacementsMap[key], !items.isEmpty else { continue }
-            var sumX: CGFloat = 0
-            var sumY: CGFloat = 0
-            var minR: CGFloat = .greatestFiniteMagnitude
-            var maxR: CGFloat = 0
-            var apexIDs: [String] = []
-            for p in items {
-                if let nl = layoutByID[p.node.id] {
-                    sumX += nl.position.x
-                    sumY += nl.position.y
-                }
-                minR = min(minR, p.radius)
-                maxR = max(maxR, p.radius)
-                if p.node.isDirectionApex { apexIDs.append(p.node.id) }
-            }
-            let cnt = CGFloat(items.count)
-            directionClusters.append(
-                TechTreeDirectionClusterLayout(
-                    id: key,
-                    domain: slice.domain,
-                    disciplineCode: slice.disciplineCode,
-                    firstLevelDiscipline: slice.firstLevelDiscipline,
-                    researchDirection: slice.researchDirection,
-                    center: CGPoint(x: sumX / cnt, y: sumY / cnt),
-                    startAngleRadians: slice.startAngle,
-                    endAngleRadians: slice.endAngle,
-                    innerRadius: max(120, minR - 26),
-                    outerRadius: maxR + 30,
-                    nodeCount: items.count,
-                    apexNodeIDs: apexIDs
-                )
-            )
-        }
-
-        // 构建有向依附星轨曲线（同方向柔直，跨领域弧跃迁）
-        var edgeLayouts: [TechTreeEdgeLayout] = []
-        for node in orderedNodes {
-            guard let targetLayout = layoutByID[node.id] else { continue }
-            var seen = Set<String>()
-            for prereqID in node.prerequisiteIDs where seen.insert(prereqID).inserted {
-                guard let sourceLayout = layoutByID[prereqID],
-                      let sourceNode = nodeByID[prereqID] else {
-                    continue
-                }
-                let fromPoint = sourceLayout.position
-                let toPoint = targetLayout.position
-                let isCrossDomain = sourceNode.domain != node.domain
-
-                let mid = CGPoint(x: (fromPoint.x + toPoint.x) * 0.5, y: (fromPoint.y + toPoint.y) * 0.5)
-                let dxMid = mid.x - center.x
-                let dyMid = mid.y - center.y
-                let distMid = max(1.0, hypot(dxMid, dyMid))
-                let arcLift: CGFloat = isCrossDomain ? 48.0 : 12.0
-                let liftVec = CGPoint(x: (dxMid / distMid) * arcLift, y: (dyMid / distMid) * arcLift)
-
-                let c1 = CGPoint(
-                    x: fromPoint.x + (mid.x - fromPoint.x) * 0.65 + liftVec.x * 0.55,
-                    y: fromPoint.y + (mid.y - fromPoint.y) * 0.65 + liftVec.y * 0.55
-                )
-                let c2 = CGPoint(
-                    x: toPoint.x + (mid.x - toPoint.x) * 0.65 + liftVec.x * 0.55,
-                    y: toPoint.y + (mid.y - toPoint.y) * 0.65 + liftVec.y * 0.55
-                )
-
-                edgeLayouts.append(
-                    TechTreeEdgeLayout(
-                        fromID: prereqID,
-                        toID: node.id,
-                        fromPoint: fromPoint,
-                        toPoint: toPoint,
-                        control1: c1,
-                        control2: c2,
-                        isCrossDomain: isCrossDomain
-                    )
-                )
-            }
-        }
-
-        return TechTreeLayoutSnapshot(
-            graphID: graph.id,
-            revision: graph.revision,
-            direction: .concentricCloud,
-            canvasSize: canvasSize,
-            tierBands: [],
-            domainZones: [],
-            concentricRings: concentricRings,
-            cloudSectors: cloudSectors,
-            directionClusters: directionClusters,
-            cloudCenter: center,
-            outerHorizonRadius: outerHorizonRadius,
-            nodeLayouts: nodeLayouts,
-            edgeLayouts: edgeLayouts,
-            satelliteUnitsByNode: satelliteUnitsByNode
-        )
-    }
+    // computeSemanticNebulaLayout implemented in TechTreeSemanticNebulaLayout.swift
 
     private static func barycenterScore(
         for nodeID: String,

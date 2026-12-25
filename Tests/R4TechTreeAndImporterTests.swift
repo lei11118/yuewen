@@ -12,31 +12,43 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         return dir
     }
 
-    // MARK: - 1. 内置 486 节点 / 2,780+ 真实教材章节知识云严格连通性与 DAG 校验
+    // MARK: - 1. 内置 2,040+ 专题节点 / 24 学科 / 186 研究分支 / 4,900+ 教材单元严格连通性与 DAG 校验
 
     func testBuiltInAllIndustryTechTreeStrictDAGAndSingleConnectedComponent() throws {
         let graph = BuiltInAllIndustryTechTree.graph
-        XCTAssertGreaterThanOrEqual(graph.nodes.count, 480, "v3 星云应包含 480+ 个真实海内外双轨教科书课程节点")
+        XCTAssertGreaterThanOrEqual(graph.nodes.count, 2000, "v4 知识星海应包含 2,000+ 个教科书专题模块节点")
+        XCTAssertGreaterThanOrEqual(graph.subfields.count, 180, "v4 知识星海应声明 180+ 个研究分支星域")
 
         let coveredDomains = Set(graph.nodes.map(\.domain))
-        XCTAssertEqual(coveredDomains, Set(TechTreeDomain.allCases), "必须覆盖全部 9 大全行业领域")
+        XCTAssertEqual(TechTreeDomain.allCases.count, 24, "应完整涵盖全部 24 个宏观一级学科板块")
+        XCTAssertEqual(coveredDomains, Set(TechTreeDomain.allCases), "必须覆盖全部 24 大学科星域")
+
+        let physSubfields = graph.subfields.filter { $0.discipline == .physics }
+        XCTAssertTrue(physSubfields.contains { $0.id == "phys.condensed_matter" }, "物理学大陆必须显式包含凝聚态物理分支星岛")
+        XCTAssertGreaterThanOrEqual(
+            graph.nodes.filter { $0.subfieldID == "phys.condensed_matter" }.count,
+            10,
+            "凝聚态物理分支星岛应包含足够颗粒度的教科书专题节点"
+        )
 
         let coveredStages = Set(graph.nodes.map(\.stage))
         XCTAssertEqual(coveredStages, Set(TechTreeTextbookStage.allCases), "必须完整覆盖小学至硕博经典专著全部 5 大真实教育学段")
         XCTAssertEqual(TechTreeTextbookStage.allCases.count, 5, "教育学段应为真实可教的 5 阶（0..4）")
 
         let stats = BuiltInAllIndustryTechTree.summaryStatistics()
+        XCTAssertGreaterThanOrEqual(stats.totalSubfields, 180)
         for domain in TechTreeDomain.allCases {
-            XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 36, "领域 \(domain.title) 至少包含 36 个课程类别节点")
+            XCTAssertGreaterThanOrEqual(stats.domainCounts[domain] ?? 0, 50, "学科 \(domain.title) 至少包含 50 个教科书专题节点")
         }
-        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 2750, "全库真实教材章节条目应大于 2,750 条")
+        XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 4500, "全库真实教材知识点条目应大于 4,500 条")
         let slopTerms = ["混沌深海", "认知觉醒者", "人类未至区域触碰者", "奇点觉醒"]
         for node in graph.nodes {
-            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 5, "节点 \(node.id) 应至少含 5 条具体教科书单元")
+            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 1, "节点 \(node.id) 应至少含 1 条具体教科书单元")
             XCTAssertFalse(node.primaryTextbookCN.isEmpty, "节点 \(node.id) 缺少国内代表性教材")
             XCTAssertFalse(node.primaryTextbookGlobal.isEmpty, "节点 \(node.id) 缺少国际经典教材")
             XCTAssertFalse(node.firstLevelDiscipline.isEmpty, "节点 \(node.id) 缺少一级学科归属")
             XCTAssertFalse(node.researchDirection.isEmpty, "节点 \(node.id) 缺少研究方向")
+            XCTAssertFalse(node.subfieldID.isEmpty, "节点 \(node.id) 缺少分支星岛 subfieldID")
             for u in node.knowledgeUnits {
                 XCTAssertFalse(u.id.hasSuffix(".u7") || u.id.hasSuffix(".u8"), "发现模板凑数单元 \(u.id)")
             }
@@ -45,16 +57,16 @@ final class R4TechTreeAndImporterTests: XCTestCase {
                 XCTAssertFalse(blob.contains(slop), "节点 \(node.id) 含淘汰陈词：\(slop)")
             }
         }
-        XCTAssertGreaterThanOrEqual(stats.totalEdges, 800)
-        XCTAssertGreaterThan(stats.crossDomainEdges, 100, "必须包含大量跨学科枢纽桥梁边")
+        XCTAssertGreaterThanOrEqual(stats.totalEdges, 3000)
+        XCTAssertGreaterThan(stats.crossDomainEdges, 500, "必须包含大量跨学科枢纽桥梁边")
 
-        // 严格验证至少 50 个研究方向且每个方向至少达到硕博专著顶点
+        // 严格验证至少 170 个高等教育研究分支且每个分支均可达硕博专著顶点
         let groupedDirections = Dictionary(grouping: graph.nodes.filter { $0.stage >= .undergraduate }) {
-            "\($0.domain.rawValue)::\($0.researchDirection)"
+            $0.subfieldID
         }
-        XCTAssertGreaterThanOrEqual(groupedDirections.count, 50)
+        XCTAssertGreaterThanOrEqual(groupedDirections.count, 170)
         for (dirKey, dirNodes) in groupedDirections {
-            XCTAssertTrue(dirNodes.contains { $0.stage == .graduateResearch && $0.isDirectionApex }, "研究方向 \(dirKey) 必须抵达硕博专著顶点")
+            XCTAssertTrue(dirNodes.contains { $0.stage == .graduateResearch && $0.isDirectionApex }, "研究分支 \(dirKey) 必须抵达硕博专著顶点")
         }
 
         // 验证严格拓扑序与零学段倒挂
@@ -397,7 +409,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(aliasRes.graph.nodes.count, 2)
         let nextNode = try XCTUnwrap(aliasRes.graph.node(for: "n_next"))
         XCTAssertEqual(nextNode.title, "离散数学")
-        XCTAssertEqual(nextNode.domain, .computingAI)
+        XCTAssertEqual(nextNode.domain, .computerScience)
         XCTAssertEqual(nextNode.tier, .core)
         XCTAssertEqual(nextNode.prerequisiteIDs, ["n_root"])
         XCTAssertEqual(nextNode.estimatedHours, 24)
@@ -412,7 +424,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertEqual(tsvRes.graph.nodes.count, 2)
         let t1 = try XCTUnwrap(tsvRes.graph.node(for: "t1"))
         XCTAssertEqual(t1.title, "微分方程")
-        XCTAssertEqual(t1.domain, .computingAI)
+        XCTAssertEqual(t1.domain, .computerScience)
         XCTAssertEqual(t1.tier, .core)
         XCTAssertEqual(t1.prerequisiteIDs, ["t0"])
         XCTAssertEqual(t1.estimatedHours, 22)
@@ -422,7 +434,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
     func testTechTreeLayoutEngineZeroOverlapAnd1000NodeDeepChainPerformance() async throws {
         // 1) 多层多域密集图零重叠验证（横向与纵向布局）
         var denseNodes: [TechTreeNode] = []
-        let domains: [TechTreeDomain] = [.foundations, .computingAI, .engineeringTech]
+        let domains: [TechTreeDomain] = [.mathematics, .computerScience, .mechanicalAerospace]
         for layerIdx in 0..<4 {
             for dIdx in 0..<domains.count {
                 for itemIdx in 0..<5 {
@@ -455,19 +467,23 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             }
         }
 
-        // 1b) 内置 486 节点全教科书知识云 .concentricCloud 零重叠、2,780+ 卫星星粒、50+ 方向星座及 512pt 空间栅格验证
+        // 1b) 内置 2,040+ 专题节点 .concentricCloud 非同心圆力学星海：零重叠、0 卫星豆、24 学科大陆、180+ 研究分支岛与空间栅格验证
         let builtInCloudSnap = await engine.layout(for: BuiltInAllIndustryTechTree.graph, direction: .concentricCloud)
         XCTAssertEqual(builtInCloudSnap.nodeLayouts.count, BuiltInAllIndustryTechTree.graph.nodes.count)
-        XCTAssertGreaterThanOrEqual(builtInCloudSnap.totalSatelliteCount, 2750)
-        XCTAssertEqual(builtInCloudSnap.cloudSectors.count, 9)
-        XCTAssertGreaterThanOrEqual(builtInCloudSnap.directionClusters.count, 50)
-        XCTAssertGreaterThan(builtInCloudSnap.outerHorizonRadius, 400)
+        XCTAssertEqual(builtInCloudSnap.totalSatelliteCount, 0, "v4 必须消除画布卫星小豆，全体采用统一专题星点")
+        XCTAssertEqual(builtInCloudSnap.macroTerritories.count, 24, "必须生成全部 24 大学科宏观星域轮廓")
+        XCTAssertGreaterThanOrEqual(builtInCloudSnap.subfieldTerritories.count, 180, "必须生成 180+ 个研究分支次级星岛")
+        XCTAssertNotNil(builtInCloudSnap.subfieldTerritory(for: "phys.condensed_matter"), "必须包含凝聚态物理分支星岛几何轮廓")
+        XCTAssertGreaterThanOrEqual(builtInCloudSnap.interDisciplineBridges.count, 100, "必须汇总跨学科宏观枢纽光桥")
+        XCTAssertTrue(builtInCloudSnap.macroTerritories.allSatisfy { !$0.outerPolygons.isEmpty })
+        XCTAssertTrue(builtInCloudSnap.subfieldTerritories.allSatisfy { !$0.outerPolygons.isEmpty })
+        XCTAssertGreaterThan(builtInCloudSnap.outerHorizonRadius, 1200)
         let visCheck = builtInCloudSnap.visibleNodeIndices(in: CGRect(x: 0, y: 0, width: builtInCloudSnap.canvasSize.width, height: builtInCloudSnap.canvasSize.height))
         XCTAssertEqual(visCheck.count, builtInCloudSnap.nodeLayouts.count)
         let builtInFrames = builtInCloudSnap.nodeLayouts.map(\.frame)
         for i in 0..<builtInFrames.count {
             for j in (i + 1)..<builtInFrames.count {
-                XCTAssertFalse(builtInFrames[i].intersects(builtInFrames[j]), "内置知识云星点 \(i) 与 \(j) 发生重叠")
+                XCTAssertFalse(builtInFrames[i].intersects(builtInFrames[j]), "内置知识星海专题星点 \(i) 与 \(j) 发生重叠")
             }
         }
 
@@ -632,7 +648,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         let dirNodes = graph.nodes.filter {
             $0.stage >= .undergraduate
                 && $0.domain == apexNode.domain
-                && $0.researchDirection == apexNode.researchDirection
+                && ($0.subfieldID == apexNode.subfieldID || $0.researchDirection == apexNode.researchDirection)
                 && $0.id != apexNode.id
         }
         var preDirState = TechTreeProgressState(graphID: graph.id)
