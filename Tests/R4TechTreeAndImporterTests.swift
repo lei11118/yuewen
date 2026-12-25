@@ -52,21 +52,47 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(stats.totalKnowledgeUnits, 6000, "全库真实教材知识点条目应大于 6,000 条")
         let slopTerms = ["混沌深海", "认知觉醒者", "人类未至区域触碰者", "奇点觉醒", "代码原为", "原名为", "具体应用入"]
-        for node in graph.nodes {
-            XCTAssertGreaterThanOrEqual(node.resolvedKnowledgeUnits.count, 1, "节点 \(node.id) 应至少含 1 条具体教科书单元")
-            XCTAssertFalse(node.primaryTextbookCN.isEmpty, "节点 \(node.id) 缺少国内代表性教材")
-            XCTAssertFalse(node.primaryTextbookGlobal.isEmpty, "节点 \(node.id) 缺少国际经典教材")
-            XCTAssertFalse(node.firstLevelDiscipline.isEmpty, "节点 \(node.id) 缺少一级学科归属")
-            XCTAssertFalse(node.researchDirection.isEmpty, "节点 \(node.id) 缺少研究方向")
-            XCTAssertFalse(node.subfieldID.isEmpty, "节点 \(node.id) 缺少 subfieldID")
+        var nodeViolation: String?
+        nodeCheck: for node in graph.nodes {
+            if node.resolvedKnowledgeUnits.count < 1 {
+                nodeViolation = "节点 \(node.id) 应至少含 1 条具体教科书单元"
+                break
+            }
+            if node.primaryTextbookCN.isEmpty {
+                nodeViolation = "节点 \(node.id) 缺少国内代表性教材"
+                break
+            }
+            if node.primaryTextbookGlobal.isEmpty {
+                nodeViolation = "节点 \(node.id) 缺少国际经典教材"
+                break
+            }
+            if node.firstLevelDiscipline.isEmpty {
+                nodeViolation = "节点 \(node.id) 缺少一级学科归属"
+                break
+            }
+            if node.researchDirection.isEmpty {
+                nodeViolation = "节点 \(node.id) 缺少研究方向"
+                break
+            }
+            if node.subfieldID.isEmpty {
+                nodeViolation = "节点 \(node.id) 缺少 subfieldID"
+                break
+            }
             for u in node.knowledgeUnits {
-                XCTAssertFalse(u.id.hasSuffix(".u7") || u.id.hasSuffix(".u8"), "发现模板凑数单元 \(u.id)")
+                if u.id.hasSuffix(".u7") || u.id.hasSuffix(".u8") {
+                    nodeViolation = "发现模板凑数单元 \(u.id)"
+                    break nodeCheck
+                }
             }
             let blob = "\(node.title) \(node.summary) \(node.milestoneEpitaph)"
             for slop in slopTerms {
-                XCTAssertFalse(blob.contains(slop), "节点 \(node.id) 含淘汰陈词或脏备注：\(slop)")
+                if blob.contains(slop) {
+                    nodeViolation = "节点 \(node.id) 含淘汰陈词或脏备注：\(slop)"
+                    break nodeCheck
+                }
             }
         }
+        XCTAssertNil(nodeViolation, nodeViolation ?? "")
         XCTAssertGreaterThanOrEqual(stats.totalEdges, 4000)
         XCTAssertGreaterThan(stats.crossDomainEdges, 500, "必须包含大量跨学科枢纽桥梁边")
 
@@ -75,32 +101,50 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             $0.subfieldID
         }
         XCTAssertGreaterThanOrEqual(groupedDirections.count, 650)
+        var missingApexDir: String?
         for (dirKey, dirNodes) in groupedDirections {
-            XCTAssertTrue(dirNodes.contains { $0.stage == .graduateResearch && $0.isDirectionApex }, "研究方向 \(dirKey) 必须抵达硕博专著顶点")
+            if !dirNodes.contains(where: { $0.stage == .graduateResearch && $0.isDirectionApex }) {
+                missingApexDir = "研究方向 \(dirKey) 必须抵达硕博专著顶点"
+                break
+            }
         }
+        XCTAssertNil(missingApexDir, missingApexDir ?? "")
 
         // 验证每个专业关联节点与可晋升方向 100% 合法有效
         let nodeIDSet = Set(graph.nodes.map(\.id))
-        for major in majorCatalog.majors {
-            XCTAssertGreaterThanOrEqual(major.undergraduateNodeIDs.count, 12, "专业 \(major.id) 本科节点数不足")
-            XCTAssertGreaterThanOrEqual(major.unlockableDirectionIDs.count, 2, "专业 \(major.id) 可选专精方向不足")
-            for nid in major.undergraduateNodeIDs {
-                XCTAssertTrue(nodeIDSet.contains(nid), "专业 \(major.id) 引用了不存在的节点 \(nid)")
+        var majorViolation: String?
+        majorCheck: for major in majorCatalog.majors {
+            if major.undergraduateNodeIDs.count < 12 {
+                majorViolation = "专业 \(major.id) 本科节点数不足"
+                break
             }
-            for did in major.unlockableDirectionIDs {
-                XCTAssertTrue(higherEdSubfields.contains(did), "专业 \(major.id) 引用了不存在的研究方向 \(did)")
+            if major.unlockableDirectionIDs.count < 2 {
+                majorViolation = "专业 \(major.id) 可选专精方向不足"
+                break
+            }
+            for nid in major.undergraduateNodeIDs where !nodeIDSet.contains(nid) {
+                majorViolation = "专业 \(major.id) 引用了不存在的节点 \(nid)"
+                break majorCheck
+            }
+            for did in major.unlockableDirectionIDs where !higherEdSubfields.contains(did) {
+                majorViolation = "专业 \(major.id) 引用了不存在的研究方向 \(did)"
+                break majorCheck
             }
         }
+        XCTAssertNil(majorViolation, majorViolation ?? "")
 
         // 验证严格拓扑序与零学段倒挂
         let nodeMap = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
-        for node in graph.nodes {
+        var stageInversion: String?
+        stageCheck: for node in graph.nodes {
             for pid in node.prerequisiteIDs {
-                if let pNode = nodeMap[pid] {
-                    XCTAssertLessThanOrEqual(pNode.stage.rawValue, node.stage.rawValue, "学段倒挂：\(pid) -> \(node.id)")
+                if let pNode = nodeMap[pid], pNode.stage.rawValue > node.stage.rawValue {
+                    stageInversion = "学段倒挂：\(pid) -> \(node.id)"
+                    break stageCheck
                 }
             }
         }
+        XCTAssertNil(stageInversion, stageInversion ?? "")
 
         // 严格模式校验：零环路、零悬空、除 Tier 0 外均有前置、除 Tier 3 外均有下一步路线
         let report = try graph.validateDAG(mode: .builtInStrict)
@@ -483,11 +527,17 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             let snap = await engine.layout(for: denseGraph, direction: dir)
             XCTAssertEqual(snap.nodeLayouts.count, denseNodes.count)
             let frames = snap.nodeLayouts.map(\.frame)
-            for i in 0..<frames.count {
+            var overlapMsg: String?
+            denseOuter: for i in 0..<frames.count {
+                let fi = frames[i]
                 for j in (i + 1)..<frames.count {
-                    XCTAssertFalse(frames[i].intersects(frames[j]), "密集布局(\(dir.rawValue)) 节点 \(i) 与 \(j) 发生重叠")
+                    if fi.intersects(frames[j]) {
+                        overlapMsg = "密集布局(\(dir.rawValue)) 节点 \(i) 与 \(j) 发生重叠"
+                        break denseOuter
+                    }
                 }
             }
+            XCTAssertNil(overlapMsg, overlapMsg ?? "")
         }
 
         // 1b) 量化教学「纵向攀登」技能树排版验证（零重叠、自底向上单调性、< 0.1s 极速渲染）
@@ -518,15 +568,24 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertLessThan(climbElapsed, 0.25, "纵向攀登技能树排版耗时过长（实测 \(climbElapsed)s）")
         XCTAssertEqual(climbSnap.nodePlacements.count, proj.displayedCanvasNodes.count)
         let climbFrames = climbSnap.nodePlacements.map(\.frame)
-        for i in 0..<climbFrames.count {
+        var climbOverlapMsg: String?
+        climbOuter: for i in 0..<climbFrames.count {
+            let fi = climbFrames[i]
             for j in (i + 1)..<climbFrames.count {
-                XCTAssertFalse(climbFrames[i].intersects(climbFrames[j]), "纵向攀登技能树卡片 \(i) 与 \(j) 发生重叠")
+                if fi.intersects(climbFrames[j]) {
+                    climbOverlapMsg = "纵向攀登技能树卡片 \(i) 与 \(j) 发生重叠"
+                    break climbOuter
+                }
             }
         }
+        XCTAssertNil(climbOverlapMsg, climbOverlapMsg ?? "")
         // 验证依赖边严格从下方先修指向更上方的后继（fromPoint.y > toPoint.y）
-        for edge in climbSnap.edgePlacements {
-            XCTAssertGreaterThan(edge.fromPoint.y, edge.toPoint.y, "纵向攀登树边方向必须自底向上：\(edge.id)")
+        var edgeDirViolation: String?
+        for edge in climbSnap.edgePlacements where edge.fromPoint.y <= edge.toPoint.y {
+            edgeDirViolation = "纵向攀登树边方向必须自底向上：\(edge.id)"
+            break
         }
+        XCTAssertNil(edgeDirViolation, edgeDirViolation ?? "")
 
         // 2) 1000 节点深链布局性能（< 0.5s）及零重叠验证
         let chainCount = 1000

@@ -466,11 +466,17 @@ final class R3AsyncResponsivenessTests: XCTestCase {
 
         // 校验任意两节点矩形无重叠
         let frames = s1.nodeLayouts.map(\.frame)
-        for i in 0..<frames.count {
+        var overlapPair: (Int, Int)?
+        outer: for i in 0..<frames.count {
+            let fi = frames[i]
             for j in (i + 1)..<frames.count {
-                XCTAssertFalse(frames[i].intersects(frames[j]), "Sugiyama 布局节点不应重叠：\(i) vs \(j)")
+                if fi.intersects(frames[j]) {
+                    overlapPair = (i, j)
+                    break outer
+                }
             }
         }
+        XCTAssertNil(overlapPair, "Sugiyama 布局节点不应重叠：\(String(describing: overlapPair))")
 
         let vertical = await engine.layout(for: graph, direction: .topToBottom)
         XCTAssertNotEqual(vertical.direction, s1.direction)
