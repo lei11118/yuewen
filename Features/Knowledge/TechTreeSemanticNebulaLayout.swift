@@ -736,7 +736,8 @@ extension TechTreeLayoutEngine {
             // 生长轴从学科内部朝向外界前沿或跨领域出口
             let rawDir = CGPoint(x: sfCenter.x - discCenter.x, y: sfCenter.y - discCenter.y)
             let dLen = hypot(rawDir.x, rawDir.y)
-            let seedAngle = Double(sfID.utf8.reduce(0, { ($0 * 31) ^ Int($1) }) % 360) * (.pi / 180.0)
+            let seedDeg = sfID.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
+            let seedAngle = Double(seedDeg) * (.pi / 180.0)
             let axis: CGPoint = dLen > 8.0
                 ? CGPoint(x: rawDir.x / dLen, y: rawDir.y / dLen)
                 : CGPoint(x: CGFloat(cos(seedAngle)), y: CGFloat(sin(seedAngle)))
@@ -777,7 +778,7 @@ extension TechTreeLayoutEngine {
             var forces: [String: CGPoint] = Dictionary(uniqueKeysWithValues: orderedNodes.map { ($0.id, .zero) })
 
             for n in orderedNodes {
-                let pA = positions[n.id]!
+                guard let pA = positions[n.id] else { continue }
                 let sfA = sfIDOfNode[n.id]
                 for pID in prereqsByID[n.id] ?? [] {
                     guard let pB = positions[pID] else { continue }
@@ -791,10 +792,10 @@ extension TechTreeLayoutEngine {
                     let f = (dist - ideal) * strength
                     let ux = dx / dist
                     let uy = dy / dist
-                    forces[n.id]!.x += ux * f
-                    forces[n.id]!.y += uy * f
-                    forces[pID]!.x -= ux * f
-                    forces[pID]!.y -= uy * f
+                    forces[n.id, default: .zero].x += ux * f
+                    forces[n.id, default: .zero].y += uy * f
+                    forces[pID, default: .zero].x -= ux * f
+                    forces[pID, default: .zero].y -= uy * f
                 }
 
                 // 前沿未至节点轻轻向所在分支海岸线外缘牵引
@@ -803,8 +804,8 @@ extension TechTreeLayoutEngine {
                     let dx = pA.x - sC.x
                     let dy = pA.y - sC.y
                     let d = max(1.0, hypot(dx, dy))
-                    forces[n.id]!.x += (dx / d) * 10.5 * decay
-                    forces[n.id]!.y += (dy / d) * 10.5 * decay
+                    forces[n.id, default: .zero].x += (dx / d) * 10.5 * decay
+                    forces[n.id, default: .zero].y += (dy / d) * 10.5 * decay
                 }
 
                 // 轻度限制节点不飞离其所属研究分支岛
@@ -815,14 +816,15 @@ extension TechTreeLayoutEngine {
                 let distC = hypot(dxC, dyC)
                 if distC > maxR {
                     let pull = (distC - maxR) * 0.16
-                    forces[n.id]!.x -= (dxC / distC) * pull
-                    forces[n.id]!.y -= (dyC / distC) * pull
+                    forces[n.id, default: .zero].x -= (dxC / distC) * pull
+                    forces[n.id, default: .zero].y -= (dyC / distC) * pull
                 }
             }
 
             for n in orderedNodes {
-                positions[n.id]!.x += forces[n.id]!.x * decay
-                positions[n.id]!.y += forces[n.id]!.y * decay
+                guard let force = forces[n.id] else { continue }
+                positions[n.id, default: .zero].x += force.x * decay
+                positions[n.id, default: .zero].y += force.y * decay
             }
 
             applySpatialHashSeparation(
@@ -925,11 +927,14 @@ extension TechTreeLayoutEngine {
         var minY = CGFloat.greatestFiniteMagnitude
         var maxX = -CGFloat.greatestFiniteMagnitude
         var maxY = -CGFloat.greatestFiniteMagnitude
-        for p in points {
-            minX = min(minX, p.x)
-            minY = min(minY, p.y)
-            maxX = max(maxX, p.x)
-            maxY = max(maxY, p.y)
+        for pt in points where pt.x.isFinite && pt.y.isFinite {
+            minX = min(minX, pt.x)
+            minY = min(minY, pt.y)
+            maxX = max(maxX, pt.x)
+            maxY = max(maxY, pt.y)
+        }
+        guard minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite else {
+            return ([], [], .zero, .zero)
         }
 
         let pad = sigma * 2.3 + gridStep * 2.0

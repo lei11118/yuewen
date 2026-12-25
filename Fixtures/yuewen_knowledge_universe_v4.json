@@ -8364,7 +8364,7 @@
         "Fubini-Tonelli 重积分"
       ],
       "knowledgeUnits": [
-        "Carathéodory 外测度",
+        "勒贝格测度与 Carathéodory 外测度",
         "单调与 Fatou 引理",
         "控制收敛定理",
         "Fubini-Tonelli 重积分"
@@ -13697,7 +13697,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "phys.nuclear_structure_decay",
-        "nat.symmetries_group_physics"
+        "fnd.abstract_algebra"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -14100,7 +14100,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "nat.quantum_mech",
-        "phys.quantum_optics_cavity"
+        "phys.laser_physics_resonators"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -17098,7 +17098,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "astro.orbital_celestial_dynamics",
-        "astro.ism_star_formation"
+        "nat.practical_astrophysics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -19635,7 +19635,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "cmp.graphics_hci",
-        "cmp.parallel_gpu_cuda"
+        "cmp.arch_os"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -20110,7 +20110,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "cmp.machine_learning",
-        "cmp.parallel_gpu_cuda"
+        "cmp.arch_os"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -22153,7 +22153,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "lif.neuroscience",
-        "lif.structural_biology"
+        "lif.biochemistry"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -24911,7 +24911,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "lif.clinical_diagnostics",
-        "lif.reproductive_embryo"
+        "lif.developmental_biology"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -24988,7 +24988,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "med.pediatrics_growth_neonatal",
-        "lif.longevity_regen"
+        "lif.developmental_biology"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -25106,7 +25106,7 @@
       "prerequisiteIDs": [
         "lif.anatomy_physio",
         "lif.systems_physiology",
-        "lif.emergency_critical_care"
+        "med.general_cardiothoracic_neuro_surg"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -25871,7 +25871,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "agr.forestry_conserv",
-        "agr.precision_agri"
+        "agr.agronomy_soil"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -27069,7 +27069,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.modern_control_kalman",
+        "eng.signal_control",
         "eng.stat_dynamics"
       ],
       "isMilestone": false,
@@ -28476,7 +28476,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "eng.aerodynamics_propulsion",
-        "mech.mechanical_vibrations_modal"
+        "eng.stat_dynamics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -29754,7 +29754,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "chem.polymer_viscoelastic_cryst",
-        "eng.fluid_mechanics_navier"
+        "mech.incompressible_potential_bl"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -30557,7 +30557,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "eng.mining_rock_mechanics",
-        "eng.fluid_mechanics_navier"
+        "mech.incompressible_potential_bl"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -32782,7 +32782,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "eco.quant_finance",
-        "fnd.time_series_econometrics"
+        "fnd.stochastic_proc"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -33496,7 +33496,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "mgmt.tech_s_curve_ip_strategy",
-        "eco.corporate_finance_ma"
+        "eco.fin_statement_valuation"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -35064,7 +35064,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "soc.public_policy",
-        "eco.causal_econometrics",
+        "econ.panel_discrete_choice",
         "soc.cognitive_psych_exp"
       ],
       "isMilestone": false,
@@ -37128,8 +37128,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.historiography",
-        "hum.chinese_historiography_docs"
+        "hum.historiography"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -38121,7 +38120,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "hum.art_aesthetics",
-        "hum.comparative_lit"
+        "hum.world_literature_classics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -40390,7 +40389,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.high_energy_detectors_surveys",
+        "astro.photometry_ccd_spectroscopy",
         "cmp.machine_learning"
       ],
       "isMilestone": true,
@@ -40609,7 +40608,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.supernovae_compact_remnants"
+        "nat.practical_astrophysics"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -42016,7 +42015,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "ai.attention_transformer_arch",
-        "cmp.parallel_gpu_cuda"
+        "cmp.arch_os"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -42708,7 +42707,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.structural_biology"
+        "lif.biochemistry"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -43256,7 +43255,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "neuro.decision_neuroeconomics"
+        "neuro.working_memory_prefrontal"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -43474,7 +43473,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "neuro.closed_loop_neuromodulation",
+        "neuro.neural_decoding_kalman",
         "neuro.retina_visual_pathways"
       ],
       "isMilestone": false,
@@ -43548,7 +43547,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.internal_medicine_peds"
+        "med.cardiology_vascular"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -43584,7 +43583,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.internal_medicine_peds"
+        "med.cardiology_vascular"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -43773,7 +43772,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.medical_imaging_bioeng"
+        "lif.anatomy_physio"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -44674,7 +44673,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "mech.mechanical_vibrations_modal",
+        "eng.stat_dynamics",
         "phys.acoustics_foundations"
       ],
       "isMilestone": true,
@@ -45220,7 +45219,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.typographic_book_design",
+        "hum.visual_design",
         "hum.interaction_design"
       ],
       "isMilestone": true,
@@ -46058,7 +46057,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "chem.organometallic_catalysis"
+        "chem.inorganic_kinetics_redox"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -46318,7 +46317,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.computational_chem",
+        "fnd.numerical_pde",
         "chem.statistical_thermodynamics_solutions"
       ],
       "isMilestone": true,
@@ -46355,7 +46354,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "chem.battery_electrochem_solid"
+        "chem.cv_eis_electroanalysis"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -46643,7 +46642,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.cosmology_exoplanets"
+        "fnd.diff_equations"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -46716,7 +46715,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.accretion_relativistic_jets"
+        "nat.practical_astrophysics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -46789,7 +46788,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.planetary_interiors_atmospheres"
+        "astro.exoplanet_detection_pop"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -46934,7 +46933,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "earth.macroevolution_mass_extinction"
+        "earth.cyclostratigraphy_deep_time"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -47006,7 +47005,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.seismology_geodynamics"
+        "earth.heat_flow_rheology"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -47441,7 +47440,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.epigenetics_chromatin"
+        "lif.molecular_genetics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -47515,7 +47514,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "bio.biophysics_mechanics",
-        "nat.computational_chem"
+        "fnd.numerical_pde"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -47733,7 +47732,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "bio.microbiome_dark_matter"
+        "lif.microbiology"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -47914,7 +47913,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "neuro.glial_neurovascular_unit"
+        "neuro.synaptic_vesicle_release"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -47986,7 +47985,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "neuro.hippocampal_episodic_grid"
+        "neuro.neurotransmitters_receptors"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -48022,7 +48021,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "neuro.attractor_ei_balanced"
+        "neuro.neural_coding_tuning"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -48240,7 +48239,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.medical_imaging_bioeng"
+        "lif.anatomy_physio"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -48569,7 +48568,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.distributed_sys"
+        "cmp.arch_os"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -49254,7 +49253,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.computer_vision_3d"
+        "cmp.computer_vision_basics"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -49290,7 +49289,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.reinforcement_learning"
+        "ai.mdp_bandits_tabular"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -49399,7 +49398,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ai.graph_neural_networks_kg"
+        "cmp.data_mining_recsys"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -49832,7 +49831,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "agr.marine_blue_carbon"
+        "agr.marine_aquaculture"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -50159,7 +50158,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.modern_control_kalman",
+        "eng.signal_control",
         "fnd.prob_stats"
       ],
       "isMilestone": false,
@@ -50452,7 +50451,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "mech.mechanical_vibrations_modal"
+        "eng.stat_dynamics"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -50778,7 +50777,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "mech.flight_mechanics_aeroelasticity",
-        "eng.aerospace"
+        "eng.aerodynamics_propulsion"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -50846,7 +50845,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.transportation_traffic_flow"
+        "fnd.operations_research_milp"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -51022,8 +51021,8 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "mat.fluidization_multiphase_flow",
-        "agr.future_alt_protein_biotech"
+        "mat.rtd_nonideal_reactors",
+        "lif.molecular_genetics"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -51096,7 +51095,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "civ.bridge_tall_building_systems",
-        "eng.fluid_mechanics_navier"
+        "mech.incompressible_potential_bl"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -51308,7 +51307,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.game_contract_theory"
+        "eco.industrial_organization"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -51416,7 +51415,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.causal_econometrics"
+        "econ.panel_discrete_choice"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -51523,7 +51522,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.labor_development_econ"
+        "eco.international_trade_finance"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -51557,7 +51556,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.energy_carbon_markets",
+        "eco.esg_circular",
         "fnd.game_theory"
       ],
       "isMilestone": false,
@@ -51592,7 +51591,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.platform_digital"
+        "eco.industrial_organization"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -51660,7 +51659,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.corporate_finance_ma"
+        "eco.fin_statement_valuation"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -52004,7 +52003,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.operations_stochastic_supply"
+        "eco.supply_chain"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -52174,7 +52173,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "soc.legal_philosophy_jurisprudence"
+        "hum.ethics_phil"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -52310,7 +52309,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "law.corporate_insolvency_securities"
+        "law.contract_torts_civil_code"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -52582,7 +52581,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "pol.justice_deliberative_democracy"
+        "pol.state_sovereignty_legitimacy"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -52718,7 +52717,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "pol.ipe_global_commons_frontier"
+        "soc.geopolitics_diplomacy"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53058,7 +53057,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "pol.scientometrics_archive_frontier"
+        "pol.library_classification_metadata"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53331,7 +53330,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "soc.developmental_psychopathology"
+        "soc.psychometrics_testing"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53400,7 +53399,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "soc.pedagogy",
-        "soc.neuro_education"
+        "soc.edtech_assess"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53468,7 +53467,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "soc.exercise_biomechanics_grad"
+        "soc.sports_science_kinesiology"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53536,7 +53535,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.generative_syntax_semantics"
+        "ling.typology_historical_lang"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53604,7 +53603,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.chinese_phonology_exegesis"
+        "hum.ancient_chinese_philology"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53672,7 +53671,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.second_language_acquisition",
+        "hum.modern_chinese_grammar",
         "soc.cognitive_psych_exp"
       ],
       "isMilestone": true,
@@ -53877,7 +53876,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.comparative_lit"
+        "hum.world_literature_classics"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -53979,7 +53978,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.chinese_historiography_docs",
+        "hum.historiography",
         "eco.econometrics"
       ],
       "isMilestone": true,
@@ -54048,7 +54047,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hist.late_imperial_modern_china"
+        "hist.pre_qin_han_tang_transformation"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54083,7 +54082,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "hum.early_china_world_history",
-        "hum.phil_science"
+        "fnd.scientific_writing_logic"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -54117,7 +54116,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hist.global_modernity_great_divergence"
+        "hum.early_china_world_history"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54185,7 +54184,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.field_archaeology_scientific"
+        "hum.archaeology_heritage"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54219,7 +54218,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.digital_humanities"
+        "hum.corpus_ling"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -54253,7 +54252,6 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.digital_humanities",
         "hum.corpus_ling"
       ],
       "isMilestone": true,
@@ -54288,7 +54286,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "fnd.mathematical_logic"
+        "phil.classical_syllogism_propositional"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -54322,7 +54320,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "phil.modal_nonclassical_logic",
+        "phil.classical_syllogism_propositional",
         "fnd.prob_stats"
       ],
       "isMilestone": true,
@@ -54391,7 +54389,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.analytic_philosophy_epist"
+        "hum.ethics_phil"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54459,7 +54457,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.bioethics_tech"
+        "phil.normative_meta_ethics"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54493,7 +54491,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.kant_hegel_phenomenology"
+        "hum.western_philosophy_history"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -54527,7 +54525,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.kant_hegel_phenomenology"
+        "hum.western_philosophy_history"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54595,7 +54593,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.religious_comparative_studies"
+        "hum.chinese_classical_thought"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54629,7 +54627,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.phil_science",
+        "fnd.scientific_writing_logic",
         "nat.quantum_mech"
       ],
       "isMilestone": false,
@@ -54664,7 +54662,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.phil_science",
+        "fnd.scientific_writing_logic",
         "lif.evolution_life"
       ],
       "isMilestone": true,
@@ -54733,7 +54731,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "art.neuroaesthetics_ai_ontology_frontier"
+        "hum.art_aesthetics"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54801,7 +54799,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.chinese_calligraphy_painting"
+        "hum.fine_arts_architecture_hist"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54835,8 +54833,8 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "art.architectural_atmosphere_phenom",
-        "civ.timber_shell_digital_tectonics"
+        "eng.architecture_history_theory",
+        "civ.building_physics_acoustics_light"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -54870,7 +54868,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "art.architectural_atmosphere_phenom"
+        "eng.architecture_history_theory"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -54939,7 +54937,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.ethnomusicology_schenker",
+        "hum.musicology_theory_comp",
         "soc.psychology_basis"
       ],
       "isMilestone": true,
@@ -55008,7 +55006,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.drama_theatre_studies"
+        "hum.film_cinema_narrative"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -55541,7 +55539,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "astro.photometry_ccd_spectroscopy",
-        "phys.wave_optics_diffraction_vector"
+        "nat.electromagnetism"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -55579,7 +55577,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.high_energy_detectors_surveys"
+        "astro.photometry_ccd_spectroscopy"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -55655,7 +55653,6 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.riemannian_spacetime_gr",
         "nat.astrophysics"
       ],
       "isMilestone": false,
@@ -55732,7 +55729,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "astro.pulsar_magnetosphere_glitches",
-        "phys.strong_field_qed_classical"
+        "fnd.electrodynamics_relativity"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -55768,7 +55765,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.accretion_relativistic_jets"
+        "nat.practical_astrophysics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -55804,7 +55801,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.grb_frb_cosmic_rays"
+        "phys.nuclear_structure_decay"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -55881,7 +55878,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.astrobiology_planetary",
+        "lif.evolution_life",
         "astro.orbital_celestial_dynamics"
       ],
       "isMilestone": false,
@@ -56141,7 +56138,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.seismology_geodynamics"
+        "earth.heat_flow_rheology"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -56288,7 +56285,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.synoptic_dynamical_met"
+        "earth.synoptic_mesoscale_weather"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -56471,7 +56468,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "earth.chemical_bio_oceanography"
+        "earth.thermohaline_amoc"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -56619,7 +56616,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "earth.hyperspectral_lidar_inversion"
+        "earth.gis_spatial_statistics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -57881,7 +57878,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "neuro.neural_oscillations_phase",
-        "fnd.stochastic_processes_martingale"
+        "fnd.prob_stats"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -57993,7 +57990,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "neuro.alzheimer_parkinson_patho"
+        "neuro.neurogenesis_axon_guidance"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -58901,8 +58898,8 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.medical_imaging_bioeng",
-        "fnd.partial_diff_equations_grad"
+        "lif.anatomy_physio",
+        "math.sobolev_spaces_weak"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -59011,7 +59008,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.clinical_epidemiology_rct"
+        "lif.epidemiology"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -59304,7 +59301,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.emergency_critical_care"
+        "med.general_cardiothoracic_neuro_surg"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -59775,7 +59772,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.tcm_classics_typhoid"
+        "lif.tcm_foundations_diag"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -59956,7 +59953,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "agr.entomology_plant_prot"
+        "agr.plant_pathology_breeding"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -60104,7 +60101,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "agr.animal_molecular_breeding"
+        "agr.animal_nutrition_welfare"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -60396,7 +60393,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "agr.food_engineering_unit_ops"
+        "agr.food_science"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -60433,7 +60430,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "agr.cold_chain_ag_logistics",
-        "agr.alt_protein"
+        "agr.food_science"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -60509,7 +60506,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.advanced_compilers_ssa"
+        "cmp.compilers_lang"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -60545,7 +60542,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.type_theory_lambda"
+        "cmp.compilers_lang"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -60659,7 +60656,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cs.edge_cdn_bgp_anycast"
+        "cs.transport_congestion_quic"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -60737,7 +60734,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.cryptography_zkp"
+        "cmp.cybersecurity"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -60998,7 +60995,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.graphics_physically_based"
+        "cs.shader_realtime_pipeline"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -61110,7 +61107,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.quantum_comp"
+        "cmp.data_algo"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -61336,7 +61333,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.deep_learning_llm"
+        "ai.attention_transformer_arch"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -61408,7 +61405,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.generative_diffusion_models"
+        "ai.neural_backprop_cnn"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -61556,7 +61553,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ai.llm_agents_reasoning"
+        "cmp.nlp_speech"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -61633,7 +61630,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.computer_vision_3d"
+        "cmp.computer_vision_basics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -61669,7 +61666,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.computer_vision_3d"
+        "cmp.computer_vision_basics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -61819,8 +61816,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.reinforcement_learning",
-        "ai.world_models_planning_rl"
+        "ai.mdp_bandits_tabular"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -62005,7 +62001,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ai.causal_ml_uplift"
+        "cmp.data_mining_recsys"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -62078,7 +62074,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ai.evaluation_benchmarking_redteam"
+        "hum.ethics_phil"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -62114,7 +62110,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ai.rlhf_dpo_grpo_posttrain"
+        "ai.attention_transformer_arch"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -62150,7 +62146,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ai.mechanistic_interpretability"
+        "ai.adversarial_robustness_dp"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -62264,7 +62260,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ee.data_converters_serdes_pll"
+        "ee.analog_transistors_opamp"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -62340,7 +62336,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.power_grid_hv_protection"
+        "eng.smart_grid_microgrid"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -62488,7 +62484,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.energy_storage"
+        "ee.resonant_converters_motor_drive"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -62561,7 +62557,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.modern_control_kalman"
+        "eng.signal_control"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -62673,7 +62669,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.robotics_auto"
+        "ee.robot_dynamics_planning"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -63004,7 +63000,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "mech.plasticity_fracture_fatigue"
+        "eng.solid_mechanics_fea"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -63116,7 +63112,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.mfg_industrial_iot"
+        "eng.additive_smart_design"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -63300,7 +63296,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.fluid_mechanics_navier"
+        "mech.incompressible_potential_bl"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -63336,7 +63332,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.combustion_turbomachinery"
+        "eng.heat_mass_transfer"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -63517,7 +63513,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.maritime_deepsea"
+        "eng.naval_architecture_hydro"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -63553,7 +63549,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.transportation_traffic_flow"
+        "fnd.operations_research_milp"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -63701,7 +63697,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "mat.ceramic_matrix_cmc_ablation",
+        "mat.fiber_composites_micromechanics",
         "mat.transformation_toughening_sic"
       ],
       "isMilestone": false,
@@ -63852,7 +63848,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.chemical_reaction_transport"
+        "eng.heat_mass_transfer"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -63927,7 +63923,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "mat.industrial_catalytic_reactors"
+        "mat.rtd_nonideal_reactors"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -64144,7 +64140,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.structural_dynamics_earthquake"
+        "eng.civil_infra"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -64907,7 +64903,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.game_contract_theory"
+        "eco.industrial_organization"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -65016,7 +65012,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.global_macro"
+        "eco.monetary_banking"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -65419,7 +65415,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.corporate_finance_ma"
+        "eco.fin_statement_valuation"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -65528,8 +65524,8 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.asset_pricing_cochrane",
-        "fnd.stochastic_processes_martingale"
+        "eco.fixed_income_derivatives",
+        "fnd.prob_stats"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -65641,7 +65637,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.empirical_corporate_accounting"
+        "eco.auditing_assurance"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -65859,7 +65855,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.brand_consumer_analytics"
+        "mgmt.pricing_b2b_omnichannel"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -65968,7 +65964,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.operations_stochastic_supply"
+        "eco.supply_chain"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -69366,7 +69362,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hist.late_imperial_modern_china"
+        "hist.pre_qin_han_tang_transformation"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -69546,7 +69542,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hist.global_modernity_great_divergence"
+        "hum.early_china_world_history"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -69906,7 +69902,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "phil.modal_nonclassical_logic"
+        "phil.classical_syllogism_propositional"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -71320,7 +71316,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "neuro.alzheimer_parkinson_patho"
+        "neuro.neurogenesis_axon_guidance"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -71889,7 +71885,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "med.biologics_lnp_adc_frontier"
+        "med.pharmaceutics_dosage_delivery"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -72137,7 +72133,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "med.computational_psychiatry_frontier"
+        "lif.computational_psychiatry"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -72706,7 +72702,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.energy_storage"
+        "ee.resonant_converters_motor_drive"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -72813,7 +72809,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ee.optical_fiber_dsp_coherent"
+        "phys.fiber_optics_dispersion"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -74056,7 +74052,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "astro.galactic_dynamics_dm"
+        "nat.astrophysics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -77285,7 +77281,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.digital_humanities"
+        "hum.corpus_ling"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -78023,7 +78019,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.chinese_calligraphy_painting"
+        "hum.fine_arts_architecture_hist"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -78095,7 +78091,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "art.architectural_atmosphere_phenom"
+        "eng.architecture_history_theory"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -78129,7 +78125,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "art.architectural_atmosphere_phenom"
+        "eng.architecture_history_theory"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -78338,7 +78334,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.drama_theatre_studies"
+        "hum.film_cinema_narrative"
       ],
       "isMilestone": true,
       "isDirectionApex": false,
@@ -78692,7 +78688,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.digital_humanities"
+        "hum.corpus_ling"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -78764,7 +78760,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "art.architectural_atmosphere_phenom"
+        "eng.architecture_history_theory"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -78981,7 +78977,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "phys.lagrangian_noether",
-        "fnd.partial_diff_equations_grad"
+        "math.sobolev_spaces_weak"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -79051,8 +79047,8 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "phys.path_integral_berry",
-        "phys.cm_topological_hall"
+        "phys.time_scattering_identical",
+        "nat.solid_state_physics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -79123,7 +79119,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.spectroscopy_xray",
+        "chem.chromatography_mass_spec",
         "eng.materials_basis"
       ],
       "isMilestone": false,
@@ -79196,7 +79192,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.asymmetric_total_synthesis"
+        "chem.retrosynthesis_heterocycles"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -79267,8 +79263,8 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "nat.computational_chem",
-        "cmp.deep_learning_llm"
+        "fnd.numerical_pde",
+        "ai.attention_transformer_arch"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -79559,7 +79555,7 @@
       "estimatedHours": 18,
       "prerequisiteIDs": [
         "lif.neuroscience",
-        "lif.structural_biology"
+        "lif.biochemistry"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -79709,7 +79705,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "lif.medical_imaging_bioeng"
+        "lif.anatomy_physio"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -80002,7 +79998,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "agr.forest_silviculture_carbon",
+        "agr.watershed_climate_resilience",
         "nat.surveying_photogrammetry"
       ],
       "isMilestone": false,
@@ -80073,7 +80069,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "cmp.computational_complexity_grad"
+        "cmp.discrete_systems"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -80146,7 +80142,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "ai.graph_neural_networks_kg",
+        "cmp.data_mining_recsys",
         "cmp.cybersecurity"
       ],
       "isMilestone": false,
@@ -80221,7 +80217,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.semiconductor_devices",
+        "nat.solid_state_physics",
         "eng.digital_vlsi_backend"
       ],
       "isMilestone": false,
@@ -80366,8 +80362,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eng.materials_thermodynamics",
-        "mat.icme_materials_informatics"
+        "eng.materials_thermodynamics"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -80439,7 +80434,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "eco.game_contract_theory"
+        "eco.industrial_organization"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -80804,7 +80799,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "psy.insight_working_memory_frontier"
+        "neuro.working_memory_prefrontal"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -81022,8 +81017,8 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "fnd.mathematical_logic",
-        "fnd.model_theory_set_theory"
+        "phil.classical_syllogism_propositional",
+        "fnd.abstract_algebra"
       ],
       "isMilestone": false,
       "isDirectionApex": false,
@@ -81094,7 +81089,7 @@
       ],
       "estimatedHours": 18,
       "prerequisiteIDs": [
-        "hum.typographic_book_design",
+        "hum.visual_design",
         "cmp.graphics_hci"
       ],
       "isMilestone": false,

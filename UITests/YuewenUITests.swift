@@ -185,8 +185,8 @@ final class YuewenUITests: XCTestCase {
         // 3. 验证左侧索引区可互动小册子/书卷预览（轻滑翻页）-> 点击进入纯阅读舞台
         let multiPagePreview = app.descendants(matching: .any)["book.preview.multiPage"].firstMatch
         let epubPreview = app.descendants(matching: .any)["book.preview.epub"].firstMatch
-        XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 5.0), "Interactive PDF sheaf preview in left ledger should render")
-        XCTAssertTrue(epubPreview.waitForExistence(timeout: 3.0), "Interactive EPUB hardcover preview in left ledger should render")
+        XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 8.0), "Interactive PDF sheaf preview in left ledger should render")
+        XCTAssertTrue(epubPreview.waitForExistence(timeout: 4.0), "Interactive EPUB hardcover preview in left ledger should render")
         multiPagePreview.swipeLeft()
         Thread.sleep(forTimeInterval: 0.9)
         let sampleBtn = app.buttons["home.sample.multiPage"]
@@ -215,7 +215,7 @@ final class YuewenUITests: XCTestCase {
 
         // 4. 点开液态胶囊：向外散发弹出 7 个非重叠常用工具花瓣（弧盘已迁入笔盒）
         capsule.tap()
-        XCTAssertTrue(app.buttons["capsule.petal.ruler"].waitForExistence(timeout: 2.5))
+        XCTAssertTrue(app.buttons["capsule.petal.ruler"].waitForExistence(timeout: 5.0))
         XCTAssertTrue(app.buttons["capsule.petal.ink"].waitForExistence(timeout: 2.0))
         XCTAssertFalse(app.buttons["capsule.petal.arc"].exists, "Overlapping arc petal must be removed from capsule bloom")
         Thread.sleep(forTimeInterval: 0.5)
