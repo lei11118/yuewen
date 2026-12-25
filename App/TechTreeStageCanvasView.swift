@@ -604,12 +604,12 @@ public struct TechTreeStageCanvasView: View {
             x: (centerScreen.x - panOffset.width) / oldScale,
             y: (centerScreen.y - panOffset.height) / oldScale
         )
+        let targetPanX: CGFloat = centerScreen.x - worldCenter.x * newScale
+        let targetPanY: CGFloat = centerScreen.y - worldCenter.y * newScale
+        let nextOffset = CGSize(width: targetPanX, height: targetPanY)
         withAnimation(YuewenMotion.snappyTap) {
             zoomScale = newScale
-            panOffset = CGSize(
-                x: centerScreen.x - worldCenter.x * newScale,
-                y: centerScreen.y - worldCenter.y * newScale
-            )
+            panOffset = nextOffset
         }
     }
 
