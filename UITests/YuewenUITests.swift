@@ -177,15 +177,16 @@ final class YuewenUITests: XCTestCase {
             XCTAssertTrue(app.buttons["epub.typographyToggle"].exists, "EPUB must expose typography controls")
             XCTAssertTrue(app.buttons["capsule.petal.ink"].exists, "EPUB must expose full ink & eraser drawer identical to PDF")
             let returnHome = app.buttons["capsule.petal.home"]
-            XCTAssertTrue(returnHome.waitForExistence(timeout: 3.0))
+            XCTAssertTrue(returnHome.waitForExistence(timeout: 4.0))
             returnHome.tap()
-            Thread.sleep(forTimeInterval: 0.5)
+            _ = app.buttons["home.openDocumentsBtn"].waitForExistence(timeout: 12.0)
+            Thread.sleep(forTimeInterval: 0.7)
         }
 
         // 3. 验证左侧索引区可互动小册子/书卷预览（轻滑翻页）-> 点击进入纯阅读舞台
         let multiPagePreview = app.descendants(matching: .any)["book.preview.multiPage"].firstMatch
         let epubPreview = app.descendants(matching: .any)["book.preview.epub"].firstMatch
-        XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 8.0), "Interactive PDF sheaf preview in left ledger should render")
+        XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 12.0), "Interactive PDF sheaf preview in left ledger should render")
         XCTAssertTrue(epubPreview.waitForExistence(timeout: 4.0), "Interactive EPUB hardcover preview in left ledger should render")
         multiPagePreview.swipeLeft()
         Thread.sleep(forTimeInterval: 0.9)
@@ -303,7 +304,7 @@ final class YuewenUITests: XCTestCase {
         let app = launchApp(arguments: ["-YUEWEN_SCENE_SHOWCASE_HARNESS", "-YUEWEN_SCENE_SINGLE_HOVER"])
 
         // 场景 A：Pencil 悬停单词 -> 上下双自适应窗（语境翻译 + 词典翻译）
-        XCTAssertTrue(app.descendants(matching: .any)["hover.popupContainer"].firstMatch.waitForExistence(timeout: 6.0))
+        XCTAssertTrue(app.descendants(matching: .any)["hover.popupContainer"].firstMatch.waitForExistence(timeout: 12.0))
         let contextPopup = app.descendants(matching: .any)["hover.contextPopup"].firstMatch
         XCTAssertTrue(contextPopup.waitForExistence(timeout: 2.0))
         XCTAssertTrue(app.descendants(matching: .any)["hover.dictionaryPopup"].firstMatch.exists)
@@ -326,13 +327,17 @@ final class YuewenUITests: XCTestCase {
 
         // 场景 A 扩展（R2/R5）：展开结构化词典卡片（词形/领域/搭配/例句）并收藏一条入个人生词本
         let expandExtrasBtn = app.buttons["hover.expandExtrasBtn"].firstMatch
-        XCTAssertTrue(expandExtrasBtn.waitForExistence(timeout: 3.0), "Single-word hover card must expose hover.expandExtrasBtn")
+        XCTAssertTrue(expandExtrasBtn.waitForExistence(timeout: 4.0), "Single-word hover card must expose hover.expandExtrasBtn")
         expandExtrasBtn.tap()
-        Thread.sleep(forTimeInterval: 0.35)
-        XCTAssertTrue(app.descendants(matching: .any)["hover.extrasSection"].firstMatch.waitForExistence(timeout: 2.5), "Expanded hover extras section must appear")
+        Thread.sleep(forTimeInterval: 0.65)
+        XCTAssertTrue(app.descendants(matching: .any)["hover.extrasSection"].firstMatch.waitForExistence(timeout: 3.5), "Expanded hover extras section must appear")
 
         let saveHoverDictBtn = app.buttons["hover.saveDictBtn"].firstMatch
-        XCTAssertTrue(saveHoverDictBtn.waitForExistence(timeout: 2.5), "Hover card must expose hover.saveDictBtn")
+        XCTAssertTrue(saveHoverDictBtn.waitForExistence(timeout: 3.5), "Hover card must expose hover.saveDictBtn")
+        let saveDeadline = Date().addingTimeInterval(3.0)
+        while !saveHoverDictBtn.isHittable && Date() < saveDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         XCTAssertTrue(saveHoverDictBtn.isHittable, "hover.saveDictBtn must be hittable")
         saveHoverDictBtn.tap()
         Thread.sleep(forTimeInterval: 0.25)

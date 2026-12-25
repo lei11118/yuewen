@@ -654,27 +654,29 @@ public actor TechTreeLayoutEngine {
         let maxLayer = layerByID.values.max() ?? 0
         let layerIndices = Array(0...maxLayer)
 
-        // 统计实际包含节点的领域（按星图近邻光谱环顺序排列）
-        let presentDomains = TechTreeDomain.spectralRingOrder.filter { domain in
-            orderedNodes.contains { $0.domain == domain }
-        }
+        // 统计实际包含节点的领域（按星图近邻光谱环顺序排列，O(N)）
+        var presentDomainSet = Set<TechTreeDomain>()
+        for node in orderedNodes { presentDomainSet.insert(node.domain) }
+        let presentDomains = TechTreeDomain.spectralRingOrder.filter { presentDomainSet.contains($0) }
         let domainList = presentDomains.isEmpty ? [.mathematics] : presentDomains
+        let domainOrderIndex = Dictionary(uniqueKeysWithValues: domainList.enumerated().map { ($0.element, $0.offset) })
 
-        // 2. 初始化同层节点排序，并按 (layer, domain) 分组进行 Barycenter 重心降交叉迭代
-        var layerDomainBuckets: [Int: [TechTreeDomain: [TechTreeNode]]] = [:]
-        for layer in layerIndices {
-            layerDomainBuckets[layer] = [:]
-            for domain in domainList {
-                layerDomainBuckets[layer]?[domain] = []
-            }
-        }
+        // 2. 初始化同层节点排序，仅记录每层实际非空领域（避免深链 24 × maxLayer 空桶退化）
+        let layerCount = maxLayer + 1
+        var layerDomainBuckets: [[TechTreeDomain: [TechTreeNode]]] = Array(repeating: [:], count: layerCount)
+        var presentDomainsByLayer: [[TechTreeDomain]] = Array(repeating: [], count: layerCount)
+
         for node in orderedNodes {
             let l = layerByID[node.id] ?? 0
-            layerDomainBuckets[l, default: [:]][node.domain, default: []].append(node)
+            if layerDomainBuckets[l][node.domain] == nil {
+                presentDomainsByLayer[l].append(node.domain)
+            }
+            layerDomainBuckets[l][node.domain, default: []].append(node)
         }
         for layer in layerIndices {
-            for domain in domainList {
-                layerDomainBuckets[layer]?[domain]?.sort { lhs, rhs in
+            presentDomainsByLayer[layer].sort { (domainOrderIndex[$0] ?? 0) < (domainOrderIndex[$1] ?? 0) }
+            for domain in presentDomainsByLayer[layer] {
+                layerDomainBuckets[layer][domain]?.sort { lhs, rhs in
                     if lhs.stage >= .undergraduate && rhs.stage >= .undergraduate && lhs.researchDirection != rhs.researchDirection {
                         return lhs.researchDirection < rhs.researchDirection
                     }
@@ -689,8 +691,8 @@ public actor TechTreeLayoutEngine {
         laneIndexByID.reserveCapacity(orderedNodes.count)
         func refreshLaneIndices(for layer: Int) {
             var runningLane = 0
-            for domain in domainList {
-                let bucket = layerDomainBuckets[layer]?[domain] ?? []
+            for domain in presentDomainsByLayer[layer] {
+                let bucket = layerDomainBuckets[layer][domain] ?? []
                 for node in bucket {
                     laneIndexByID[node.id] = Double(runningLane)
                     runningLane += 1
@@ -706,9 +708,10 @@ public actor TechTreeLayoutEngine {
         for _ in 0..<sweepIterations {
             // Downward pass: 依据上游前置节点的重心调整下游层排序
             for layer in layerIndices.dropFirst() {
-                for domain in domainList {
-                    let bucket = layerDomainBuckets[layer]?[domain] ?? []
-                    guard bucket.count > 1 else { continue }
+                var changedLayer = false
+                for domain in presentDomainsByLayer[layer] {
+                    guard let bucket = layerDomainBuckets[layer][domain], bucket.count > 1 else { continue }
+                    changedLayer = true
                     let sorted = bucket.sorted { lhs, rhs in
                         let bL = barycenterScore(
                             for: lhs.id,
@@ -726,16 +729,19 @@ public actor TechTreeLayoutEngine {
                         if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
                         return lhs.id < rhs.id
                     }
-                    layerDomainBuckets[layer]?[domain] = sorted
+                    layerDomainBuckets[layer][domain] = sorted
                 }
-                refreshLaneIndices(for: layer)
+                if changedLayer {
+                    refreshLaneIndices(for: layer)
+                }
             }
 
             // Upward pass: 依据下游后继节点的重心调整上游层排序
             for layer in layerIndices.dropLast().reversed() {
-                for domain in domainList {
-                    let bucket = layerDomainBuckets[layer]?[domain] ?? []
-                    guard bucket.count > 1 else { continue }
+                var changedLayer = false
+                for domain in presentDomainsByLayer[layer] {
+                    guard let bucket = layerDomainBuckets[layer][domain], bucket.count > 1 else { continue }
+                    changedLayer = true
                     let sorted = bucket.sorted { lhs, rhs in
                         let bL = barycenterScore(
                             for: lhs.id,
@@ -753,9 +759,11 @@ public actor TechTreeLayoutEngine {
                         if lhs.customOrder != rhs.customOrder { return lhs.customOrder < rhs.customOrder }
                         return lhs.id < rhs.id
                     }
-                    layerDomainBuckets[layer]?[domain] = sorted
+                    layerDomainBuckets[layer][domain] = sorted
                 }
-                refreshLaneIndices(for: layer)
+                if changedLayer {
+                    refreshLaneIndices(for: layer)
+                }
             }
         }
 
@@ -774,26 +782,22 @@ public actor TechTreeLayoutEngine {
         let domainPadding: CGFloat = 20
         let domainGap: CGFloat = 24
 
-        // 计算每条领域泳道在垂直交轴方向上所需要的最小容纳跨度（零重叠保证）
-        var domainMinorSpan: [TechTreeDomain: CGFloat] = [:]
-        var domainNodeCount: [TechTreeDomain: Int] = [:]
+        // 计算每条领域泳道在垂直交轴方向上所需要的最小容纳跨度（单趟遍历非空桶，O(N)）
+        let defaultMinCellSpan: CGFloat = direction == .leftToRight ? 112 : 240
+        var domainMinorSpan: [TechTreeDomain: CGFloat] = Dictionary(uniqueKeysWithValues: domainList.map { ($0, defaultMinCellSpan) })
+        var domainNodeCount: [TechTreeDomain: Int] = Dictionary(uniqueKeysWithValues: domainList.map { ($0, 0) })
 
-        for domain in domainList {
-            var maxCellSpan: CGFloat = direction == .leftToRight ? 112 : 240
-            var totalInDomain = 0
-            for layer in layerIndices {
-                let bucket = layerDomainBuckets[layer]?[domain] ?? []
-                totalInDomain += bucket.count
-                guard !bucket.isEmpty else { continue }
+        for layer in layerIndices {
+            for domain in presentDomainsByLayer[layer] {
+                guard let bucket = layerDomainBuckets[layer][domain], !bucket.isEmpty else { continue }
+                domainNodeCount[domain, default: 0] += bucket.count
                 let sumCards = bucket.reduce(CGFloat(0)) { partial, node in
                     let sz = cardSize(for: node)
                     return partial + (direction == .leftToRight ? sz.height : sz.width)
                 }
                 let gaps = CGFloat(max(0, bucket.count - 1)) * itemGap
-                maxCellSpan = max(maxCellSpan, sumCards + gaps + domainPadding * 2)
+                domainMinorSpan[domain] = max(domainMinorSpan[domain] ?? defaultMinCellSpan, sumCards + gaps + domainPadding * 2)
             }
-            domainMinorSpan[domain] = maxCellSpan
-            domainNodeCount[domain] = totalInDomain
         }
 
         // 计算各领域泳道起点偏移与总交叉轴尺寸
@@ -898,9 +902,8 @@ public actor TechTreeLayoutEngine {
             let majorCenter = layerMajorStart + CGFloat(layer) * layerPitch + bandPitchCenterOffset
             var laneInLayer = 0
 
-            for domain in domainList {
-                let bucket = layerDomainBuckets[layer]?[domain] ?? []
-                guard !bucket.isEmpty else { continue }
+            for domain in presentDomainsByLayer[layer] {
+                guard let bucket = layerDomainBuckets[layer][domain], !bucket.isEmpty else { continue }
 
                 let zoneStart = domainStartMinor[domain] ?? 0
                 let zoneSpan = domainMinorSpan[domain] ?? 120

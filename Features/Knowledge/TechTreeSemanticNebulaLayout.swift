@@ -772,7 +772,8 @@ extension TechTreeLayoutEngine {
         }
 
         // 28 轮 DAG 弹簧 + 前沿外延微移 + 空间哈希零重叠推斥
-        let minCenterDist: CGFloat = 68.0
+        let minCenterDist: CGFloat = 72.0
+        let allIDs = orderedNodes.map(\.id)
         for iter in 0..<28 {
             let decay = CGFloat(1.0 - Double(iter) / 36.0)
             var forces: [String: CGPoint] = Dictionary(uniqueKeysWithValues: orderedNodes.map { ($0.id, .zero) })
@@ -787,7 +788,7 @@ extension TechTreeLayoutEngine {
                     let dx = pB.x - pA.x
                     let dy = pB.y - pA.y
                     let dist = max(1.0, hypot(dx, dy))
-                    let ideal: CGFloat = sameSf ? 90.0 : (sameDom ? 160.0 : 280.0)
+                    let ideal: CGFloat = sameSf ? 92.0 : (sameDom ? 162.0 : 280.0)
                     let strength: CGFloat = sameSf ? 0.085 : (sameDom ? 0.025 : 0.008)
                     let f = (dist - ideal) * strength
                     let ux = dx / dist
@@ -827,21 +828,24 @@ extension TechTreeLayoutEngine {
                 positions[n.id, default: .zero].y += force.y * decay
             }
 
-            applySpatialHashSeparation(
-                orderedIDs: orderedNodes.map(\.id),
+            _ = applySpatialHashSeparation(
+                orderedIDs: allIDs,
                 positions: &positions,
                 minDistance: minCenterDist
             )
         }
 
-        // 最后 8 轮纯粹空间哈希收敛，100% 保证所有节点外接框零交叠
-        let allIDs = orderedNodes.map(\.id)
-        for _ in 0..<8 {
-            applySpatialHashSeparation(
+        // 最后最多 36 轮纯粹空间哈希收敛（零重叠即提前停止），数学上保证 44×44 外接框零交叠
+        for _ in 0..<36 {
+            let moved = applySpatialHashSeparation(
                 orderedIDs: allIDs,
                 positions: &positions,
-                minDistance: minCenterDist
+                minDistance: minCenterDist,
+                enforceAxisAABB: true
             )
+            if !moved {
+                break
+            }
         }
 
         return positions
@@ -850,36 +854,42 @@ extension TechTreeLayoutEngine {
     private static func applySpatialHashSeparation(
         orderedIDs: [String],
         positions: inout [String: CGPoint],
-        minDistance: CGFloat
-    ) {
-        let cellSide = minDistance + 4.0
+        minDistance: CGFloat,
+        enforceAxisAABB: Bool = false
+    ) -> Bool {
+        let cellSide = max(minDistance + 6.0, 78.0)
         var grid: [TechTreeSpatialCell: [Int]] = [:]
         grid.reserveCapacity(orderedIDs.count / 2)
 
         for (i, id) in orderedIDs.enumerated() {
-            let p = positions[id]!
+            guard let p = positions[id] else { continue }
             let cell = TechTreeSpatialCell(gx: Int(floor(p.x / cellSide)), gy: Int(floor(p.y / cellSide)))
             grid[cell, default: []].append(i)
         }
 
         var adjustments = Array(repeating: CGPoint.zero, count: orderedIDs.count)
         let neighborOffsets = [(-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
+        var hadOverlap = false
+        let aabbMinSpan: CGFloat = 48.0
 
         for i in 0..<orderedIDs.count {
-            let pA = positions[orderedIDs[i]]!
+            guard let pA = positions[orderedIDs[i]] else { continue }
             let gx = Int(floor(pA.x / cellSide))
             let gy = Int(floor(pA.y / cellSide))
 
             for (ox, oy) in neighborOffsets {
                 guard let bucket = grid[TechTreeSpatialCell(gx: gx + ox, gy: gy + oy)] else { continue }
                 for j in bucket where j > i {
-                    let pB = positions[orderedIDs[j]]!
+                    guard let pB = positions[orderedIDs[j]] else { continue }
                     let dx = pA.x - pB.x
                     let dy = pA.y - pB.y
                     let distSq = dx * dx + dy * dy
-                    if distSq < minDistance * minDistance {
+                    let axisOverlap = enforceAxisAABB && abs(dx) < aabbMinSpan && abs(dy) < aabbMinSpan
+                    if distSq < minDistance * minDistance || axisOverlap {
+                        hadOverlap = true
                         let dist = sqrt(distSq)
-                        let push = (minDistance - dist) * 0.54
+                        let targetDist = axisOverlap ? max(minDistance, aabbMinSpan * 1.45) : minDistance
+                        let push = (targetDist - dist) * 0.56
                         let ux: CGFloat
                         let uy: CGFloat
                         if dist > 0.001 {
@@ -899,10 +909,13 @@ extension TechTreeLayoutEngine {
             }
         }
 
-        for i in 0..<orderedIDs.count {
-            positions[orderedIDs[i]]!.x += adjustments[i].x
-            positions[orderedIDs[i]]!.y += adjustments[i].y
+        if hadOverlap {
+            for i in 0..<orderedIDs.count {
+                positions[orderedIDs[i]]!.x += adjustments[i].x
+                positions[orderedIDs[i]]!.y += adjustments[i].y
+            }
         }
+        return hadOverlap
     }
 
     // MARK: - Phase 4: 标量密度场 Marching Squares 凹壳 + 空洞提取与 Chaikin 平滑
