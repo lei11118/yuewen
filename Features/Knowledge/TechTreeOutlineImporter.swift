@@ -1434,6 +1434,7 @@ public struct TechTreeOutlineImporter: Sendable {
         var explicitID: String?
         var subtitle: String?
         var domainRaw: String?
+        var subfieldID: String?
         var tierRaw: String?
         var stageRaw: String?
         var subjectRaw: String?
@@ -1475,6 +1476,9 @@ public struct TechTreeOutlineImporter: Sendable {
                     rangesToRemove.append(match.range)
                 case "domain", "category":
                     domainRaw = value
+                    rangesToRemove.append(match.range)
+                case "subfield", "subfieldid", "direction":
+                    subfieldID = value
                     rangesToRemove.append(match.range)
                 case "tier", "level":
                     tierRaw = value
@@ -1526,6 +1530,7 @@ public struct TechTreeOutlineImporter: Sendable {
             explicitID: explicitID,
             subtitle: subtitle,
             domainRaw: domainRaw,
+            subfieldID: subfieldID,
             tierRaw: tierRaw,
             stageRaw: stageRaw,
             subjectRaw: subjectRaw,
@@ -1538,6 +1543,7 @@ public struct TechTreeOutlineImporter: Sendable {
             hasAnyInlineTag: explicitID != nil
                 || subtitle != nil
                 || domainRaw != nil
+                || subfieldID != nil
                 || tierRaw != nil
                 || stageRaw != nil
                 || subjectRaw != nil
