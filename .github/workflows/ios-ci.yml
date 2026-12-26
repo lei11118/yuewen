@@ -22,12 +22,25 @@ concurrency:
 jobs:
   build-and-test:
     name: Build IPA & Run Simulator Tests
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$XCODE_APP" ]; then
+            echo "No /Applications/Xcode_26*.app found! Available:"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          echo "Selecting $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcrun simctl list runtimes available
 
       - name: Check architecture boundaries
         run: bash scripts/check_architecture.sh
@@ -69,9 +82,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/DerivedData-Release
-          key: macos26-release-dd-${{ hashFiles('project.yml', 'App/**', 'Shared/**', 'Features/**', 'Infrastructure/**') }}
+          key: macos15-x26-release-dd-${{ hashFiles('project.yml', 'App/**', 'Shared/**', 'Features/**', 'Infrastructure/**') }}
           restore-keys: |
-            macos26-release-dd-
+            macos15-x26-release-dd-
 
       - name: Archive iPadOS App (Unsigned)
         run: |
@@ -208,9 +221,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/DerivedData-Sim
-          key: macos26-sim-dd-${{ hashFiles('project.yml', '**/*.swift', '**/*.h', '**/*.metal') }}
+          key: macos15-x26-sim-dd-${{ hashFiles('project.yml', '**/*.swift', '**/*.h', '**/*.metal') }}
           restore-keys: |
-            macos26-sim-dd-
+            macos15-x26-sim-dd-
 
       - name: Build tests while booting Simulator in parallel
         run: |
