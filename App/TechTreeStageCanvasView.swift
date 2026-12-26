@@ -694,17 +694,14 @@ public struct TechTreeStageCanvasView: View {
             let metaText = Text(item.metaLine)
                 .font(.system(size: 9.2, weight: .semibold, design: .monospaced))
                 .foregroundColor(secondaryTextColor)
-                .lineLimit(1)
             context.draw(
                 metaText,
-                at: CGPoint(x: item.frame.minX + 10, y: item.frame.minY + 7),
-                anchor: .topLeading
+                in: CGRect(x: item.frame.minX + 10, y: item.frame.minY + 7, width: max(20, item.frame.width - 34), height: 15)
             )
 
             let titleText = Text(item.title)
                 .font(.system(size: item.isPrimaryTree ? 12.2 : 11.5, weight: .semibold, design: .serif))
                 .foregroundColor(primaryTextColor)
-                .lineLimit(2)
             context.draw(
                 titleText,
                 in: CGRect(x: item.frame.minX + 10, y: item.frame.minY + 23, width: item.frame.width - 20, height: item.frame.height - 30)
@@ -722,7 +719,6 @@ public struct TechTreeStageCanvasView: View {
             let titleText = Text(item.title)
                 .font(.system(size: 13.5, weight: .bold, design: .serif))
                 .foregroundColor(primaryTextColor)
-                .lineLimit(2)
             context.draw(
                 titleText,
                 in: item.frame.insetBy(dx: 8, dy: 8)
@@ -810,7 +806,7 @@ public struct TechTreeStageCanvasView: View {
     }
 
     private func focusCameraSmoothly(on worldPoint: CGPoint, targetZoom: CGFloat) {
-        withAnimation(YuewenMotion.fluidDetent) {
+        withAnimation(YuewenMotion.fluidMorph) {
             cameraWorldCenter = worldPoint
             zoomScale = max(0.24, min(2.15, targetZoom))
         }

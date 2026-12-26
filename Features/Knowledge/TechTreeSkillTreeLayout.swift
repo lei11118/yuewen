@@ -756,8 +756,8 @@ public enum TechTreeSkillTreeLayout {
             let sy = frontierPoints.reduce(CGFloat(0)) { $0 + $1.y }
             suggestedFocus = CGPoint(x: sx / CGFloat(frontierPoints.count), y: sy / CGFloat(frontierPoints.count))
         } else if !searchPool.isEmpty {
-            let sx = searchPool.reduce(CGFloat(0)) { $0 + $1.x }
-            let sy = searchPool.reduce(CGFloat(0)) { $0 + $1.y }
+            let sx = searchPool.reduce(CGFloat(0)) { $0 + $1.center.x }
+            let sy = searchPool.reduce(CGFloat(0)) { $0 + $1.center.y }
             suggestedFocus = CGPoint(x: sx / CGFloat(searchPool.count), y: sy / CGFloat(searchPool.count))
         } else if let pY = promotionGateY {
             suggestedFocus = CGPoint(x: primaryCenterX, y: pY + 72)
