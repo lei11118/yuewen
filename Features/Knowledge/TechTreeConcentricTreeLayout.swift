@@ -92,51 +92,39 @@ public enum TechTreeConcentricTreeLayout {
             nodesByColAndLayer[tid, default: [:]][l, default: []].append(n)
         }
 
-        // Horizontal axis-aligned card separation guarantee across any tangent angle
-        let cardChordNeeded = cardSize.width + 26.0
+        // Axis-aligned diagonal clearance guarantees zero overlap regardless of polar tangent angle
+        let cardChordNeeded = hypot(cardSize.width + 26.0, cardSize.height + 22.0)
         var ringInnerRadiusByLayer: [Int: CGFloat] = [:]
         var ringOuterRadiusByLayer: [Int: CGFloat] = [:]
         var subArcRadiiByColLayer: [String: [Int: (rows: [[TechTreeNode]], radii: [CGFloat])]] = [:]
 
         var currentInnerR = innerBaseRadius
         for l in allLayersSorted {
-            // 先试算各扇区在该圈所需的理想子行数与最小起始半径
-            var bestRowCapPerCol: [String: Int] = [:]
             var maxSubRowsInLayer = 1
 
-            // 最多容许每圈内展开至 4 层同心子弧以保持图谱紧凑清晰
             for col in columns {
                 let items = nodesByColAndLayer[col.id]?[l] ?? []
                 guard !items.isEmpty else { continue }
                 let sector = sectorByColID[col.id] ?? SectorSpan(start: -Double.pi, end: 0)
                 let arcSpan = max(0.28, sector.end - sector.start)
-                // 计算在当前起算半径 R = currentInnerR + 40 下最多容纳几个不碰撞卡片
-                let rMidFirst = currentInnerR + 36
-                let capAtFirst = max(1, Int(floor((rMidFirst * CGFloat(arcSpan)) / cardChordNeeded)))
-                // 若少量即可单弧摆下，保持 1 弧；否则拆为 <= ceil(n / cap) 条递增半径弧
-                let effectiveCap = max(1, capAtFirst)
-                let rowsNeeded = Int(ceil(Double(items.count) / Double(effectiveCap)))
-                if rowsNeeded > 1 {
-                    // 越往外圈弧长越大，重算实际容量：逐步填装每条子弧
-                    var rem = items
-                    var packedRows: [[TechTreeNode]] = []
-                    var packedRadii: [CGFloat] = []
-                    var subIdx = 0
-                    while !rem.isEmpty {
-                        let rSub = currentInnerR + CGFloat(subIdx) * subArcRadialPitch
-                        let cap = max(1, Int(floor((rSub * CGFloat(arcSpan)) / cardChordNeeded)))
-                        let take = min(rem.count, cap)
-                        packedRows.append(Array(rem.prefix(take)))
-                        packedRadii.append(rSub)
-                        rem.removeFirst(take)
-                        subIdx += 1
-                    }
-                    subArcRadiiByColLayer[col.id, default: [:]][l] = (packedRows, packedRadii)
-                    maxSubRowsInLayer = max(maxSubRowsInLayer, packedRows.count)
-                } else {
-                    subArcRadiiByColLayer[col.id, default: [:]][l] = ([items], [currentInnerR])
+                let edgePadRad = min(0.10, arcSpan * 0.08)
+                let usableSpan = max(0.18, arcSpan - 2.0 * edgePadRad)
+
+                var rem = items
+                var packedRows: [[TechTreeNode]] = []
+                var packedRadii: [CGFloat] = []
+                var subIdx = 0
+                while !rem.isEmpty {
+                    let rSub = currentInnerR + CGFloat(subIdx) * subArcRadialPitch
+                    let cap = max(1, Int(floor((rSub * CGFloat(usableSpan)) / cardChordNeeded)))
+                    let take = min(rem.count, cap)
+                    packedRows.append(Array(rem.prefix(take)))
+                    packedRadii.append(rSub)
+                    rem.removeFirst(take)
+                    subIdx += 1
                 }
-                bestRowCapPerCol[col.id] = effectiveCap
+                subArcRadiiByColLayer[col.id, default: [:]][l] = (packedRows, packedRadii)
+                maxSubRowsInLayer = max(maxSubRowsInLayer, packedRows.count)
             }
 
             let layerOuterR = currentInnerR + CGFloat(max(0, maxSubRowsInLayer - 1)) * subArcRadialPitch
@@ -146,16 +134,15 @@ public enum TechTreeConcentricTreeLayout {
         }
 
         let outermostNodeR = allLayersSorted.last.flatMap { ringOuterRadiusByLayer[$0] } ?? innerBaseRadius
-        let horizonRadius = outermostNodeR + horizonMargin
-        let totalRadius = horizonRadius + canvasOuterPadding
-        let centerPt = CGPoint(x: totalRadius, y: totalRadius)
-        let canvasSize = CGSize(width: totalRadius * 2, height: totalRadius * 2)
+        var horizonRadius = outermostNodeR + horizonMargin
+        var totalRadius = horizonRadius + canvasOuterPadding
+        var centerPt = CGPoint(x: totalRadius, y: totalRadius)
+        var canvasSize = CGSize(width: totalRadius * 2, height: totalRadius * 2)
 
         // 3) 计算所有节点的绝对极坐标落点 + 验证零重叠
         var placements: [TechTreeSkillNodePlacement] = []
         placements.reserveCapacity(canvasNodes.count)
         var radiusByNodeID: [String: CGFloat] = [:]
-        var nodesByTree: [String: [TechTreeSkillNodePlacement]] = [:]
 
         for col in columns {
             let sector = sectorByColID[col.id] ?? SectorSpan(start: -Double.pi, end: 0)
@@ -188,39 +175,66 @@ public enum TechTreeConcentricTreeLayout {
                         )
                         placements.append(placement)
                         radiusByNodeID[node.id] = r
-                        nodesByTree[col.id, default: []].append(placement)
                     }
                 }
             }
         }
 
-        // 微调防碰撞保护（同一圆环极端长弧下若两卡片间距偏紧，沿外法向轻微错开仍严格留在 [bandInnerR, bandOuterR]）
+        // 迭代式严格 AABB 无碰撞解算（若同环/跨扇区边界存在极近卡片，按全卡高 + 安全边距沿外法向清晰分推直至 0 重叠）
+        let minRadialSep = cardSize.height + 22.0
         var mutablePlacements = placements
-        for i in 0..<mutablePlacements.count {
-            for j in (i + 1)..<mutablePlacements.count {
-                let fi = mutablePlacements[i].frame.insetBy(dx: -6, dy: -6)
-                let fj = mutablePlacements[j].frame
-                if fi.intersects(fj) {
-                    // 仅向同一环带的同角微外挪一步（或角向分推）
-                    let pJ = mutablePlacements[j]
-                    let dx = pJ.center.x - centerPt.x
-                    let dy = pJ.center.y - centerPt.y
-                    let dist = max(1, hypot(dx, dy))
-                    let push: CGFloat = 18
-                    let nc = CGPoint(x: pJ.center.x + dx / dist * push, y: pJ.center.y + dy / dist * push)
-                    mutablePlacements[j] = TechTreeSkillNodePlacement(
-                        node: pJ.node,
-                        role: pJ.role,
-                        bridgeSourceDomain: pJ.bridgeSourceDomain,
-                        layer: pJ.layer,
-                        center: nc,
-                        size: cardSize,
-                        treeID: pJ.treeID,
-                        treeRole: pJ.treeRole,
-                        isPrimaryTree: pJ.isPrimaryTree
-                    )
-                    radiusByNodeID[pJ.node.id] = dist + push
+        for _ in 0..<24 {
+            var movedAny = false
+            for i in 0..<mutablePlacements.count {
+                for j in (i + 1)..<mutablePlacements.count {
+                    let fi = mutablePlacements[i].frame.insetBy(dx: -8, dy: -8)
+                    let fj = mutablePlacements[j].frame
+                    if fi.intersects(fj) {
+                        let idxMove = mutablePlacements[j].layer >= mutablePlacements[i].layer ? j : i
+                        let pM = mutablePlacements[idxMove]
+                        let dx = pM.center.x - centerPt.x
+                        let dy = pM.center.y - centerPt.y
+                        let dist = max(1, hypot(dx, dy))
+                        let nextR = dist + minRadialSep
+                        let nc = CGPoint(x: centerPt.x + dx / dist * nextR, y: centerPt.y + dy / dist * nextR)
+                        mutablePlacements[idxMove] = TechTreeSkillNodePlacement(
+                            node: pM.node,
+                            role: pM.role,
+                            bridgeSourceDomain: pM.bridgeSourceDomain,
+                            layer: pM.layer,
+                            center: nc,
+                            size: cardSize,
+                            treeID: pM.treeID,
+                            treeRole: pM.treeRole,
+                            isPrimaryTree: pM.isPrimaryTree
+                        )
+                        radiusByNodeID[pM.node.id] = nextR
+                        movedAny = true
+                    }
                 }
+            }
+            if !movedAny { break }
+        }
+        let maxPlacedR = radiusByNodeID.values.max() ?? outermostNodeR
+        let neededHorizonR = maxPlacedR + horizonMargin
+        if neededHorizonR > horizonRadius {
+            let delta = neededHorizonR - horizonRadius
+            horizonRadius = neededHorizonR
+            totalRadius += delta
+            centerPt = CGPoint(x: centerPt.x + delta, y: centerPt.y + delta)
+            canvasSize = CGSize(width: totalRadius * 2, height: totalRadius * 2)
+            mutablePlacements = mutablePlacements.map { p in
+                TechTreeSkillNodePlacement(
+                    node: p.node,
+                    role: p.role,
+                    bridgeSourceDomain: p.bridgeSourceDomain,
+                    layer: p.layer,
+                    center: CGPoint(x: p.center.x + delta, y: p.center.y + delta),
+                    size: cardSize,
+                    treeID: p.treeID,
+                    treeRole: p.treeRole,
+                    isPrimaryTree: p.isPrimaryTree
+                )
             }
         }
         placements = mutablePlacements

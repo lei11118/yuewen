@@ -467,7 +467,7 @@ final class YuewenUITests: XCTestCase {
         }
         attachScreenshot(named: "12c_tech_tree_appearance_settings")
 
-        let closeAppearanceBtn = app.buttons["window.backdropSettings.close"]
+        let closeAppearanceBtn = app.buttons["backdrop.closeBtn"]
         XCTAssertTrue(closeAppearanceBtn.waitForExistence(timeout: 3.0), "Backdrop settings window close button must exist")
         closeAppearanceBtn.tap()
         Thread.sleep(forTimeInterval: 0.25)

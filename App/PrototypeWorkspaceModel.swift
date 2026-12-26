@@ -4054,9 +4054,14 @@ public final class PrototypeWorkspaceModel {
         await bootstrapTask?.value
         activeTechTreeID = BuiltInAllIndustryTechTree.graphID
         let graph = activeTechTree
+        techTreeGraphs = [graph]
+        isTechTreeLoaded = true
         var updated = TechTreeProgressState(graphID: graph.id, updatedAt: Date())
+        let unlockableSubfields = Set(techTreeMajorCatalog.majors.flatMap(\.unlockableDirectionIDs))
         let apexNodes = graph.nodes.filter(\.isDirectionApex)
-        let lastApexNode = apexNodes.last ?? graph.nodes.last
+        let lastApexNode = apexNodes.last(where: { unlockableSubfields.contains($0.subfieldID) })
+            ?? apexNodes.last
+            ?? graph.nodes.last
         let lastApexID = lastApexNode?.id
         for node in graph.nodes where node.id != lastApexID {
             updated.masteredNodeIDs.insert(node.id)
