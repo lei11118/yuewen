@@ -20,9 +20,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  package-ipa:
-    name: Build & Package Unsigned IPA
+  build-and-test:
+    name: Build IPA & Run Simulator Tests
     runs-on: macos-26
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -30,6 +31,29 @@ jobs:
 
       - name: Check architecture boundaries
         run: bash scripts/check_architecture.sh
+
+      - name: Determine test mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_UI: ${{ inputs.run_ui_tests }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          ONLY_UNIT="true"
+          TEST_MODE="unit"
+          if echo "$COMMIT_MSG" | grep -qE '\[techtree-ui\]'; then
+            ONLY_UNIT="false"
+            TEST_MODE="techtree-ui"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
+            ONLY_UNIT="false"
+            TEST_MODE="full-ui"
+          elif echo "$COMMIT_MSG" | grep -qE '\[(ui|full-ui)\]'; then
+            ONLY_UNIT="false"
+            TEST_MODE="full-ui"
+          fi
+          echo "only_unit=$ONLY_UNIT" >> "$GITHUB_OUTPUT"
+          echo "test_mode=$TEST_MODE" >> "$GITHUB_OUTPUT"
+          echo "Test mode: test_mode=$TEST_MODE only_unit=$ONLY_UNIT"
 
       - name: Install XcodeGen
         run: |
@@ -44,7 +68,7 @@ jobs:
       - name: Cache Release DerivedData
         uses: actions/cache@v4
         with:
-          path: build/DerivedData
+          path: build/DerivedData-Release
           key: macos26-release-dd-${{ hashFiles('project.yml', 'App/**', 'Shared/**', 'Features/**', 'Infrastructure/**') }}
           restore-keys: |
             macos26-release-dd-
@@ -58,7 +82,7 @@ jobs:
             -scheme YuewenPrototype \
             -configuration Release \
             -destination "generic/platform=iOS" \
-            -derivedDataPath build/DerivedData \
+            -derivedDataPath build/DerivedData-Release \
             -archivePath build/YuewenPrototype.xcarchive \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="" \
@@ -141,47 +165,8 @@ jobs:
           path: build/YuewenPrototype-unsigned.ipa
           if-no-files-found: error
 
-  test-simulator:
-    name: Unit & UI Tests (Parallel Sim Boot)
-    needs: package-ipa
-    runs-on: macos-26
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Determine test mode
-        id: mode
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_UI: ${{ inputs.run_ui_tests }}
-          COMMIT_MSG: ${{ github.event.head_commit.message }}
-        run: |
-          ONLY_UNIT="true"
-          TEST_MODE="unit"
-          if echo "$COMMIT_MSG" | grep -qE '\[techtree-ui\]'; then
-            ONLY_UNIT="false"
-            TEST_MODE="techtree-ui"
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
-            ONLY_UNIT="false"
-            TEST_MODE="full-ui"
-          elif echo "$COMMIT_MSG" | grep -qE '\[(ui|full-ui)\]'; then
-            ONLY_UNIT="false"
-            TEST_MODE="full-ui"
-          fi
-          echo "only_unit=$ONLY_UNIT" >> "$GITHUB_OUTPUT"
-          echo "test_mode=$TEST_MODE" >> "$GITHUB_OUTPUT"
-          echo "Test mode: test_mode=$TEST_MODE only_unit=$ONLY_UNIT"
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
-
-      - name: Generate Xcode project
-        run: xcodegen generate
+      - name: Clean Release Staging Before Simulator Tests
+        run: rm -rf build/YuewenPrototype.xcarchive build/ipa_stage
 
       - name: Select available iPad Simulator
         id: sim
@@ -222,7 +207,7 @@ jobs:
       - name: Cache Simulator DerivedData
         uses: actions/cache@v4
         with:
-          path: build/DerivedData
+          path: build/DerivedData-Sim
           key: macos26-sim-dd-${{ hashFiles('project.yml', '**/*.swift', '**/*.h', '**/*.metal') }}
           restore-keys: |
             macos26-sim-dd-
@@ -242,7 +227,7 @@ jobs:
             -project YuewenPrototype.xcodeproj \
             -scheme YuewenPrototype \
             -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
-            -derivedDataPath build/DerivedData \
+            -derivedDataPath build/DerivedData-Sim \
             CODE_SIGNING_ALLOWED=NO || BUILD_RC=$?
           BUILD_RC=${BUILD_RC:-0}
 
@@ -259,7 +244,7 @@ jobs:
               -project YuewenPrototype.xcodeproj \
               -scheme YuewenPrototype \
               -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
-              -derivedDataPath build/DerivedData \
+              -derivedDataPath build/DerivedData-Sim \
               -destination-timeout 120 \
               -resultBundlePath build/TestResults.xcresult \
               -only-testing:YuewenPrototypeTests \
@@ -269,7 +254,7 @@ jobs:
               -project YuewenPrototype.xcodeproj \
               -scheme YuewenPrototype \
               -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
-              -derivedDataPath build/DerivedData \
+              -derivedDataPath build/DerivedData-Sim \
               -destination-timeout 120 \
               -retry-tests-on-failure \
               -test-iterations 2 \
@@ -283,7 +268,7 @@ jobs:
               -project YuewenPrototype.xcodeproj \
               -scheme YuewenPrototype \
               -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
-              -derivedDataPath build/DerivedData \
+              -derivedDataPath build/DerivedData-Sim \
               -destination-timeout 120 \
               -retry-tests-on-failure \
               -test-iterations 2 \
