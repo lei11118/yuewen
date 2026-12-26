@@ -62,6 +62,7 @@ public struct TechTreeSpecializationPickerSheet: View {
         }
         .background(YuewenTheme.PaperLedger.paperBase)
         .frame(minWidth: 680, minHeight: 540)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("techtree.specialization.sheet")
     }
 

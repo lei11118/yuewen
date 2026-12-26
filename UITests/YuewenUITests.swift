@@ -384,7 +384,7 @@ final class YuewenUITests: XCTestCase {
 
     @MainActor
     func testTechTreeAtlasNavigationImportAndMasteryFlow() throws {
-        let app = launchApp()
+        let app = launchApp(arguments: ["-YUEWEN_RESET_TECHTREE"])
 
         let techTreeEntry = app.buttons["home.techTreeButton"]
         XCTAssertTrue(techTreeEntry.waitForExistence(timeout: 8.0), "Home TechTree entry pill must exist")

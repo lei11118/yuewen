@@ -101,6 +101,7 @@ public struct TechTreeAtlasView: View {
             }
         }
         .environment(\.colorScheme, .light)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("techtree.atlas")
         .onAppear {
             rebuildSnapshotAndFocusFrontier()
@@ -247,7 +248,7 @@ public struct TechTreeAtlasView: View {
                                 .frame(width: vm.totalNodes > 0 ? geo.size.width * min(1.0, Double(vm.masteredNodes) / Double(vm.totalNodes)) : 0)
                         }
                     }
-                    .frame(width: 220, height: 4)
+                    .frame(minWidth: 100, maxWidth: 180, minHeight: 4, maxHeight: 4)
                 }
             }
             .padding(.horizontal, 12)
@@ -283,6 +284,8 @@ public struct TechTreeAtlasView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
                 .accessibilityIdentifier("techtree.quickQuestBtn")
             }
 
@@ -306,6 +309,8 @@ public struct TechTreeAtlasView: View {
                 )
             }
             .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
             .accessibilityIdentifier("techtree.focusFrontierBtn")
 
             Button {
@@ -326,6 +331,8 @@ public struct TechTreeAtlasView: View {
                 )
             }
             .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
             .accessibilityIdentifier("techtree.editProfileBtn")
         }
         .padding(.horizontal, 18)
@@ -620,6 +627,7 @@ public struct TechTreeAtlasView: View {
                 .overlay(drawerShape.strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.25), lineWidth: 1.0))
                 .shadow(color: Color.black.opacity(0.14), radius: 14, x: -4, y: 4)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("techtree.inspectorDrawer")
     }
 
@@ -731,6 +739,7 @@ public struct TechTreeAtlasView: View {
                     .overlay(ArchitecturalChamferShape(topLeading: 2, topTrailing: 12, bottomTrailing: 2, bottomLeading: 10).strokeBorder(YuewenTheme.PaperLedger.spineOrangeBand, lineWidth: 1.6))
                     .shadow(color: Color.black.opacity(0.28), radius: 24, y: 10)
             )
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("techtree.canonCompendiumOverlay")
         }
     }

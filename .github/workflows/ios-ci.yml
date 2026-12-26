@@ -154,13 +154,20 @@ jobs:
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           ONLY_UNIT="true"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
+          TEST_MODE="unit"
+          if echo "$COMMIT_MSG" | grep -qE '\[techtree-ui\]'; then
             ONLY_UNIT="false"
+            TEST_MODE="techtree-ui"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
+            ONLY_UNIT="false"
+            TEST_MODE="full-ui"
           elif echo "$COMMIT_MSG" | grep -qE '\[(ui|full-ui)\]'; then
             ONLY_UNIT="false"
+            TEST_MODE="full-ui"
           fi
           echo "only_unit=$ONLY_UNIT" >> "$GITHUB_OUTPUT"
-          echo "Test mode: only_unit=$ONLY_UNIT"
+          echo "test_mode=$TEST_MODE" >> "$GITHUB_OUTPUT"
+          echo "Test mode: test_mode=$TEST_MODE only_unit=$ONLY_UNIT"
 
       - name: Install XcodeGen
         run: |
@@ -252,6 +259,20 @@ jobs:
               -destination-timeout 120 \
               -resultBundlePath build/TestResults.xcresult \
               -only-testing:YuewenPrototypeTests \
+              CODE_SIGNING_ALLOWED=NO
+          elif [ "${{ steps.mode.outputs.test_mode }}" = "techtree-ui" ]; then
+            xcodebuild test-without-building \
+              -project YuewenPrototype.xcodeproj \
+              -scheme YuewenPrototype \
+              -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
+              -derivedDataPath build/DerivedData \
+              -destination-timeout 120 \
+              -retry-tests-on-failure \
+              -test-iterations 2 \
+              -resultBundlePath build/TestResults.xcresult \
+              -only-testing:YuewenPrototypeTests \
+              -only-testing:YuewenUITests/YuewenUITests/testTechTreeAtlasNavigationImportAndMasteryFlow \
+              -only-testing:YuewenUITests/YuewenUITests/testTechTreeAllTeachableCanonCompletionCeremony \
               CODE_SIGNING_ALLOWED=NO
           else
             xcodebuild test-without-building \

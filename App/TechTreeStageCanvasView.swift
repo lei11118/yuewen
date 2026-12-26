@@ -97,6 +97,7 @@ public struct TechTreeStageCanvasView: View {
                 centerCamera(on: target, in: viewportSize, animated: true)
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("techtree.climbingCanvas")
     }
 

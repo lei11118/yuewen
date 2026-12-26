@@ -93,9 +93,11 @@ public struct TechTreeOnboardingView: View {
 
             if step == 1 {
                 stepOneK12View
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("techtree.onboarding.step1")
             } else {
                 stepTwoMajorView
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("techtree.onboarding.step2")
             }
         }

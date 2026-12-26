@@ -144,23 +144,26 @@ public enum TechTreeSkillTreeLayout {
 
         // 1) 为可见节点按拓扑序分配「自底向上语义爬升阶层」
         // 阶层序号越大的节点越靠上方 (y 更小):
-        //   基础/先修 (0..3) -> 专业本科 (4..) -> [晋升大门空档] -> 研究方向专精 -> 教学终点
+        //   基础/先修 (0..3) -> 专业本科 + 下游专精先修 (4..) -> [晋升大门空档] -> 研究方向专精 -> 教学终点
         let topoNodes = topologicalSort(nodes: canvasNodes, prereqs: prereqsInCanvas, outgoing: outgoingInCanvas)
         var semanticLayer: [String: Int] = [:]
 
-        // 先确定基础与前置的最大层级，确保所有 majorCore 位于基础和外部先修上方
+        // 识别哪些节点位于 majorCore 之后（防止专精分支拉出的 Stage 3 先修课反压到 majorCore 下方）
+        var hasMajorAncestor = Set<String>()
         for n in topoNodes {
             let role = projection.roleByNodeID[n.id] ?? .foundationMastered
-            if role == .foundationMastered || role == .prereqBridge {
-                var base: Int
-                if n.stage <= .highSchool {
-                    base = n.stage.rawValue // 0, 1, 2
-                } else {
-                    base = 3
-                }
+            if role == .majorCore || (prereqsInCanvas[n.id] ?? []).contains(where: { hasMajorAncestor.contains($0) }) {
+                hasMajorAncestor.insert(n.id)
+            }
+        }
+
+        // Pass A: 基础学段与「位于专业本科之前的先修前置」
+        for n in topoNodes {
+            let role = projection.roleByNodeID[n.id] ?? .foundationMastered
+            if role == .foundationMastered || (role == .prereqBridge && !hasMajorAncestor.contains(n.id)) {
+                var base: Int = n.stage <= .highSchool ? n.stage.rawValue : 3
                 for p in prereqsInCanvas[n.id] ?? [] {
-                    let pRole = projection.roleByNodeID[p] ?? .foundationMastered
-                    if pRole == .foundationMastered || pRole == .prereqBridge, let pl = semanticLayer[p] {
+                    if let pl = semanticLayer[p] {
                         base = max(base, pl + 1)
                     }
                 }
@@ -171,10 +174,10 @@ public enum TechTreeSkillTreeLayout {
         let maxPrereqFoundationLayer = semanticLayer.values.max() ?? -1
         let majorStartLayer = max(1, maxPrereqFoundationLayer + 1)
 
-        // 分配大学专业本科阶层
+        // Pass B: 大学专业本科阶层 + 建立在本科课之上的专精先修桥接节点
         for n in topoNodes {
             let role = projection.roleByNodeID[n.id] ?? .foundationMastered
-            guard role == .majorCore else { continue }
+            guard semanticLayer[n.id] == nil, role != .specialization else { continue }
             var l = majorStartLayer
             for p in prereqsInCanvas[n.id] ?? [] {
                 if let pl = semanticLayer[p] {
@@ -186,16 +189,27 @@ public enum TechTreeSkillTreeLayout {
 
         let maxMajorLayer = max(
             majorStartLayer,
-            topoNodes.filter { projection.roleByNodeID[$0.id] == .majorCore }.compactMap { semanticLayer[$0.id] }.max() ?? majorStartLayer
+            semanticLayer.values.max() ?? majorStartLayer
         )
         let hasPromotionGate = projection.hasHigherSelection
         let specStartLayer = maxMajorLayer + (hasPromotionGate ? 2 : 1)
 
-        // 分配研究方向专精阶层（在晋升门上方向上生长至教学终点）
+        // Pass C: 研究方向专精阶层（在晋升门上方向上生长至教学终点）
         for n in topoNodes {
             let role = projection.roleByNodeID[n.id] ?? .foundationMastered
             guard role == .specialization else { continue }
             var l = specStartLayer
+            for p in prereqsInCanvas[n.id] ?? [] {
+                if let pl = semanticLayer[p] {
+                    l = max(l, pl + 1)
+                }
+            }
+            semanticLayer[n.id] = l
+        }
+
+        // Pass D: 严格拓扑松弛保底，确保任何可见有向边绝对满足 semanticLayer[p] < semanticLayer[n]
+        for n in topoNodes {
+            var l = semanticLayer[n.id] ?? 0
             for p in prereqsInCanvas[n.id] ?? [] {
                 if let pl = semanticLayer[p] {
                     l = max(l, pl + 1)

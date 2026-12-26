@@ -3148,6 +3148,16 @@ public final class PrototypeWorkspaceModel {
     // MARK: - R4 全行业知识科技树独立状态桥接（完全独立于阅读文档/生词/书签）
 
     public func loadTechTreeStateAsync() async {
+        if ProcessInfo.processInfo.arguments.contains("-YUEWEN_RESET_TECHTREE") {
+            techTreeGraphs = [BuiltInAllIndustryTechTree.graph]
+            activeTechTreeID = BuiltInAllIndustryTechTree.graphID
+            let fresh = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
+            techTreeProgressByID = [BuiltInAllIndustryTechTree.graphID: fresh]
+            techTreeProgress = fresh
+            refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+            return
+        }
+
         let snapshot = await techTreeStore.loadSnapshot()
         var mergedGraphs: [TechTreeGraph] = [BuiltInAllIndustryTechTree.graph]
         for custom in snapshot.customGraphs where custom.id != BuiltInAllIndustryTechTree.graphID {
