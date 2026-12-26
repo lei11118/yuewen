@@ -246,8 +246,8 @@ public enum StrokeGeometryBuilder {
                 let l1 = hypot(v1.dx, v1.dy)
                 let l2 = hypot(v2.dx, v2.dy)
                 if l1 > 0.25 && l2 > 0.25 {
-                    let dot = max(-1.0, min(1.0, (v1.dx * v2.dx + v1.dy * v2.dy) / (l1 * l2)))
-                    if acos(dot) > (.pi * 38.0 / 180.0) {
+                    let dot = Double(max(-1.0, min(1.0, (v1.dx * v2.dx + v1.dy * v2.dy) / (l1 * l2))))
+                    if Foundation.acos(dot) > (Double.pi * 38.0 / 180.0) {
                         sharpMask[i] = true
                     }
                 }
