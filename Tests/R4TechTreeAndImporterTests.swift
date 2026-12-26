@@ -996,7 +996,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             XCTAssertEqual(snap.displayMode, mode)
             XCTAssertEqual(snap.nodePlacements.count, proj.displayedCanvasNodes.count)
             XCTAssertGreaterThanOrEqual(snap.treeHeaders.count, 3, "\(mode.rawValue) 应包含主树与左右伴随树标头")
-            XCTAssertTrue(snap.treeHeaders.contains { $0.isPrimaryTree }, "\(mode.rawValue) 必须存在主技能树标头")
+            XCTAssertTrue(snap.treeHeaders.contains(where: { $0.role == .primaryMajor }), "\(mode.rawValue) 必须存在主技能树标头")
             if mode == .concentricRing {
                 XCTAssertFalse(snap.concentricRings.isEmpty, "同心圆视图必须生成教育阶梯引导环")
             }
