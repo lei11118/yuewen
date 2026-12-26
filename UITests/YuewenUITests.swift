@@ -407,23 +407,17 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(nextBtn.waitForExistence(timeout: 3.0))
         nextBtn.tap()
 
-        // 第 2 步引导：从 1,086 专业中检索「070201」选中物理学并开启技能树
+        // 第 2 步引导：选中「物理学与天文学 (G08)」门类，选中「物理学 (univ.0223)」开启技能树
         let step2 = app.descendants(matching: .any)["techtree.onboarding.step2"].firstMatch
         XCTAssertTrue(step2.waitForExistence(timeout: 4.0), "Step 2 major selector must appear")
 
-        let searchField = app.textFields["techtree.onboarding.majorSearch"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 3.0))
-        searchField.tap()
-        Thread.sleep(forTimeInterval: 0.3)
-        if (searchField.value(forKey: "hasKeyboardFocus") as? Bool) != true {
-            searchField.tap()
-            Thread.sleep(forTimeInterval: 0.3)
-        }
-        searchField.typeText("070201\n")
-        Thread.sleep(forTimeInterval: 0.45)
+        let physicsGateChip = app.buttons["techtree.onboarding.gate.G08"]
+        XCTAssertTrue(physicsGateChip.waitForExistence(timeout: 4.0), "Physics gate chip G08 must appear")
+        physicsGateChip.tap()
+        Thread.sleep(forTimeInterval: 0.35)
 
-        let physicsMajorCard = app.buttons["techtree.onboarding.major.moe.070201"]
-        XCTAssertTrue(physicsMajorCard.waitForExistence(timeout: 4.0), "Physics major card moe.070201 must appear")
+        let physicsMajorCard = app.buttons["techtree.onboarding.major.univ.0223"]
+        XCTAssertTrue(physicsMajorCard.waitForExistence(timeout: 4.0), "Physics major card univ.0223 must appear")
         physicsMajorCard.tap()
         Thread.sleep(forTimeInterval: 0.25)
         attachScreenshot(named: "11b_tech_tree_onboarding_major")
@@ -432,12 +426,51 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(startBtn.waitForExistence(timeout: 3.0))
         startBtn.tap()
 
-        // 验证进入精装纵向攀登技能树画布（无星云/全息雷达残留）
+        // 验证进入精装 120Hz 单画布纵梯技能树（无星云/全息雷达残留）
         let climbingCanvas = app.descendants(matching: .any)["techtree.climbingCanvas"].firstMatch
         XCTAssertTrue(climbingCanvas.waitForExistence(timeout: 5.0), "Vertical climbing skill tree canvas must appear")
         XCTAssertFalse(app.buttons["techtree.dashboardToggleBtn"].exists, "Cosmic nebula dashboard must be completely removed")
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "12_tech_tree_climbing_canvas")
+
+        // 验证纵梯 / 同心圆双视图切换
+        let concentricBtn = app.buttons["techtree.displayMode.concentric_ring"]
+        XCTAssertTrue(concentricBtn.waitForExistence(timeout: 3.0), "Concentric ring mode toggle must exist")
+        concentricBtn.tap()
+        Thread.sleep(forTimeInterval: 0.45)
+        attachScreenshot(named: "12b_tech_tree_concentric_canvas")
+
+        let verticalBtn = app.buttons["techtree.displayMode.vertical_ladder"]
+        XCTAssertTrue(verticalBtn.waitForExistence(timeout: 3.0), "Vertical ladder mode toggle must exist")
+        verticalBtn.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+
+        // 验证点击左翼数学先修伴随树胶囊仅聚焦镜头、不切换主修专业
+        let mathCompanionPill = app.buttons["techtree.companionPill.tree.prereq.mathematics"]
+        XCTAssertTrue(mathCompanionPill.waitForExistence(timeout: 3.0), "Mathematics prerequisite companion pill must appear for Physics major")
+        mathCompanionPill.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+        XCTAssertTrue(app.staticTexts["物理学"].exists, "Focusing companion wing must keep primary major fixed as 物理学")
+
+        // 验证三域独立「技能树外观」面板打开、切域换肤与关闭
+        let appearanceBtn = app.buttons["techtree.appearanceBtn"]
+        XCTAssertTrue(appearanceBtn.waitForExistence(timeout: 3.0), "SkillTree appearance button must exist")
+        appearanceBtn.tap()
+
+        let skillTreeScopeBtn = app.buttons["backdrop.scope.skill_tree"]
+        XCTAssertTrue(skillTreeScopeBtn.waitForExistence(timeout: 3.0), "Backdrop settings must present skill_tree scope tab")
+        skillTreeScopeBtn.tap()
+        let indigoPaletteBtn = app.buttons["backdrop.palette.indigoCeladon"]
+        if indigoPaletteBtn.waitForExistence(timeout: 2.0) {
+            indigoPaletteBtn.tap()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        attachScreenshot(named: "12c_tech_tree_appearance_settings")
+
+        let closeAppearanceBtn = app.buttons["window.backdropSettings.close"]
+        XCTAssertTrue(closeAppearanceBtn.waitForExistence(timeout: 3.0), "Backdrop settings window close button must exist")
+        closeAppearanceBtn.tap()
+        Thread.sleep(forTimeInterval: 0.25)
 
         // 点击「下一关」直达当前可学前线节点并在右侧教学抽屉打卡/标记掌握
         let quickQuest = app.buttons["techtree.quickQuestBtn"]

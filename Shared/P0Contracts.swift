@@ -274,6 +274,7 @@ public enum CarvedMotifKind: String, CaseIterable, Codable, Identifiable, Sendab
 public enum AppearanceCustomizationScope: String, CaseIterable, Identifiable, Sendable {
     case home = "home"
     case reader = "reader"
+    case skillTree = "skill_tree"
 
     public var id: String { rawValue }
 
@@ -281,6 +282,7 @@ public enum AppearanceCustomizationScope: String, CaseIterable, Identifiable, Se
         switch self {
         case .home: return "首页硬壳封面"
         case .reader: return "文内研读背景"
+        case .skillTree: return "知识技能树"
         }
     }
 }

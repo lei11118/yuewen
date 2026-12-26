@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// 量化教学技能树 · 两步极简引导向导（暖宣纸 × 深墨绿 × 鎏金精装学籍风）
-/// - 第 1 步：勾选小学 -> 初中 -> 高中已修课程（支持国内主科/新高考3+1+2快捷预设与逐门自选）
-/// - 第 2 步：从 1,086 个真实大学专业（12 门类 · 93 专业类 · MOE 2025 + NCES CIP 2020）选择专业，预览即将显影的本科阶层与前置
+/// 量化教学技能树 · 两步简洁引导向导（暖宣纸 × 深墨绿 × 鎏金精装学籍风）
+/// - 第 1 步：勾选小学 -> 初中 -> 高中已修通识基础（无政策/国别标签，支持阶段快捷勾选与逐门自选）
+/// - 第 2 步：从 800+ 人类学科专业目录选择当前或目标专业，预览即将显影的核心课程与先修关联
 public struct TechTreeOnboardingView: View {
     public let graph: TechTreeGraph
     public let majorCatalog: TechTreeMajorCatalog
@@ -189,13 +189,13 @@ public struct TechTreeOnboardingView: View {
                         .font(YuewenFonts.humanistUI(size: 11.5, weight: .bold))
                         .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
 
-                    quickPresetChip("已完成小学主科", id: "techtree.onboarding.preset.elem") {
+                    quickPresetChip("已修小学基础", id: "techtree.onboarding.preset.elem") {
                         applyChinaPreset(TechTreeChinaStageClaimProfile.recommendedDefault(for: .elementary))
                     }
-                    quickPresetChip("已完成初中主科", id: "techtree.onboarding.preset.mid") {
+                    quickPresetChip("已修初中基础", id: "techtree.onboarding.preset.mid") {
                         applyChinaPreset(TechTreeChinaStageClaimProfile.recommendedDefault(for: .middleSchool))
                     }
-                    quickPresetChip("高中·物理物化生全套", id: "techtree.onboarding.preset.hsPhys") {
+                    quickPresetChip("高中·物理物化生进阶", id: "techtree.onboarding.preset.hsPhys") {
                         highSchoolTrack = .physics
                         applyChinaPreset(TechTreeChinaStageClaimProfile(
                             maxStage: .highSchool,
@@ -205,7 +205,7 @@ public struct TechTreeOnboardingView: View {
                             highSchoolSecondaryChoices: ["化学", "生物"]
                         ))
                     }
-                    quickPresetChip("高中·历史政史地全套", id: "techtree.onboarding.preset.hsHist") {
+                    quickPresetChip("高中·人文史哲政经进阶", id: "techtree.onboarding.preset.hsHist") {
                         highSchoolTrack = .history
                         applyChinaPreset(TechTreeChinaStageClaimProfile(
                             maxStage: .highSchool,
@@ -215,8 +215,8 @@ public struct TechTreeOnboardingView: View {
                             highSchoolSecondaryChoices: ["政治", "地理"]
                         ))
                     }
-                    quickPresetChip("全选基础素养+主科", id: "techtree.onboarding.preset.all") {
-                        selectedK12IDs = Set(graph.nodes.filter { $0.stage <= .highSchool }.map(\.id))
+                    quickPresetChip("全选 K-12 通识基础", id: "techtree.onboarding.preset.all") {
+                        selectedK12IDs = Set(graph.k12Nodes().map(\.id))
                     }
                     quickPresetChip("清空重选", id: "techtree.onboarding.preset.clear") {
                         selectedK12IDs.removeAll()
@@ -416,7 +416,7 @@ public struct TechTreeOnboardingView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
-                    TextField("搜索专业名称 / 教育部代码 / CIP（如 计算机、080901、Cognitive）", text: $majorSearchQuery)
+                    TextField("搜索人类专业（如 人工智能、神经科学、建筑学、Computer Science）", text: $majorSearchQuery)
                         .font(YuewenFonts.humanistUI(size: 12.5, weight: .regular))
                         .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
                         .textFieldStyle(.plain)
@@ -459,7 +459,7 @@ public struct TechTreeOnboardingView: View {
                     VStack(spacing: 4) {
                         gateTabButton(code: "", title: "全部门类", count: majorCatalog.majors.count)
                         ForEach(allGates) { g in
-                            gateTabButton(code: g.code, title: "\(g.code) \(g.title)", count: g.count)
+                            gateTabButton(code: g.code, title: g.title, count: g.count)
                         }
                     }
                     .padding(10)
@@ -507,7 +507,7 @@ public struct TechTreeOnboardingView: View {
                         .font(.system(size: 16))
                         .foregroundStyle(YuewenTheme.PaperLedger.spineOrangeBand)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("已选专业：\(major.code) \(major.title)（\(major.gateTitle) · \(major.groupTitle)）")
+                        Text("已选专业：\(major.title)（\(major.gateTitle) · \(major.groupTitle)）")
                             .font(YuewenFonts.humanistUI(size: 12.5, weight: .bold))
                             .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
                         Text("展开 \(stats.ugCount) 门本科核心专题 + \(stats.prereqCount) 门跨学科先修前置 · 修毕 80% 可开启 \(stats.dirCount) 个研究方向（如：\(stats.sampleDirs.joined(separator: "、"))）")
@@ -653,12 +653,12 @@ public struct TechTreeOnboardingView: View {
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Text(major.code)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    Text(major.primaryDomain.shortTitle)
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(isSelected ? YuewenTheme.PaperLedger.spineOrangeBand : YuewenTheme.PaperLedger.inkSecondary)
                     Spacer()
-                    Text(major.source == "NCES-CIP-2020" ? "NCES-CIP" : "教育部目录")
-                        .font(.system(size: 9, weight: .semibold))
+                    Text("\(major.undergraduateNodeIDs.count) 门核心课")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
                         .foregroundStyle(isSelected ? YuewenTheme.PaperLedger.paperBase.opacity(0.8) : YuewenTheme.PaperLedger.inkSecondary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)

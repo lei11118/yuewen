@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 本科阶层达标后弹出的「晋升专精 · 选择研究方向」弹窗（覆盖 GB/T 13745 真实二级学科研究方向）。
+/// 本科阶层达标后弹出的「晋升专精 · 选择研究方向」弹窗（覆盖人类细分研究方向）。
 public struct TechTreeSpecializationPickerSheet: View {
     public let graph: TechTreeGraph
     public let projection: TechTreeVisibilityProjection
@@ -32,7 +32,6 @@ public struct TechTreeSpecializationPickerSheet: View {
         return projection.availableSpecializationSpecs.filter { sf in
             sf.title.localizedCaseInsensitiveContains(q)
                 || sf.englishTitle.localizedCaseInsensitiveContains(q)
-                || sf.gbCode.localizedCaseInsensitiveContains(q)
                 || sf.parentDisciplineTitle.localizedCaseInsensitiveContains(q)
                 || sf.unsolvedFrontierSummary.localizedCaseInsensitiveContains(q)
         }
@@ -111,7 +110,7 @@ public struct TechTreeSpecializationPickerSheet: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
                 .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
-            TextField("筛选研究方向 / 国标代码（如 14050、量子、凝聚态）", text: $searchQuery)
+            TextField("筛选研究方向（如 量子信息、凝聚态、神经工程、算法）", text: $searchQuery)
                 .font(YuewenFonts.humanistUI(size: 12.5, weight: .regular))
                 .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
                 .textFieldStyle(.plain)
@@ -126,7 +125,7 @@ public struct TechTreeSpecializationPickerSheet: View {
 
     private func directionCard(_ sf: TechTreeSubfieldSpec) -> some View {
         let isOn = selectedIDs.contains(sf.id)
-        let s4Count = graph.nodes.filter { $0.subfieldID == sf.id && $0.stage == .graduateResearch }.count
+        let s4Count = graph.nodes(inSubfield: sf.id).filter { $0.stage == .graduateResearch }.count
         let cardShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: 8, bottomTrailing: 1, bottomLeading: 5)
         return Button {
             if isOn {
@@ -137,8 +136,8 @@ public struct TechTreeSpecializationPickerSheet: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(sf.gbCode.isEmpty ? sf.classificationCode : "GB \(sf.gbCode)")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    Text(sf.discipline.shortTitle)
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(isOn ? YuewenTheme.PaperLedger.spineOrangeBand : YuewenTheme.PaperLedger.inkSecondary)
                     if !sf.parentDisciplineTitle.isEmpty {
                         Text("· \(sf.parentDisciplineTitle)")

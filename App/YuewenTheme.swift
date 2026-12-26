@@ -778,3 +778,136 @@ public extension View {
         )
     }
 }
+
+/// 星历铜版手卷风（Codex & Astrolabe）技能树专用调色盘：
+/// 自动随 `.skillTree` 选定双色主题与浅/深底布校准：
+/// - 满足 A3「雕版反差」：已掌握与研习中采用饱满鎏金/主题实色卡片；其余未修节点退为极细低饱和线框 + 高对比锐利浅字（绝不模糊）。
+public struct TechTreeAtelierPalette: Equatable, Sendable {
+    public let isDarkSurface: Bool
+    public let canvasTint: Color
+    public let draftingRuleLine: Color
+    public let draftingMajorRuleLine: Color
+    public let concentricRingLine: Color
+    public let frontierHorizonStroke: Color
+
+    public let primaryFrameFill: Color
+    public let primaryFrameOuterGold: Color
+    public let primaryFrameInnerGold: Color
+    public let companionFrameFill: Color
+    public let companionFrameStroke: Color
+
+    public let headerTextPrimary: Color
+    public let headerTextSecondary: Color
+
+    public let edgeIntraColor: Color
+    public let edgeCrossTreeColor: Color
+    public let edgeActiveColor: Color
+
+    public let masteredFill: Color
+    public let masteredBorder: Color
+    public let masteredTextPrimary: Color
+    public let masteredTextSecondary: Color
+
+    public let inProgressFill: Color
+    public let inProgressBorder: Color
+    public let inProgressTextPrimary: Color
+    public let inProgressTextSecondary: Color
+
+    public let availableWireFill: Color
+    public let availableWireBorder: Color
+    public let lockedWireFill: Color
+    public let lockedWireBorder: Color
+    public let wireTextPrimary: Color
+    public let wireTextSecondary: Color
+
+    public let panelFill: Color
+    public let panelBorder: Color
+
+    public static func resolve(
+        palette: YuewenPalettePreset,
+        backdrop: BackdropPreset
+    ) -> TechTreeAtelierPalette {
+        let tokens = YuewenPaletteTokens.resolve(palette)
+        let isDark = palette.isDarkFirst && (backdrop == .deepNordicGlass || backdrop == .customPhoto)
+
+        if isDark {
+            let accent = tokens.sparkColor
+            let signal = tokens.accentColor
+            return TechTreeAtelierPalette(
+                isDarkSurface: true,
+                canvasTint: tokens.groundColor.opacity(0.45),
+                draftingRuleLine: Color.white.opacity(0.065),
+                draftingMajorRuleLine: accent.opacity(0.14),
+                concentricRingLine: accent.opacity(0.24),
+                frontierHorizonStroke: signal.opacity(0.72),
+                primaryFrameFill: Color.black.opacity(0.22),
+                primaryFrameOuterGold: accent.opacity(0.84),
+                primaryFrameInnerGold: accent.opacity(0.38),
+                companionFrameFill: Color.black.opacity(0.12),
+                companionFrameStroke: Color.white.opacity(0.20),
+                headerTextPrimary: tokens.primaryColor,
+                headerTextSecondary: tokens.secondaryColor,
+                edgeIntraColor: accent.opacity(0.34),
+                edgeCrossTreeColor: signal.opacity(0.46),
+                edgeActiveColor: accent.opacity(0.90),
+                masteredFill: tokens.elevatedColor,
+                masteredBorder: accent,
+                masteredTextPrimary: Color(red: 0.992, green: 0.965, blue: 0.910),
+                masteredTextSecondary: accent.opacity(0.96),
+                inProgressFill: signal,
+                inProgressBorder: Color(red: 1.0, green: 0.89, blue: 0.68),
+                inProgressTextPrimary: Color(red: 0.996, green: 0.976, blue: 0.945),
+                inProgressTextSecondary: Color(red: 1.0, green: 0.92, blue: 0.78),
+                availableWireFill: Color.white.opacity(0.055),
+                availableWireBorder: accent.opacity(0.58),
+                lockedWireFill: Color.white.opacity(0.02),
+                lockedWireBorder: Color.white.opacity(0.24),
+                wireTextPrimary: tokens.primaryColor,
+                wireTextSecondary: tokens.secondaryColor,
+                panelFill: tokens.surfaceColor.opacity(0.94),
+                panelBorder: accent.opacity(0.44)
+            )
+        } else {
+            let lightTokens = YuewenPaletteTokens.resolve(.daylightEmerald)
+            let deepGreen = lightTokens.elevatedColor
+            let antiqueGold = Color(red: 0.722, green: 0.506, blue: 0.145)
+            let vermilion = lightTokens.accentColor
+            let inkMain = lightTokens.primaryColor
+            let inkSub = lightTokens.secondaryColor
+            return TechTreeAtelierPalette(
+                isDarkSurface: false,
+                canvasTint: Color.clear,
+                draftingRuleLine: inkMain.opacity(0.065),
+                draftingMajorRuleLine: antiqueGold.opacity(0.22),
+                concentricRingLine: antiqueGold.opacity(0.30),
+                frontierHorizonStroke: vermilion.opacity(0.76),
+                primaryFrameFill: Color.white.opacity(0.26),
+                primaryFrameOuterGold: antiqueGold.opacity(0.86),
+                primaryFrameInnerGold: deepGreen.opacity(0.34),
+                companionFrameFill: Color.white.opacity(0.14),
+                companionFrameStroke: inkMain.opacity(0.16),
+                headerTextPrimary: inkMain,
+                headerTextSecondary: inkSub,
+                edgeIntraColor: deepGreen.opacity(0.26),
+                edgeCrossTreeColor: vermilion.opacity(0.44),
+                edgeActiveColor: deepGreen.opacity(0.84),
+                masteredFill: deepGreen,
+                masteredBorder: Color(red: 0.855, green: 0.659, blue: 0.290),
+                masteredTextPrimary: Color(red: 0.992, green: 0.965, blue: 0.910),
+                masteredTextSecondary: Color(red: 0.949, green: 0.788, blue: 0.459),
+                inProgressFill: vermilion,
+                inProgressBorder: Color(red: 0.98, green: 0.84, blue: 0.56),
+                inProgressTextPrimary: Color(red: 0.996, green: 0.976, blue: 0.945),
+                inProgressTextSecondary: Color(red: 1.0, green: 0.90, blue: 0.74),
+                availableWireFill: Color.white.opacity(0.58),
+                availableWireBorder: deepGreen.opacity(0.54),
+                lockedWireFill: Color.white.opacity(0.28),
+                lockedWireBorder: inkMain.opacity(0.22),
+                wireTextPrimary: inkMain.opacity(0.94),
+                wireTextSecondary: inkSub.opacity(0.90),
+                panelFill: lightTokens.surfaceColor.opacity(0.96),
+                panelBorder: antiqueGold.opacity(0.46)
+            )
+        }
+    }
+}

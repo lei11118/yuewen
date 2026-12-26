@@ -74,7 +74,13 @@ public struct BackdropSettingsView: View {
 
                     // 1. 严选双色视觉配色方案（深色优先：默认 墨绿 · 暖杏白）
                     YuewenAtelierSectionCard(
-                        title: scope == .home ? "首页硬壳双色配色（深色优先）" : "文内阅读桌面双色配色",
+                        title: {
+                            switch scope {
+                            case .home: return "首页硬壳双色配色（深色优先）"
+                            case .reader: return "文内阅读桌面双色配色"
+                            case .skillTree: return "知识技能树双色配色"
+                            }
+                        }(),
                         badge: "DUOTONE",
                         accentTint: YuewenAtelierTokens.vermilionAmber,
                         padding: 12
@@ -104,7 +110,13 @@ public struct BackdropSettingsView: View {
 
                     // 3. 底布材质与自选照片（首页与文内独立保存）
                     YuewenAtelierSectionCard(
-                        title: scope == .home ? "首页底布与自选映衬" : "文内读桌底布与自选映衬",
+                        title: {
+                            switch scope {
+                            case .home: return "首页底布与自选映衬"
+                            case .reader: return "文内读桌底布与自选映衬"
+                            case .skillTree: return "知识技能树底布与自选映衬"
+                            }
+                        }(),
                         accentTint: YuewenAtelierTokens.vermilionAmber,
                         padding: 12
                     ) {
@@ -134,7 +146,13 @@ public struct BackdropSettingsView: View {
 
                             if model.customBackdropFileName(for: scope) != nil {
                                 HStack {
-                                    Text(scope == .home ? "已应用首页本地自定义照片" : "已应用文内本地自定义照片")
+                                    Text({
+                                        switch scope {
+                                        case .home: return "已应用首页本地自定义照片"
+                                        case .reader: return "已应用文内本地自定义照片"
+                                        case .skillTree: return "已应用技能树本地自定义照片"
+                                        }
+                                    }())
                                         .font(.system(size: 11))
                                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                     Spacer()
@@ -149,7 +167,13 @@ public struct BackdropSettingsView: View {
 
                             let curDensity = model.frostDensity(for: scope)
                             HStack {
-                                Text(scope == .home ? "首页纸纤浓淡" : "文内桌境纸纤浓淡")
+                                Text({
+                                    switch scope {
+                                    case .home: return "首页纸纤浓淡"
+                                    case .reader: return "文内桌境纸纤浓淡"
+                                    case .skillTree: return "技能树纸纤浓淡"
+                                    }
+                                }())
                                     .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
                                     .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 Spacer()

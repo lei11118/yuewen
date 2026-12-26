@@ -35,6 +35,10 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
     public var readerCustomBackdropFileName: String?
     public var readerBackdropFrostDensity: Double
     public var readerPalettePresetRaw: String
+    public var skillTreeBackdropPresetRaw: String?
+    public var skillTreeCustomBackdropFileName: String?
+    public var skillTreeBackdropFrostDensity: Double?
+    public var skillTreePalettePresetRaw: String?
     public var activeDictionaryPackRaw: String
 
     enum CodingKeys: String, CodingKey {
@@ -43,6 +47,7 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         case backdropPresetRaw, customBackdropFileName, backdropFrostDensity, rainIntensity
         case palettePresetRaw, carvedMotifRaw
         case readerBackdropPresetRaw, readerCustomBackdropFileName, readerBackdropFrostDensity, readerPalettePresetRaw
+        case skillTreeBackdropPresetRaw, skillTreeCustomBackdropFileName, skillTreeBackdropFrostDensity, skillTreePalettePresetRaw
         case activeDictionaryPackRaw
     }
 
@@ -63,6 +68,10 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         readerCustomBackdropFileName: String? = nil,
         readerBackdropFrostDensity: Double = 0.72,
         readerPalettePresetRaw: String = YuewenPalettePreset.emeraldApricot.rawValue,
+        skillTreeBackdropPresetRaw: String? = nil,
+        skillTreeCustomBackdropFileName: String? = nil,
+        skillTreeBackdropFrostDensity: Double? = nil,
+        skillTreePalettePresetRaw: String? = nil,
         activeDictionaryPackRaw: String = DictionaryPackKind.general.rawValue
     ) {
         self.engineKindRaw = engineKindRaw
@@ -81,6 +90,10 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
         self.readerCustomBackdropFileName = readerCustomBackdropFileName
         self.readerBackdropFrostDensity = readerBackdropFrostDensity
         self.readerPalettePresetRaw = readerPalettePresetRaw
+        self.skillTreeBackdropPresetRaw = skillTreeBackdropPresetRaw
+        self.skillTreeCustomBackdropFileName = skillTreeCustomBackdropFileName
+        self.skillTreeBackdropFrostDensity = skillTreeBackdropFrostDensity
+        self.skillTreePalettePresetRaw = skillTreePalettePresetRaw
         self.activeDictionaryPackRaw = activeDictionaryPackRaw
     }
 
@@ -111,6 +124,10 @@ public struct StoredBackupPreferences: Codable, Hashable, Sendable {
             ?? backdropFrostDensity
         readerPalettePresetRaw = try c.decodeIfPresent(String.self, forKey: .readerPalettePresetRaw)
             ?? palettePresetRaw
+        skillTreeBackdropPresetRaw = try c.decodeIfPresent(String.self, forKey: .skillTreeBackdropPresetRaw)
+        skillTreeCustomBackdropFileName = try c.decodeIfPresent(String.self, forKey: .skillTreeCustomBackdropFileName)
+        skillTreeBackdropFrostDensity = try c.decodeIfPresent(Double.self, forKey: .skillTreeBackdropFrostDensity)
+        skillTreePalettePresetRaw = try c.decodeIfPresent(String.self, forKey: .skillTreePalettePresetRaw)
         activeDictionaryPackRaw = try c.decodeIfPresent(String.self, forKey: .activeDictionaryPackRaw)
             ?? DictionaryPackKind.general.rawValue
     }

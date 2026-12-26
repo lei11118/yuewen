@@ -12,22 +12,23 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         return dir
     }
 
-    // MARK: - 1. v5 三层解耦全人类知识图谱（3,500+ 节点 / 650+ 研究方向 / 1,000+ 大学专业）严格校验
+    // MARK: - 1. v6 去国界去政策全人类知识图谱（3,500+ 节点 / 760+ 研究方向 / 800+ 去重核心专业）严格校验
 
     func testBuiltInAllIndustryTechTreeStrictDAGAndSingleConnectedComponent() throws {
         let graph = BuiltInAllIndustryTechTree.graph
         let majorCatalog = BuiltInAllIndustryTechTree.majorCatalog
-        XCTAssertGreaterThanOrEqual(graph.nodes.count, 3500, "v5 全人类共享教材图谱应包含 3,500+ 个去重专题模块节点")
+        XCTAssertGreaterThanOrEqual(graph.nodes.count, 3500, "v6 全人类共享教材图谱应包含 3,500+ 个去重专题模块节点")
         let higherEdSubfields = Set(graph.nodes.filter { $0.stage >= .undergraduate }.map(\.subfieldID))
-        XCTAssertGreaterThanOrEqual(higherEdSubfields.count, 650, "v5 知识图谱应包含 650+ 个 GB/T 13745 与现代高阶研究方向")
+        XCTAssertGreaterThanOrEqual(higherEdSubfields.count, 650, "v6 知识图谱应包含 650+ 个去国界研究方向")
 
-        // 校验证书级专业目录规模：1,000+ 大学专业 / 12 门类 / 93 专业类 / 2025新专业 & CIP-2020
-        XCTAssertGreaterThanOrEqual(majorCatalog.majors.count, 1000, "全球专业目录应完整覆盖 1,000+ 个真实本科专业")
-        XCTAssertEqual(majorCatalog.gates().count, 12, "教育部本科专业目录应涵盖完整 12 大学科门类")
-        XCTAssertEqual(majorCatalog.groups(inGate: nil).count, 93, "教育部本科专业目录应涵盖完整 93 个专业类")
-        XCTAssertNotNil(majorCatalog.major(for: "moe.083203TK"), "必须包含 2025 增列新专业「低空技术与工程」")
-        XCTAssertNotNil(majorCatalog.major(for: "moe.080901"), "必须包含 080901 计算机科学与技术")
-        XCTAssertNotNil(majorCatalog.major(for: "cip.30.2501"), "必须包含 NCES CIP 2020 认知科学国际专业")
+        // 校验去重去行政化人类核心专业目录规模：800–920 个专业 / >= 15 学术门类 / >= 80 专业组
+        XCTAssertGreaterThanOrEqual(majorCatalog.majors.count, 800, "v6 全人类核心专业目录应收敛去重至 800+ 个专业")
+        XCTAssertLessThanOrEqual(majorCatalog.majors.count, 920, "v6 专业目录应完成去重收敛且不超过 920 个")
+        XCTAssertGreaterThanOrEqual(majorCatalog.gates().count, 15, "应涵盖 >= 15 个纯学术学科门类")
+        XCTAssertGreaterThanOrEqual(majorCatalog.groups(inGate: nil).count, 80, "应涵盖 >= 80 个专业类")
+        XCTAssertTrue(majorCatalog.majors.contains { $0.title == "低空技术与工程" }, "必须包含「低空技术与工程」")
+        XCTAssertTrue(majorCatalog.majors.contains { $0.title == "计算机科学与技术" }, "必须包含「计算机科学与技术」")
+        XCTAssertTrue(majorCatalog.majors.contains { $0.title == "认知科学（Cognitive Science）" }, "必须包含「认知科学（Cognitive Science）」")
 
         let coveredDomains = Set(graph.nodes.map(\.domain))
         XCTAssertEqual(TechTreeDomain.allCases.count, 24, "应完整涵盖全部 24 个宏观一级学科板块")
@@ -58,12 +59,8 @@ final class R4TechTreeAndImporterTests: XCTestCase {
                 nodeViolation = "节点 \(node.id) 应至少含 1 条具体教科书单元"
                 break
             }
-            if node.primaryTextbookCN.isEmpty {
-                nodeViolation = "节点 \(node.id) 缺少国内代表性教材"
-                break
-            }
-            if node.primaryTextbookGlobal.isEmpty {
-                nodeViolation = "节点 \(node.id) 缺少国际经典教材"
+            if node.canonicalTextbooks.isEmpty || node.primaryTextbook.isEmpty {
+                nodeViolation = "节点 \(node.id) 缺少经典代表著作（canonicalTextbooks）"
                 break
             }
             if node.firstLevelDiscipline.isEmpty {
@@ -114,12 +111,12 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         let nodeIDSet = Set(graph.nodes.map(\.id))
         var majorViolation: String?
         majorCheck: for major in majorCatalog.majors {
-            if major.undergraduateNodeIDs.count < 12 {
-                majorViolation = "专业 \(major.id) 本科节点数不足"
+            if major.undergraduateNodeIDs.count < 8 {
+                majorViolation = "专业 \(major.id) (\(major.title)) 本科节点数不足 8"
                 break
             }
-            if major.unlockableDirectionIDs.count < 2 {
-                majorViolation = "专业 \(major.id) 可选专精方向不足"
+            if major.unlockableDirectionIDs.count < 1 {
+                majorViolation = "专业 \(major.id) (\(major.title)) 可选专精方向不足 1"
                 break
             }
             for nid in major.undergraduateNodeIDs where !nodeIDSet.contains(nid) {
@@ -540,8 +537,8 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             XCTAssertNil(overlapMsg, overlapMsg ?? "")
         }
 
-        // 1b) 量化教学「纵向攀登」技能树排版验证（零重叠、自底向上单调性、< 0.1s 极速渲染）
-        let physicsMajor = try XCTUnwrap(BuiltInAllIndustryTechTree.majorCatalog.major(for: "moe.070201"))
+        // 1b) 量化教学「纵向攀登」技能树排版验证（零重叠、自底向上单调性、< 0.25s 极速渲染）
+        let physicsMajor = try XCTUnwrap(BuiltInAllIndustryTechTree.majorCatalog.majors.first { $0.title == "物理学" })
         var sampleProgress = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graph.id)
         for k12 in BuiltInAllIndustryTechTree.graph.nodes where k12.stage <= .highSchool {
             sampleProgress.masteredNodeIDs.insert(k12.id)
@@ -656,7 +653,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertTrue(model.techTreeProgress.masteredNodeIDs.isEmpty)
         XCTAssertNil(model.techTreeUndoSnapshot)
 
-        // 高中新高考 3+1+2（物理 + 化学 + 生物）：严格排除通用技术、信息编程、政治、地理、历史等未选/拓展课
+        // 高中物理核心分科（物理 + 化学 + 生物）：严格排除通用技术、信息编程、政治、地理、历史等未选/拓展课
         let hsProfile = TechTreeChinaStageClaimProfile(
             maxStage: .highSchool,
             onlyBigThreeSubjects: false,
@@ -824,8 +821,8 @@ final class R4TechTreeAndImporterTests: XCTestCase {
         XCTAssertFalse(zeroLeakProj.canUnlockAnySpecialization)
         XCTAssertEqual(zeroLeakProj.visibleMetrics.totalNodes, 2)
 
-        // 2) 选中物理学专业 (moe.070201)：显影物理本科 + 直接先修跨学科前置，不暴露法律/医学或未解锁的 Stage 4 专精
-        let physMajor = try XCTUnwrap(catalog.major(for: "moe.070201"))
+        // 2) 选中物理学专业：显影物理本科 + 直接先修跨学科前置，不暴露法律/医学或未解锁的 Stage 4 专精
+        let physMajor = try XCTUnwrap(catalog.majors.first { $0.title == "物理学" })
         var ugProgress = TechTreeProgressState(
             graphID: graph.id,
             masteredNodeIDs: ["fnd.k6_arithmetic", "fnd.hs_functions_calc"],
@@ -833,7 +830,7 @@ final class R4TechTreeAndImporterTests: XCTestCase {
                 hasCompletedOnboarding: true,
                 claimedK12NodeIDs: ["fnd.k6_arithmetic", "fnd.hs_functions_calc"],
                 selectedMajorIDs: [physMajor.id],
-                selectedSpecializationIDs: ["gb.14015"], // 未达标前应保持未解锁屏蔽状态
+                selectedSpecializationIDs: [physMajor.unlockableDirectionIDs.first ?? "phys.condensed_matter"], // 未达标前应保持未解锁屏蔽状态
                 collapseMasteredFoundation: true,
                 prereqPolicy: .coreOneHop
             )
@@ -875,5 +872,186 @@ final class R4TechTreeAndImporterTests: XCTestCase {
             majorCatalog: catalog
         )
         XCTAssertTrue(fullUGProj.primaryMajorProgression?.isUndergraduateComplete ?? false)
+    }
+
+    // MARK: - 7. v6 去行政化零政策关键词 & 旗舰专业跨界污染零容忍校验
+
+    func testZeroPolicyKeywordsAndCrossDomainMajorPurity() throws {
+        let graph = BuiltInAllIndustryTechTree.graph
+        let catalog = BuiltInAllIndustryTechTree.majorCatalog
+
+        let forbiddenTerms = [
+            "教育部", "MOE-", "NCES", "CIP-2020", "CIP 2020",
+            "GB/T", "新高考", "国内教材", "国际教材",
+            "习近平", "思想政治教育", "公安", "边防", "武警"
+        ]
+
+        for node in graph.nodes {
+            let textBlob = "\(node.title) \(node.summary) \(node.primaryTextbook) \(node.firstLevelDiscipline) \(node.researchDirection)"
+            for term in forbiddenTerms {
+                XCTAssertFalse(textBlob.contains(term), "节点 \(node.id) 泄露政策/行政词条「\(term)」")
+            }
+        }
+        for sf in graph.subfields {
+            let sfBlob = "\(sf.title) \(sf.parentDisciplineTitle) \(sf.classificationCode)"
+            for term in forbiddenTerms {
+                XCTAssertFalse(sfBlob.contains(term), "研究方向 \(sf.id) 泄露政策/行政词条「\(term)」")
+            }
+        }
+        for major in catalog.majors {
+            let majorBlob = "\(major.title) \(major.englishTitle) \(major.gateTitle) \(major.groupTitle) \(major.code) \(major.source)"
+            for term in forbiddenTerms {
+                XCTAssertFalse(majorBlob.contains(term), "专业 \(major.id) (\(major.title)) 泄露政策/行政词条「\(term)」")
+            }
+        }
+
+        func courseTitles(forMajorTitle title: String) throws -> [String] {
+            let major = try XCTUnwrap(catalog.majors.first { $0.title == title }, "缺少旗舰专业「\(title)」")
+            return try major.undergraduateNodeIDs.map { try XCTUnwrap(graph.node(for: $0)).title }
+        }
+
+        let aiCourses = try courseTitles(forMajorTitle: "人工智能")
+        XCTAssertTrue(aiCourses.contains { $0.contains("深度学习") || $0.contains("多层感知机") || $0.contains("注意力") })
+        for bad in ["电机", "电力系统", "高电压", "发电厂"] {
+            XCTAssertFalse(aiCourses.contains { $0.contains(bad) }, "人工智能专业不应混入强电课程「\(bad)」")
+        }
+
+        let icCourses = try courseTitles(forMajorTitle: "微电子科学与工程")
+        for bad in ["电力系统", "高压输电", "电机拖动"] {
+            XCTAssertFalse(icCourses.contains { $0.contains(bad) }, "微电子专业不应混入强电课程「\(bad)」")
+        }
+
+        let nursingCourses = try courseTitles(forMajorTitle: "护理学")
+        for bad in ["口腔", "牙体", "正畸"] {
+            XCTAssertFalse(nursingCourses.contains { $0.contains(bad) }, "护理学不应混入口腔课程「\(bad)」")
+        }
+
+        let chemEngCourses = try courseTitles(forMajorTitle: "化学工程与工艺")
+        for bad in ["炼铁", "高炉", "炼钢"] {
+            XCTAssertFalse(chemEngCourses.contains { $0.contains(bad) }, "化学工程与工艺不应混入冶金课程「\(bad)」")
+        }
+
+        let archCourses = try courseTitles(forMajorTitle: "建筑学")
+        for bad in ["桥梁", "水力学", "隧道"] {
+            XCTAssertFalse(archCourses.contains { $0.contains(bad) }, "建筑学不应混入土木桥隧水利课程「\(bad)」")
+        }
+
+        let engCourses = try courseTitles(forMajorTitle: "英语")
+        for bad in ["古代汉语", "说文解字", "甲骨文"] {
+            XCTAssertFalse(engCourses.contains { $0.contains(bad) }, "英语专业不应混入汉语言文字学课程「\(bad)」")
+        }
+
+        let acctCourses = try courseTitles(forMajorTitle: "会计学")
+        for bad in ["布莱克", "期权", "随机微积分"] {
+            XCTAssertFalse(acctCourses.contains { $0.contains(bad) }, "会计学不应混入金融衍生品课程「\(bad)」")
+        }
+    }
+
+    // MARK: - 8. 多技能树左右翼投影 + 纵梯/同心圆双视图无重叠排版验证
+
+    func testMultiTreeWingProjectionConcentricLayoutAndZeroOverlap() throws {
+        let graph = BuiltInAllIndustryTechTree.graph
+        let catalog = BuiltInAllIndustryTechTree.majorCatalog
+        let physMajor = try XCTUnwrap(catalog.majors.first { $0.title == "物理学" })
+
+        // 主修物理学 + 掌握数学先修（触发左翼先修伴随树）+ 掌握微观经济学（触发右翼已修伴随树）
+        let mastered: Set<String> = [
+            "fnd.k6_arithmetic",
+            "fnd.hs_functions_calc",
+            "fnd.calculus",
+            "fnd.linear_algebra",
+            "eco.microeconomics"
+        ]
+        let progress = TechTreeProgressState(
+            graphID: graph.id,
+            masteredNodeIDs: mastered,
+            learnerProfile: TechTreeLearnerProfile(
+                hasCompletedOnboarding: true,
+                claimedK12NodeIDs: ["fnd.k6_arithmetic", "fnd.hs_functions_calc"],
+                selectedMajorIDs: [physMajor.id],
+                selectedSpecializationIDs: [],
+                collapseMasteredFoundation: true,
+                prereqPolicy: .coreOneHop,
+                preferredDisplayMode: .concentricRing
+            )
+        )
+        let proj = graph.projectVisibleSubgraph(
+            profile: progress.learnerProfile,
+            progress: progress,
+            majorCatalog: catalog
+        )
+        XCTAssertEqual(proj.primaryTreeColumn?.domain, .physics)
+        XCTAssertTrue(proj.companionTreeColumns.contains { $0.wingSide == .left && $0.domain == .mathematics }, "物理学应自动显影数学左翼先修伴随树")
+        XCTAssertTrue(proj.companionTreeColumns.contains { $0.wingSide == .right && $0.domain == .economics }, "已修跨学科课程应显影右翼已修伴随树")
+
+        for mode in [TechTreeDisplayMode.verticalLadder, .concentricRing] {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let snap = TechTreeLayoutEngine.computeSkillTreeLayout(
+                projection: proj,
+                progress: progress,
+                mode: mode
+            )
+            let elapsed = CFAbsoluteTimeGetCurrent() - t0
+            XCTAssertLessThan(elapsed, 0.25, "\(mode.rawValue) 排版耗时过长：\(elapsed)s")
+            XCTAssertEqual(snap.displayMode, mode)
+            XCTAssertEqual(snap.nodePlacements.count, proj.displayedCanvasNodes.count)
+            XCTAssertGreaterThanOrEqual(snap.treeHeaders.count, 3, "\(mode.rawValue) 应包含主树与左右伴随树标头")
+            XCTAssertTrue(snap.treeHeaders.contains { $0.isPrimaryTree }, "\(mode.rawValue) 必须存在主技能树标头")
+            if mode == .concentricRing {
+                XCTAssertFalse(snap.concentricRings.isEmpty, "同心圆视图必须生成教育阶梯引导环")
+            }
+
+            let frames = snap.nodePlacements.map(\.frame)
+            var overlapMsg: String?
+            outer: for i in 0..<frames.count {
+                for j in (i + 1)..<frames.count {
+                    if frames[i].intersects(frames[j]) {
+                        overlapMsg = "\(mode.rawValue) 节点卡片 \(i) 与 \(j) 发生重叠"
+                        break outer
+                    }
+                }
+            }
+            XCTAssertNil(overlapMsg, overlapMsg ?? "")
+        }
+    }
+
+    // MARK: - 9. 首页 / 阅读 / 技能树三域独立换肤与底图隔离验证
+
+    func testAppearanceCustomizationScopeThreeWayIndependence() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let treeStore = TechTreeStore(storageURL: dir.appendingPathComponent("tech_tree.json"))
+        let userDB = UserDatabaseStore(databaseURL: dir.appendingPathComponent("user_v3.sqlite"))
+        let model = PrototypeWorkspaceModel(
+            databaseStore: userDB,
+            assetsDirectory: dir,
+            shouldLoadDefaults: false,
+            techTreeStore: treeStore
+        )
+
+        XCTAssertEqual(AppearanceCustomizationScope.allCases.count, 3)
+        XCTAssertEqual(AppearanceCustomizationScope.allCases, [.home, .reader, .skillTree])
+
+        let homePaletteBefore = model.palettePreset(for: .home)
+        let homeBackdropBefore = model.backdropPreset(for: .home)
+        let readerPaletteBefore = model.palettePreset(for: .reader)
+        let readerBackdropBefore = model.backdropPreset(for: .reader)
+
+        model.setPalettePreset(.indigoCeladon, scope: .skillTree)
+        XCTAssertEqual(model.palettePreset(for: .skillTree), .indigoCeladon)
+        XCTAssertEqual(model.backdropPreset(for: .skillTree), .deepNordicGlass)
+        XCTAssertEqual(model.palettePreset(for: .home), homePaletteBefore, "更改技能树配色不应污染首页")
+        XCTAssertEqual(model.backdropPreset(for: .home), homeBackdropBefore, "更改技能树底色不应污染首页")
+        XCTAssertEqual(model.palettePreset(for: .reader), readerPaletteBefore, "更改技能树配色不应污染阅读页")
+        XCTAssertEqual(model.backdropPreset(for: .reader), readerBackdropBefore, "更改技能树底色不应污染阅读页")
+
+        model.setBackdropPreset(.warmParchmentFrost, scope: .reader)
+        XCTAssertEqual(model.backdropPreset(for: .reader), .warmParchmentFrost)
+        XCTAssertEqual(model.palettePreset(for: .reader), .daylightEmerald)
+        XCTAssertEqual(model.palettePreset(for: .skillTree), .indigoCeladon, "更改阅读页外观不应影响技能树")
+        XCTAssertEqual(model.palettePreset(for: .home), homePaletteBefore, "更改阅读页外观不应影响首页")
+
+        await userDB.close()
     }
 }

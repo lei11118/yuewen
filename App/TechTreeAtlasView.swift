@@ -11,6 +11,15 @@ public struct TechTreeAtlasView: View {
     @State private var focusTargetPoint: CGPoint?
     @State private var isEditingProfile: Bool = false
     @State private var isShowingSpecPicker: Bool = false
+    @State private var isShowingBackdropSettings: Bool = false
+    @State private var focusedTreeID: String?
+
+    private var atelierPalette: TechTreeAtelierPalette {
+        TechTreeAtelierPalette.resolve(
+            palette: model.skillTreePalettePreset,
+            backdrop: model.skillTreeBackdropPreset
+        )
+    }
 
     public init(
         model: PrototypeWorkspaceModel,
@@ -56,12 +65,37 @@ public struct TechTreeAtlasView: View {
     private var layoutStateKey: String {
         let p = model.techTreeProgress
         let lp = p.learnerProfile
-        return "\(activeGraph.id)|\(lp.hasCompletedOnboarding)|\(lp.selectedMajorIDs.joined(separator: ","))|\(lp.selectedSpecializationIDs.joined(separator: ","))|\(lp.collapseMasteredFoundation)|\(p.masteredNodeIDs.count)|\(p.inProgressNodeIDs.count)|\(p.completedUnitIDsByNode.count)"
+        return "\(activeGraph.id)|\(model.isTechTreeLoaded)|\(lp.hasCompletedOnboarding)|\(lp.selectedMajorIDs.joined(separator: ","))|\(lp.selectedSpecializationIDs.joined(separator: ","))|\(lp.collapseMasteredFoundation)|\(lp.preferredDisplayMode.rawValue)|\(p.masteredNodeIDs.count)|\(p.inProgressNodeIDs.count)|\(p.completedUnitIDsByNode.count)"
     }
 
     public var body: some View {
         ZStack {
-            if shouldShowOnboarding {
+            FrostedBackdropCanvas(
+                preset: model.skillTreeBackdropPreset,
+                palettePreset: model.skillTreePalettePreset,
+                customImageURL: model.customBackdropImageURL(for: .skillTree),
+                customImageToken: model.skillTreeCustomBackdropVersionToken,
+                frostDensity: model.skillTreeBackdropFrostDensity,
+                rainIntensity: 0,
+                isPaused: true
+            )
+            .ignoresSafeArea()
+
+            if !model.isTechTreeLoaded && model.techTreeGraphs.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(atelierPalette.masteredBorder)
+                    Text("正在装入人类知识技能图谱…")
+                        .font(YuewenFonts.displaySerif(size: 15, bold: true))
+                        .foregroundStyle(atelierPalette.headerTextPrimary)
+                }
+                .padding(24)
+                .background(
+                    ArchitecturalChamferShape(uniform: 8)
+                        .fill(atelierPalette.panelFill)
+                        .overlay(ArchitecturalChamferShape(uniform: 8).strokeBorder(atelierPalette.panelBorder, lineWidth: 1.0))
+                )
+            } else if shouldShowOnboarding {
                 TechTreeOnboardingView(
                     graph: activeGraph,
                     majorCatalog: model.techTreeMajorCatalog,
@@ -81,8 +115,23 @@ public struct TechTreeAtlasView: View {
                         }
                     }
                 )
+                .environment(\.colorScheme, .light)
             } else {
                 skillTreeWorkspaceView
+            }
+
+            if isShowingBackdropSettings {
+                BackdropSettingsView(
+                    model: model,
+                    initialScope: .skillTree,
+                    onOpenBackupSettings: {
+                        isShowingBackdropSettings = false
+                        onClose?()
+                        model.isBackupSettingsOpen = true
+                    },
+                    onClose: { isShowingBackdropSettings = false }
+                )
+                .zIndex(35)
             }
 
             if let ribbon = model.activeBreakthroughRibbon, model.activeBreakthroughCeremony == nil {
@@ -100,11 +149,19 @@ public struct TechTreeAtlasView: View {
                     .zIndex(40)
             }
         }
-        .environment(\.colorScheme, .light)
+        .preferredColorScheme(atelierPalette.isDarkSurface ? .dark : .light)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("techtree.atlas")
-        .onAppear {
+        .task {
+            if !model.isTechTreeLoaded {
+                await model.loadTechTreeStateAsync()
+            }
             rebuildSnapshotAndFocusFrontier()
+        }
+        .onAppear {
+            if model.isTechTreeLoaded || !model.techTreeGraphs.isEmpty {
+                rebuildSnapshotAndFocusFrontier()
+            }
         }
         .onChange(of: layoutStateKey) { _, _ in
             rebuildSnapshot()
@@ -127,13 +184,22 @@ public struct TechTreeAtlasView: View {
         }
     }
 
-    // MARK: - 主工作区：极简顶部状态栏 + 纵向攀登画布 + 右侧极简教学抽屉
+    // MARK: - 主工作区：星历铜版顶栏 + 多树对称画布 + 伴随树聚焦胶囊栏 + 节点详情抽屉
 
     @ViewBuilder
     private var skillTreeWorkspaceView: some View {
         VStack(spacing: 0) {
             topStatusBar
-            Divider().background(YuewenTheme.PaperLedger.inkSecondary.opacity(0.24))
+            Rectangle()
+                .fill(atelierPalette.primaryFrameInnerGold)
+                .frame(height: 0.9)
+
+            if projection.orderedTreeColumns.count > 1 {
+                companionFocusStrip
+                Rectangle()
+                    .fill(atelierPalette.draftingRuleLine)
+                    .frame(height: 0.7)
+            }
 
             ZStack(alignment: .trailing) {
                 if projection.visibleNodes.isEmpty {
@@ -146,7 +212,8 @@ public struct TechTreeAtlasView: View {
                         progress: model.techTreeProgress,
                         selectedNodeID: selectedNodeID,
                         focusToken: focusToken,
-                        focusTargetPoint: focusTargetPoint,
+                        focusTargetPoint: focusTargetPoint ?? skillTreeSnapshot.suggestedFocusPoint,
+                        atelierPalette: atelierPalette,
                         onSelectNode: { id in
                             withAnimation(YuewenMotion.snappyTap) {
                                 selectedNodeID = id
@@ -162,18 +229,78 @@ public struct TechTreeAtlasView: View {
                         },
                         onTapPromotionGate: {
                             isShowingSpecPicker = true
+                        },
+                        onFocusTree: { header in
+                            focusedTreeID = header.id
                         }
                     )
                 }
 
                 if let node = selectedNode {
                     nodeInspectorDrawer(node)
+                        .environment(\.colorScheme, .light)
                         .padding(14)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
         }
-        .background(YuewenTheme.PaperLedger.paperBase)
+    }
+
+    @ViewBuilder
+    private var companionFocusStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text("多树星域镜头：")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(atelierPalette.headerTextSecondary)
+
+                ForEach(projection.orderedTreeColumns) { col in
+                    let isPrimary = col.role == .primaryMajor
+                    let isFocused = (focusedTreeID ?? projection.primaryTreeColumn?.id) == col.id
+                    let roleLabel: String = switch col.role {
+                    case .primaryMajor: "主树"
+                    case .prerequisiteWing: "左先修"
+                    case .learnedWing: "右已修"
+                    }
+                    Button {
+                        if let header = skillTreeSnapshot.treeHeaders.first(where: { $0.id == col.id }) {
+                            focusedTreeID = header.id
+                            focusTargetPoint = header.focusPoint
+                            focusToken += 1
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(roleLabel)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(isPrimary ? atelierPalette.masteredTextSecondary : atelierPalette.headerTextSecondary)
+                            Text(col.title)
+                                .font(YuewenFonts.humanistUI(size: 11.5, weight: isPrimary ? .bold : .semibold))
+                                .foregroundStyle(isPrimary ? atelierPalette.masteredTextPrimary : atelierPalette.headerTextPrimary)
+                            Text("\(col.masteredCount)/\(col.totalCount)")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(isPrimary ? atelierPalette.masteredTextSecondary : atelierPalette.headerTextSecondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            ArchitecturalChamferShape(uniform: 4)
+                                .fill(isPrimary ? atelierPalette.masteredFill.opacity(0.92) : atelierPalette.panelFill)
+                                .overlay(
+                                    ArchitecturalChamferShape(uniform: 4).strokeBorder(
+                                        isFocused ? atelierPalette.primaryFrameOuterGold : atelierPalette.panelBorder.opacity(0.65),
+                                        lineWidth: isFocused ? 1.3 : 0.8
+                                    )
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("techtree.companionPill.\(col.id)")
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 6)
+        }
+        .background(atelierPalette.panelFill.opacity(0.75))
     }
 
     @ViewBuilder
@@ -182,8 +309,9 @@ public struct TechTreeAtlasView: View {
         let pct = vm.totalNodes > 0 ? Int((Double(vm.masteredNodes) / Double(vm.totalNodes) * 100).rounded()) : 0
         let primaryMajor = projection.primaryMajorProgression?.major
         let specCount = model.techTreeProgress.learnerProfile.selectedSpecializationIDs.count
+        let currentMode = model.techTreeProgress.learnerProfile.preferredDisplayMode
 
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button {
                 onClose?()
             } label: {
@@ -191,15 +319,15 @@ public struct TechTreeAtlasView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 12, weight: .bold))
                     Text("返回")
-                        .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
+                        .font(YuewenFonts.humanistUI(size: 12, weight: .semibold))
                 }
-                .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                .foregroundStyle(atelierPalette.headerTextPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(
                     ArchitecturalChamferShape(uniform: 4)
-                        .fill(YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.85))
-                        .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.2), lineWidth: 0.9))
+                        .fill(atelierPalette.panelFill)
+                        .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(atelierPalette.panelBorder, lineWidth: 0.9))
                 )
             }
             .buttonStyle(.plain)
@@ -208,58 +336,91 @@ public struct TechTreeAtlasView: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(primaryMajor?.title ?? "个人已掌握技能树")
-                        .font(YuewenFonts.displaySerif(size: 16, bold: true))
-                        .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                        .font(YuewenFonts.displaySerif(size: 15.5, bold: true))
+                        .foregroundStyle(atelierPalette.headerTextPrimary)
                         .lineLimit(1)
 
                     if let primaryMajor {
-                        Text(specCount > 0 ? "专精深造 (\(specCount))" : "大学专业 · \(primaryMajor.gateTitle)")
+                        Text(specCount > 0 ? "专精深造 (\(specCount))" : primaryMajor.gateTitle)
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(YuewenTheme.PaperLedger.paperBase)
+                            .foregroundStyle(atelierPalette.masteredTextPrimary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(specCount > 0 ? YuewenTheme.PaperLedger.marginOrangeRule : YuewenTheme.PaperLedger.spineLeather))
+                            .background(Capsule().fill(specCount > 0 ? atelierPalette.inProgressFill : atelierPalette.masteredFill))
                     }
                 }
-                Text("仅显现已掌握、当前所选专业/专精及其先修前置")
+                Text("主技能树居中鎏金框 · 左右对称伴随先修与已修分支")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
+                    .foregroundStyle(atelierPalette.headerTextSecondary)
+                    .lineLimit(1)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             // 量化学习进度条
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("本阶进度 \(vm.masteredNodes)/\(vm.totalNodes) 门（\(pct)%）")
+                        Text("\(vm.masteredNodes)/\(vm.totalNodes) 门（\(pct)%）")
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
+                            .foregroundStyle(atelierPalette.headerTextPrimary)
                         Text("· \(vm.completedKnowledgeUnits)/\(vm.totalKnowledgeUnits) 单元 · \(vm.completedHours)h")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
+                            .foregroundStyle(atelierPalette.headerTextSecondary)
                     }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Rectangle()
-                                .fill(YuewenTheme.PaperLedger.inkPrimary.opacity(0.12))
+                                .fill(atelierPalette.headerTextSecondary.opacity(0.22))
                             Rectangle()
-                                .fill(YuewenTheme.PaperLedger.spineOrangeBand)
+                                .fill(atelierPalette.inProgressFill)
                                 .frame(width: vm.totalNodes > 0 ? geo.size.width * min(1.0, Double(vm.masteredNodes) / Double(vm.totalNodes)) : 0)
                         }
                     }
-                    .frame(minWidth: 100, maxWidth: 180, minHeight: 4, maxHeight: 4)
+                    .frame(minWidth: 96, maxWidth: 160, minHeight: 4, maxHeight: 4)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
             .background(
                 ArchitecturalChamferShape(uniform: 4)
-                    .fill(Color.white.opacity(0.72))
-                    .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(YuewenTheme.PaperLedger.ruledInkLine, lineWidth: 0.9))
+                    .fill(atelierPalette.panelFill)
+                    .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(atelierPalette.panelBorder, lineWidth: 0.9))
             )
 
-            Spacer(minLength: 8)
+            // 纵梯 / 同心圆 双视图切换器
+            HStack(spacing: 3) {
+                ForEach(TechTreeDisplayMode.allCases) { mode in
+                    let isOn = currentMode == mode
+                    Button {
+                        model.setTechTreeDisplayMode(mode)
+                        rebuildSnapshotAndFocusFrontier()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.symbolName)
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(mode == .verticalLadder ? "纵梯" : "同心圆")
+                                .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
+                        }
+                        .foregroundStyle(isOn ? atelierPalette.masteredTextPrimary : atelierPalette.headerTextSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            ArchitecturalChamferShape(uniform: 3)
+                                .fill(isOn ? atelierPalette.masteredFill : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("techtree.displayMode.\(mode.rawValue)")
+                }
+            }
+            .padding(3)
+            .background(
+                ArchitecturalChamferShape(uniform: 4)
+                    .fill(atelierPalette.panelFill)
+                    .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(atelierPalette.panelBorder, lineWidth: 0.9))
+            )
 
             if let frontier = nextFrontierNode {
                 Button {
@@ -273,14 +434,14 @@ public struct TechTreeAtlasView: View {
                         Image(systemName: "flame.fill")
                             .font(.system(size: 11, weight: .bold))
                         Text("下一关")
-                            .font(YuewenFonts.humanistUI(size: 11.5, weight: .bold))
+                            .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
                     }
-                    .foregroundStyle(YuewenTheme.PaperLedger.paperBase)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6.5)
+                    .foregroundStyle(atelierPalette.inProgressTextPrimary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
                     .background(
                         ArchitecturalChamferShape(uniform: 4)
-                            .fill(YuewenTheme.PaperLedger.marginOrangeRule)
+                            .fill(atelierPalette.inProgressFill)
                     )
                 }
                 .buttonStyle(.plain)
@@ -296,16 +457,16 @@ public struct TechTreeAtlasView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "scope")
                         .font(.system(size: 11, weight: .bold))
-                    Text("定位前线")
-                        .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
+                    Text("前线")
+                        .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6.5)
+                .foregroundStyle(atelierPalette.headerTextPrimary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
                 .background(
                     ArchitecturalChamferShape(uniform: 4)
-                        .fill(YuewenTheme.PaperLedger.paperBase)
-                        .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(YuewenTheme.PaperLedger.inkPrimary.opacity(0.24), lineWidth: 0.9))
+                        .fill(atelierPalette.panelFill)
+                        .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(atelierPalette.panelBorder, lineWidth: 0.9))
                 )
             }
             .buttonStyle(.plain)
@@ -314,20 +475,44 @@ public struct TechTreeAtlasView: View {
             .accessibilityIdentifier("techtree.focusFrontierBtn")
 
             Button {
+                isShowingBackdropSettings = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "paintpalette")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("外观")
+                        .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(atelierPalette.headerTextPrimary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    ArchitecturalChamferShape(uniform: 4)
+                        .fill(atelierPalette.panelFill)
+                        .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(atelierPalette.panelBorder, lineWidth: 0.9))
+                )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+            .accessibilityIdentifier("techtree.appearanceBtn")
+
+            Button {
                 isEditingProfile = true
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11, weight: .bold))
                     Text("选课与专业")
-                        .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
+                        .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(YuewenTheme.PaperLedger.paperBase)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6.5)
+                .foregroundStyle(atelierPalette.masteredTextPrimary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
                 .background(
                     ArchitecturalChamferShape(uniform: 4)
-                        .fill(YuewenTheme.PaperLedger.spineLeather)
+                        .fill(atelierPalette.masteredFill)
+                        .overlay(ArchitecturalChamferShape(uniform: 4).strokeBorder(atelierPalette.primaryFrameOuterGold, lineWidth: 0.9))
                 )
             }
             .buttonStyle(.plain)
@@ -335,9 +520,9 @@ public struct TechTreeAtlasView: View {
             .layoutPriority(1)
             .accessibilityIdentifier("techtree.editProfileBtn")
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
-        .background(YuewenTheme.PaperLedger.paperUnderSheet.opacity(0.5))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(atelierPalette.panelFill.opacity(0.92))
     }
 
     @ViewBuilder
@@ -345,30 +530,37 @@ public struct TechTreeAtlasView: View {
         VStack(spacing: 14) {
             Image(systemName: "leaf.circle")
                 .font(.system(size: 38))
-                .foregroundStyle(YuewenTheme.PaperLedger.spineLeather)
+                .foregroundStyle(atelierPalette.masteredBorder)
             Text("当前技能树尚未开启任何课程")
                 .font(YuewenFonts.displaySerif(size: 18, bold: true))
-                .foregroundStyle(YuewenTheme.PaperLedger.inkPrimary)
-            Text("未选专业时，画布严格不提前泄露未掌握内容。请勾选已修过的中小学基础课程，或选定大学专业开启你的成长阶梯。")
+                .foregroundStyle(atelierPalette.headerTextPrimary)
+            Text("未选专业时，画布严格不提前泄露未掌握内容。请勾选已修过的基础通识课程，或选定专业开启你的成长阶梯。")
                 .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
-                .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
+                .foregroundStyle(atelierPalette.headerTextSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
             Button {
                 isEditingProfile = true
             } label: {
-                Text("勾选基础课 / 选择大学专业")
+                Text("勾选基础课 / 选择专业")
                     .font(YuewenFonts.humanistUI(size: 13, weight: .bold))
-                    .foregroundStyle(YuewenTheme.PaperLedger.paperBase)
+                    .foregroundStyle(atelierPalette.masteredTextPrimary)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
                     .background(
                         ArchitecturalChamferShape(uniform: 5)
-                            .fill(YuewenTheme.PaperLedger.spineLeather)
+                            .fill(atelierPalette.masteredFill)
+                            .overlay(ArchitecturalChamferShape(uniform: 5).strokeBorder(atelierPalette.primaryFrameOuterGold, lineWidth: 1.0))
                     )
             }
             .buttonStyle(.plain)
         }
+        .padding(28)
+        .background(
+            ArchitecturalChamferShape(uniform: 8)
+                .fill(atelierPalette.panelFill)
+                .overlay(ArchitecturalChamferShape(uniform: 8).strokeBorder(atelierPalette.panelBorder, lineWidth: 1.0))
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -453,7 +645,7 @@ public struct TechTreeAtlasView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     // 权威教材出处与预计学时
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("教科书与参考体系")
+                        Text("经典代表著作")
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(YuewenTheme.PaperLedger.inkSecondary)
                         Text(node.primaryTextbook)
@@ -749,14 +941,16 @@ public struct TechTreeAtlasView: View {
     private func rebuildSnapshot() {
         skillTreeSnapshot = TechTreeLayoutEngine.computeSkillTreeLayout(
             projection: projection,
-            progress: model.techTreeProgress
+            progress: model.techTreeProgress,
+            mode: model.techTreeProgress.learnerProfile.preferredDisplayMode
         )
     }
 
     private func rebuildSnapshotAndFocusFrontier() {
         let snap = TechTreeLayoutEngine.computeSkillTreeLayout(
             projection: projection,
-            progress: model.techTreeProgress
+            progress: model.techTreeProgress,
+            mode: model.techTreeProgress.learnerProfile.preferredDisplayMode
         )
         skillTreeSnapshot = snap
         focusTargetPoint = snap.suggestedFocusPoint

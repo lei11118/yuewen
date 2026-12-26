@@ -38,10 +38,7 @@ public struct BuiltInTechTreeStatistics: Equatable, Hashable, Sendable {
     }
 }
 
-/// 人类可授全学科知识星云 v4（从 `Fixtures/yuewen_knowledge_universe_v4.json` 解码加载，内置应急兜底）。
-/// - 统筹 OpenAlex 252 分支 × GB/T 13745 学科谱系，划分为 24 大学科星域 × 186 研究子分支 × 2,000+ 教科书专题模块；
-/// - 消除“课程恒星 + 卫星豆”二元分裂，画布全部采用统一教科书专题节点；
-/// - 严格保留国内 K-12 统考主科、选考文化科与素养拓展闭包；
+/// 人类可授全学科知识图谱 v6（从 `Fixtures/yuewen_knowledge_universe_v6.json` 异步/懒加载解码，去政策化全学科覆盖）。
 /// - 100% 通过 `TechTreeGraph.validateDAG(mode: .builtInStrict)` 与单一弱连通分量校验。
 public enum BuiltInAllIndustryTechTree: Sendable {
     public static let graphID = "yuewen.builtin.all_industry.v1"
@@ -59,6 +56,14 @@ public enum BuiltInAllIndustryTechTree: Sendable {
     public static let graph: TechTreeGraph = buildGraph()
     public static let majorCatalog: TechTreeMajorCatalog = loadMajorCatalog()
 
+    /// 异步在后台线程预热全量图谱与专业目录（利用 Swift 线程安全 static 一次性初始化，避免阻塞主线程 7MB JSON 解码）。
+    public static func preloadAsync() async {
+        await Task.detached(priority: .userInitiated) {
+            _ = graph
+            _ = majorCatalog
+        }.value
+    }
+
     public static func buildGraph() -> TechTreeGraph {
         if let payload = loadBundledCatalogPayload(), !payload.nodes.isEmpty {
             let totalUnits = payload.nodes.reduce(0) { $0 + $1.resolvedKnowledgeUnits.count }
@@ -70,10 +75,10 @@ public enum BuiltInAllIndustryTechTree: Sendable {
             let activeDisciplines = Set(payload.nodes.map(\.domain)).count
             return TechTreeGraph(
                 id: graphID,
-                title: payload.title ?? "人类全学科教科书与专业技能树",
-                subtitle: payload.subtitle ?? "\(activeDisciplines) 学科门域 · \(max(1, activeSubfields)) 研究方向 · \(payload.nodes.count) 专题模块 / \(totalUnits) 教材单元",
-                sourceFormat: "builtin_catalog_v5",
-                revision: max(5, payload.revision ?? 5),
+                title: payload.title ?? "人类知识与学科演进技能树图谱",
+                subtitle: payload.subtitle ?? "\(activeDisciplines) 学科领域 · \(max(1, activeSubfields)) 研究分支 · \(payload.nodes.count) 专题模块 / \(totalUnits) 教材单元",
+                sourceFormat: "builtin_catalog_v6",
+                revision: max(6, payload.revision ?? 6),
                 nodes: payload.nodes,
                 subfields: subfields,
                 createdAt: Date(timeIntervalSince1970: 1_735_689_600)
@@ -82,7 +87,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
         return TechTreeGraph(
             id: graphID,
             title: "人类全学科教科书与专业技能树（最小应急回退）",
-            subtitle: "未能定位 yuewen_knowledge_universe_v5.json 时启用应急锚点图谱",
+            subtitle: "未能定位 yuewen_knowledge_universe_v6.json 时启用应急锚点图谱",
             sourceFormat: "built-in-fallback",
             revision: 1,
             nodes: emergencyFallbackNodes(),
@@ -91,7 +96,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
     }
 
     public static func loadMajorCatalog() -> TechTreeMajorCatalog {
-        for url in candidateResourceURLs(name: "yuewen_major_catalog_v5", ext: "json") {
+        for url in candidateResourceURLs(name: "yuewen_major_catalog_v6", ext: "json") {
             guard FileManager.default.fileExists(atPath: url.path),
                   let data = try? Data(contentsOf: url) else {
                 continue
@@ -147,7 +152,7 @@ public enum BuiltInAllIndustryTechTree: Sendable {
     }
 
     private static func loadBundledCatalogPayload() -> CloudCatalogPayload? {
-        for url in candidateResourceURLs(name: "yuewen_knowledge_universe_v5", ext: "json") {
+        for url in candidateResourceURLs(name: "yuewen_knowledge_universe_v6", ext: "json") {
             guard FileManager.default.fileExists(atPath: url.path),
                   let data = try? Data(contentsOf: url) else {
                 continue
@@ -203,11 +208,11 @@ public enum BuiltInAllIndustryTechTree: Sendable {
                 tier: .literacy,
                 stage: .elementary,
                 subjectTag: "数学",
-                disciplineCode: "K12-MATH",
+                disciplineCode: "",
                 firstLevelDiscipline: "数学",
-                researchDirection: "小学基础 · 义务教育课程",
-                primaryTextbookCN: "人教版《小学数学》1–4年级",
-                primaryTextbookGlobal: "Singapore Primary Math 1–4",
+                researchDirection: "基础数理与运算几何启蒙",
+                primaryTextbookCN: "Singapore Primary Math 1–4 / 《小学数学思维与算理图谱》",
+                primaryTextbookGlobal: "",
                 curriculumRole: .nationalExamCore,
                 knowledgeUnits: [
                     TechTreeKnowledgeUnit(id: "fnd.k6_arithmetic.u1", title: "整数加减乘除竖式与四则混合运算律", textbookRef: "人教版小学数学 · 数与代数", xp: 15),

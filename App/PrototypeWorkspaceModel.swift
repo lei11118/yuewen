@@ -182,6 +182,11 @@ public final class PrototypeWorkspaceModel {
     public var readerCustomBackdropFileName: String?
     public var readerBackdropFrostDensity: Double = 0.72
     public var readerCustomBackdropVersionToken: Int = 0
+    public var skillTreeBackdropPreset: BackdropPreset = .deepNordicGlass
+    public var skillTreePalettePreset: YuewenPalettePreset = .emeraldApricot
+    public var skillTreeCustomBackdropFileName: String?
+    public var skillTreeBackdropFrostDensity: Double = 0.72
+    public var skillTreeCustomBackdropVersionToken: Int = 0
 
     public var activeBackdropPreset: BackdropPreset {
         isReaderActive ? readerBackdropPreset : backdropPreset
@@ -246,17 +251,16 @@ public final class PrototypeWorkspaceModel {
     public var loadingProgress: Double?
 
     // R4 全行业知识科技树状态（完全独立于阅读文档/生词/书签）
-    public var techTreeGraphs: [TechTreeGraph] = [BuiltInAllIndustryTechTree.graph]
+    public var techTreeGraphs: [TechTreeGraph] = []
+    public private(set) var isTechTreeLoaded: Bool = false
     public var activeTechTreeID: String = BuiltInAllIndustryTechTree.graphID
     public var techTreeProgress: TechTreeProgressState = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
-    public private(set) var techTreeMetrics: TechTreeQuantifiedMetrics = BuiltInAllIndustryTechTree.graph.computeQuantifiedMetrics(
-        progress: TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
-    )
-    public private(set) var techTreeVisibilityProjection: TechTreeVisibilityProjection = BuiltInAllIndustryTechTree.graph.projectVisibleSubgraph(
-        profile: TechTreeLearnerProfile(),
-        progress: TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID),
-        majorCatalog: BuiltInAllIndustryTechTree.majorCatalog
-    )
+    public private(set) var techTreeMetrics: TechTreeQuantifiedMetrics = TechTreeGraph(
+        id: BuiltInAllIndustryTechTree.graphID,
+        title: "人类知识技能树",
+        nodes: []
+    ).computeQuantifiedMetrics(progress: TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID))
+    public private(set) var techTreeVisibilityProjection: TechTreeVisibilityProjection = .empty
     public var techTreeValidationWarnings: [String] = []
     public var techTreeImportError: String?
     public var isPresentingTechTreeAtlas: Bool = false
@@ -505,6 +509,10 @@ public final class PrototypeWorkspaceModel {
             self.readerPalettePreset = YuewenPalettePreset(rawValue: storedPrefs.readerPalettePresetRaw) ?? self.palettePreset
             self.readerCustomBackdropFileName = storedPrefs.readerCustomBackdropFileName
             self.readerBackdropFrostDensity = storedPrefs.readerBackdropFrostDensity
+            self.skillTreeBackdropPreset = storedPrefs.skillTreeBackdropPresetRaw.flatMap(BackdropPreset.init(rawValue:)) ?? self.backdropPreset
+            self.skillTreePalettePreset = storedPrefs.skillTreePalettePresetRaw.flatMap(YuewenPalettePreset.init(rawValue:)) ?? self.palettePreset
+            self.skillTreeCustomBackdropFileName = storedPrefs.skillTreeCustomBackdropFileName
+            self.skillTreeBackdropFrostDensity = storedPrefs.skillTreeBackdropFrostDensity ?? self.backdropFrostDensity
             self.defaultExportFolderName = AppPreferencesStore.defaultExportFolderDisplayName()
             if let rawEraser = UserDefaults.standard.string(forKey: Self.keyEraserMode),
                let parsedEraser = EraserMode(rawValue: rawEraser) {
@@ -601,23 +609,43 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func backdropPreset(for scope: AppearanceCustomizationScope) -> BackdropPreset {
-        scope == .reader ? readerBackdropPreset : backdropPreset
+        switch scope {
+        case .home: return backdropPreset
+        case .reader: return readerBackdropPreset
+        case .skillTree: return skillTreeBackdropPreset
+        }
     }
 
     public func palettePreset(for scope: AppearanceCustomizationScope) -> YuewenPalettePreset {
-        scope == .reader ? readerPalettePreset : palettePreset
+        switch scope {
+        case .home: return palettePreset
+        case .reader: return readerPalettePreset
+        case .skillTree: return skillTreePalettePreset
+        }
     }
 
     public func frostDensity(for scope: AppearanceCustomizationScope) -> Double {
-        scope == .reader ? readerBackdropFrostDensity : backdropFrostDensity
+        switch scope {
+        case .home: return backdropFrostDensity
+        case .reader: return readerBackdropFrostDensity
+        case .skillTree: return skillTreeBackdropFrostDensity
+        }
     }
 
     public func customBackdropFileName(for scope: AppearanceCustomizationScope) -> String? {
-        scope == .reader ? readerCustomBackdropFileName : customBackdropFileName
+        switch scope {
+        case .home: return customBackdropFileName
+        case .reader: return readerCustomBackdropFileName
+        case .skillTree: return skillTreeCustomBackdropFileName
+        }
     }
 
     public func customBackdropImageURL(for scope: AppearanceCustomizationScope) -> URL? {
-        let name = scope == .reader ? readerCustomBackdropFileName : customBackdropFileName
+        let name: String? = switch scope {
+        case .home: customBackdropFileName
+        case .reader: readerCustomBackdropFileName
+        case .skillTree: skillTreeCustomBackdropFileName
+        }
         guard let fileName = name, !fileName.isEmpty else { return nil }
         let url = customBackdropDirectory.appendingPathComponent(fileName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -646,6 +674,13 @@ public final class PrototypeWorkspaceModel {
                 readerPalettePreset = .emeraldApricot
             } else if preset != .deepNordicGlass, preset != .customPhoto, readerPalettePreset.isDarkFirst {
                 readerPalettePreset = .daylightEmerald
+            }
+        case .skillTree:
+            skillTreeBackdropPreset = preset
+            if preset == .deepNordicGlass, !skillTreePalettePreset.isDarkFirst {
+                skillTreePalettePreset = .emeraldApricot
+            } else if preset != .deepNordicGlass, preset != .customPhoto, skillTreePalettePreset.isDarkFirst {
+                skillTreePalettePreset = .daylightEmerald
             }
         }
         syncActiveThemePalette()
@@ -676,16 +711,28 @@ public final class PrototypeWorkspaceModel {
             } else if readerBackdropPreset == .deepNordicGlass {
                 readerBackdropPreset = .warmParchmentFrost
             }
+        case .skillTree:
+            skillTreePalettePreset = preset
+            if preset.isDarkFirst {
+                if skillTreeBackdropPreset != .customPhoto {
+                    skillTreeBackdropPreset = .deepNordicGlass
+                }
+            } else if skillTreeBackdropPreset == .deepNordicGlass {
+                skillTreeBackdropPreset = .warmParchmentFrost
+            }
         }
         syncActiveThemePalette()
         persistPreferences()
     }
 
     public func setFrostDensity(_ density: Double, scope: AppearanceCustomizationScope) {
-        if scope == .reader {
-            readerBackdropFrostDensity = density
-        } else {
+        switch scope {
+        case .home:
             backdropFrostDensity = density
+        case .reader:
+            readerBackdropFrostDensity = density
+        case .skillTree:
+            skillTreeBackdropFrostDensity = density
         }
         persistPreferences()
     }
@@ -698,18 +745,27 @@ public final class PrototypeWorkspaceModel {
     public func setCustomBackdropImage(data: Data, scope: AppearanceCustomizationScope = .home) {
         do {
             try FileManager.default.createDirectory(at: customBackdropDirectory, withIntermediateDirectories: true)
-            let prefix = scope == .reader ? "reader_backdrop" : "home_backdrop"
+            let prefix: String = switch scope {
+            case .home: "home_backdrop"
+            case .reader: "reader_backdrop"
+            case .skillTree: "skilltree_backdrop"
+            }
             let fileName = "\(prefix)_\(Int(Date().timeIntervalSince1970)).jpg"
             let dest = customBackdropDirectory.appendingPathComponent(fileName)
             try data.write(to: dest, options: .atomic)
-            if scope == .reader {
-                readerCustomBackdropFileName = fileName
-                readerBackdropPreset = .customPhoto
-                readerCustomBackdropVersionToken += 1
-            } else {
+            switch scope {
+            case .home:
                 customBackdropFileName = fileName
                 backdropPreset = .customPhoto
                 customBackdropVersionToken += 1
+            case .reader:
+                readerCustomBackdropFileName = fileName
+                readerBackdropPreset = .customPhoto
+                readerCustomBackdropVersionToken += 1
+            case .skillTree:
+                skillTreeCustomBackdropFileName = fileName
+                skillTreeBackdropPreset = .customPhoto
+                skillTreeCustomBackdropVersionToken += 1
             }
             persistPreferences()
         } catch {
@@ -718,16 +774,8 @@ public final class PrototypeWorkspaceModel {
     }
 
     public func clearCustomBackdropImage(scope: AppearanceCustomizationScope = .home) {
-        if scope == .reader {
-            if let fileName = readerCustomBackdropFileName {
-                try? FileManager.default.removeItem(at: customBackdropDirectory.appendingPathComponent(fileName))
-            }
-            readerCustomBackdropFileName = nil
-            if readerBackdropPreset == .customPhoto {
-                readerBackdropPreset = readerPalettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
-            }
-            readerCustomBackdropVersionToken += 1
-        } else {
+        switch scope {
+        case .home:
             if let fileName = customBackdropFileName {
                 try? FileManager.default.removeItem(at: customBackdropDirectory.appendingPathComponent(fileName))
             }
@@ -736,6 +784,24 @@ public final class PrototypeWorkspaceModel {
                 backdropPreset = palettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
             }
             customBackdropVersionToken += 1
+        case .reader:
+            if let fileName = readerCustomBackdropFileName {
+                try? FileManager.default.removeItem(at: customBackdropDirectory.appendingPathComponent(fileName))
+            }
+            readerCustomBackdropFileName = nil
+            if readerBackdropPreset == .customPhoto {
+                readerBackdropPreset = readerPalettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
+            }
+            readerCustomBackdropVersionToken += 1
+        case .skillTree:
+            if let fileName = skillTreeCustomBackdropFileName {
+                try? FileManager.default.removeItem(at: customBackdropDirectory.appendingPathComponent(fileName))
+            }
+            skillTreeCustomBackdropFileName = nil
+            if skillTreeBackdropPreset == .customPhoto {
+                skillTreeBackdropPreset = skillTreePalettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
+            }
+            skillTreeCustomBackdropVersionToken += 1
         }
         persistPreferences()
     }
@@ -3011,6 +3077,10 @@ public final class PrototypeWorkspaceModel {
             readerCustomBackdropFileName: readerCustomBackdropFileName,
             readerBackdropFrostDensity: readerBackdropFrostDensity,
             readerPalettePresetRaw: readerPalettePreset.rawValue,
+            skillTreeBackdropPresetRaw: skillTreeBackdropPreset.rawValue,
+            skillTreeCustomBackdropFileName: skillTreeCustomBackdropFileName,
+            skillTreeBackdropFrostDensity: skillTreeBackdropFrostDensity,
+            skillTreePalettePresetRaw: skillTreePalettePreset.rawValue,
             activeDictionaryPackRaw: activeDictionaryPack.rawValue
         )
     }
@@ -3033,6 +3103,10 @@ public final class PrototypeWorkspaceModel {
         readerPalettePreset = YuewenPalettePreset(rawValue: prefs.readerPalettePresetRaw) ?? palettePreset
         readerCustomBackdropFileName = prefs.readerCustomBackdropFileName
         readerBackdropFrostDensity = prefs.readerBackdropFrostDensity
+        skillTreeBackdropPreset = prefs.skillTreeBackdropPresetRaw.flatMap(BackdropPreset.init(rawValue:)) ?? backdropPreset
+        skillTreePalettePreset = prefs.skillTreePalettePresetRaw.flatMap(YuewenPalettePreset.init(rawValue:)) ?? palettePreset
+        skillTreeCustomBackdropFileName = prefs.skillTreeCustomBackdropFileName
+        skillTreeBackdropFrostDensity = prefs.skillTreeBackdropFrostDensity ?? backdropFrostDensity
         syncActiveThemePalette()
         persistPreferences()
     }
@@ -3148,12 +3222,15 @@ public final class PrototypeWorkspaceModel {
     // MARK: - R4 全行业知识科技树独立状态桥接（完全独立于阅读文档/生词/书签）
 
     public func loadTechTreeStateAsync() async {
+        await BuiltInAllIndustryTechTree.preloadAsync()
+
         if ProcessInfo.processInfo.arguments.contains("-YUEWEN_RESET_TECHTREE") {
             techTreeGraphs = [BuiltInAllIndustryTechTree.graph]
             activeTechTreeID = BuiltInAllIndustryTechTree.graphID
             let fresh = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
             techTreeProgressByID = [BuiltInAllIndustryTechTree.graphID: fresh]
             techTreeProgress = fresh
+            isTechTreeLoaded = true
             refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
             return
         }
@@ -3177,6 +3254,7 @@ public final class PrototypeWorkspaceModel {
         }
         techTreeProgressByID = reconciledByGraph
         techTreeProgress = reconciledByGraph[resolvedActiveID] ?? TechTreeProgressState(graphID: resolvedActiveID)
+        isTechTreeLoaded = true
         refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
     }
 
@@ -3185,6 +3263,10 @@ public final class PrototypeWorkspaceModel {
         anchorNodeID: String? = nil,
         previousMasteredIDs: Set<String>? = nil
     ) {
+        if techTreeGraphs.isEmpty {
+            techTreeGraphs = [BuiltInAllIndustryTechTree.graph]
+            isTechTreeLoaded = true
+        }
         let previousMetrics = techTreeMetrics
         let prevMastered = previousMasteredIDs ?? techTreeProgress.masteredNodeIDs
         let next = activeTechTree.computeQuantifiedMetrics(progress: techTreeProgress)
@@ -3323,6 +3405,17 @@ public final class PrototypeWorkspaceModel {
         techTreeProgress = updated
         techTreeProgressByID[graphID] = updated
         refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+        persistTechTreeProgressStateAsync(updated, in: graphID)
+    }
+
+    public func setTechTreeDisplayMode(_ mode: TechTreeDisplayMode) {
+        guard techTreeProgress.learnerProfile.preferredDisplayMode != mode else { return }
+        let graphID = activeTechTreeID
+        var updated = techTreeProgress
+        updated.learnerProfile.preferredDisplayMode = mode
+        updated.updatedAt = Date()
+        techTreeProgress = updated
+        techTreeProgressByID[graphID] = updated
         persistTechTreeProgressStateAsync(updated, in: graphID)
     }
 

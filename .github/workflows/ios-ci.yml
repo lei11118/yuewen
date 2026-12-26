@@ -95,23 +95,27 @@ jobs:
                   assert sample in names, f"Missing bundled test sample in IPA: {sample}"
                   assert len(zf.read(sample)) > 0, f"Empty test sample in IPA: {sample}"
 
-              cloud_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_knowledge_universe_v5.json"
-              majors_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_major_catalog_v5.json"
+              cloud_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_knowledge_universe_v6.json"
+              majors_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_major_catalog_v6.json"
               assert cloud_entry in names, f"Missing {cloud_entry} in IPA"
               assert majors_entry in names, f"Missing {majors_entry} in IPA"
               import json as _json
               cloud_data = _json.loads(zf.read(cloud_entry).decode("utf-8"))
-              assert len(cloud_data["nodes"]) >= 3500, f"Unexpected v5 universe nodes count: {len(cloud_data['nodes'])}"
-              assert len(cloud_data.get("subfields", [])) >= 650, f"Unexpected v5 subfields count: {len(cloud_data.get('subfields', []))}"
+              assert len(cloud_data["nodes"]) >= 3500, f"Unexpected v6 universe nodes count: {len(cloud_data['nodes'])}"
+              assert len(cloud_data.get("subfields", [])) >= 650, f"Unexpected v6 subfields count: {len(cloud_data.get('subfields', []))}"
               assert len(set(n["domain"] for n in cloud_data["nodes"])) == 24, "Expected all 24 macro disciplines"
               assert all(int(n.get("stage", -1)) in (0, 1, 2, 3, 4) for n in cloud_data["nodes"]), "Unexpected stage > 4"
-              assert all(n.get("primaryTextbookCN") and n.get("primaryTextbookGlobal") for n in cloud_data["nodes"]), "Missing dual textbooks"
+              assert all(n.get("canonicalTextbooks") and len(n["canonicalTextbooks"]) >= 1 for n in cloud_data["nodes"]), "Missing canonicalTextbooks"
               assert all(n.get("subfieldID") for n in cloud_data["nodes"]), "Missing subfieldID"
 
               majors_data = _json.loads(zf.read(majors_entry).decode("utf-8"))
-              assert len(majors_data.get("majors", [])) >= 1000, f"Unexpected v5 majors count: {len(majors_data.get('majors', []))}"
-              assert majors_data.get("gateCount") == 12, f"Expected 12 MOE gates, got {majors_data.get('gateCount')}"
-              assert majors_data.get("groupCount") == 93, f"Expected 93 MOE groups, got {majors_data.get('groupCount')}"
+              majors_list = majors_data.get("majors", [])
+              assert 800 <= len(majors_list) <= 920, f"Unexpected v6 majors count: {len(majors_list)}"
+              assert majors_data.get("gateCount", 0) >= 15, f"Expected >= 15 borderless gates, got {majors_data.get('gateCount')}"
+              assert majors_data.get("groupCount", 0) >= 80, f"Expected >= 80 borderless groups, got {majors_data.get('groupCount')}"
+              majors_blob = _json.dumps(majors_data, ensure_ascii=False)
+              for forbidden in ("教育部", "MOE-", "NCES", "CIP", "GB/T"):
+                  assert forbidden not in majors_blob, f"Policy/country keyword leaked into majors catalog: {forbidden}"
 
           raw_sqlite = zlib.decompress(raw_zlib, -zlib.MAX_WBITS)
           with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:

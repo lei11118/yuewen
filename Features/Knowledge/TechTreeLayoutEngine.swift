@@ -1004,12 +1004,18 @@ public actor TechTreeLayoutEngine {
 
     // computeSemanticNebulaLayout implemented in TechTreeSemanticNebulaLayout.swift
 
-    /// 为迷雾显影子图计算自底向上纵向攀登技能树布局。
+    /// 为迷雾显影子图计算纵向攀登或同心圆多技能树布局（保持旧签名兼容）。
     public nonisolated static func computeSkillTreeLayout(
         projection: TechTreeVisibilityProjection,
-        progress: TechTreeProgressState
+        progress: TechTreeProgressState,
+        mode: TechTreeDisplayMode = .verticalLadder
     ) -> TechTreeSkillTreeSnapshot {
-        TechTreeSkillTreeLayout.compute(projection: projection, progress: progress)
+        switch mode {
+        case .verticalLadder:
+            return TechTreeSkillTreeLayout.compute(projection: projection, progress: progress)
+        case .concentricRing:
+            return TechTreeConcentricTreeLayout.compute(projection: projection, progress: progress)
+        }
     }
 
     private static func barycenterScore(
