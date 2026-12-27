@@ -739,7 +739,24 @@ public struct FluidReaderStageView: View {
 
     // MARK: - 快速页码滑块与书签快跳条
 
-    @ViewBuilder
+    private struct ScrubberQuickJumpItem: Identifiable {
+        let id: String
+        let targetPage: Int
+    }
+
+    private var scrubberPanelShape: ArchitecturalChamferShape {
+        ArchitecturalChamferShape(
+            topLeading: 1,
+            topTrailing: YuewenMath.fib13,
+            bottomTrailing: 1,
+            bottomLeading: YuewenMath.fib8
+        )
+    }
+
+    private var scrubberChipShape: ArchitecturalChamferShape {
+        ArchitecturalChamferShape(topLeading: 0, topTrailing: 4, bottomTrailing: 0, bottomLeading: 3)
+    }
+
     private func pageJumpScrubberBar(in viewport: CGSize) -> some View {
         let total = max(1, model.currentDocumentPageCount)
         let currentOneBased = max(1, min(total, Int(scrubberDraftPage.rounded())))
@@ -747,154 +764,183 @@ public struct FluidReaderStageView: View {
         let defaultPos = CGPoint(x: viewport.width - 42, y: viewport.height - 44)
         let saved = capsulePosition ?? defaultPos
         let isCapsuleNearBottom = saved.y > viewport.height * 0.48
-        let barY = isCapsuleNearBottom ? max(88, min(140, viewport.height * 0.16)) : min(viewport.height - 104, viewport.height * 0.84)
+        let barY = isCapsuleNearBottom
+            ? max(88, min(140, viewport.height * 0.16))
+            : min(viewport.height - 104, viewport.height * 0.84)
         let barWidth = min(430, max(300, viewport.width - 40))
-        let panelShape = ArchitecturalChamferShape(
-            topLeading: 1,
-            topTrailing: YuewenMath.fib13,
-            bottomTrailing: 1,
-            bottomLeading: YuewenMath.fib8
-        )
-        let chipShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 4, bottomTrailing: 0, bottomLeading: 3)
 
+        return scrubberPanelBody(total: total, currentOneBased: currentOneBased, pct: pct)
+            .padding(14)
+            .frame(width: barWidth)
+            .background(scrubberPanelBackground)
+            .position(x: viewport.width * 0.5, y: barY)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("reader.pageScrubberBar")
+    }
+
+    private var scrubberPanelBackground: some View {
+        let shape = scrubberPanelShape
+        return shape
+            .fill(YuewenTheme.Colors.porcelainSurface.opacity(0.96))
+            .overlay(shape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.68), lineWidth: 1.05))
+            .shadow(color: Color.black.opacity(0.28), radius: 5, x: 1, y: 3)
+    }
+
+    private func scrubberPanelBody(total: Int, currentOneBased: Int, pct: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Rectangle()
-                    .fill(YuewenTheme.Colors.sunflowerGold)
-                    .frame(width: 14, height: 3)
-                Text("第 \(currentOneBased) / \(total) 页")
-                    .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-                Text("\(pct)%")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                Spacer()
-                Button {
-                    withAnimation(YuewenMotion.snappyTap) {
-                        isPageScrubberOpen = false
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭页码滑块")
-                .accessibilityIdentifier("reader.pageScrubber.closeBtn")
-            }
-
-            Slider(
-                value: $scrubberDraftPage,
-                in: 1...Double(total),
-                step: 1
-            )
-            .tint(YuewenTheme.Colors.sunflowerGold)
-            .onChange(of: scrubberDraftPage) { _, newVal in
-                let targetZeroBased = max(0, min(total - 1, Int(newVal.rounded()) - 1))
-                if targetZeroBased != model.activePageIndex {
-                    model.jumpToPage(targetZeroBased)
-                }
-            }
-
-            HStack(spacing: 6) {
-                ForEach([
-                    ("首页", 0),
-                    ("-10", max(0, model.activePageIndex - 10)),
-                    ("+10", min(total - 1, model.activePageIndex + 10)),
-                    ("末页", total - 1)
-                ], id: \.0) { label, target in
-                    Button {
-                        scrubberDraftPage = Double(target + 1)
-                        model.jumpToPage(target)
-                    } label: {
-                        Text(label)
-                            .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                chipShape
-                                    .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.85))
-                                    .overlay(chipShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer(minLength: 4)
-
-                TextField("页码", text: $directPageInput)
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    .keyboardType(.numberPad)
-                    .multilineTextAlignment(.center)
-                    .frame(width: 54)
-                    .padding(.vertical, 4)
-                    .background(
-                        chipShape
-                            .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.72))
-                            .overlay(chipShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
-                    )
-                    .accessibilityIdentifier("reader.pageJumpField")
-
-                Button {
-                    let parsed = Int(directPageInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? currentOneBased
-                    let clamped = max(1, min(total, parsed))
-                    scrubberDraftPage = Double(clamped)
-                    model.jumpToPage(clamped - 1)
-                    directPageInput = ""
-                } label: {
-                    Text("跳转")
-                        .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
-                        .foregroundStyle(YuewenTheme.Colors.deskBackground)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(chipShape.fill(YuewenTheme.Colors.sunflowerGold))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("reader.pageJumpConfirmBtn")
-            }
-
+            scrubberHeaderRow(currentOneBased: currentOneBased, total: total, pct: pct)
+            scrubberPageSlider(total: total)
+            scrubberQuickJumpRow(currentOneBased: currentOneBased, total: total)
             if !model.currentBookmarks.isEmpty {
-                let sortedBookmarks = model.currentBookmarks.sorted()
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(sortedBookmarks, id: \.self) { idx in
-                            let isCurrent = (idx == model.activePageIndex)
-                            Button {
-                                scrubberDraftPage = Double(idx + 1)
-                                model.jumpToPage(idx)
-                            } label: {
-                                Text("★ P.\(idx + 1)")
-                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(isCurrent ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        chipShape
-                                            .fill(isCurrent ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil.opacity(0.75))
-                                            .overlay(chipShape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.55), lineWidth: 0.85))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                scrubberBookmarksStrip(bookmarks: model.currentBookmarks.sorted())
+            }
+        }
+    }
+
+    private func scrubberHeaderRow(currentOneBased: Int, total: Int, pct: Int) -> some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(YuewenTheme.Colors.sunflowerGold)
+                .frame(width: 14, height: 3)
+            Text("第 \(currentOneBased) / \(total) 页")
+                .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+            Text("\(pct)%")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+            Spacer()
+            Button {
+                withAnimation(YuewenMotion.snappyTap) {
+                    isPageScrubberOpen = false
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭页码滑块")
+            .accessibilityIdentifier("reader.pageScrubber.closeBtn")
+        }
+    }
+
+    private func scrubberPageSlider(total: Int) -> some View {
+        Slider(
+            value: $scrubberDraftPage,
+            in: 1...Double(total),
+            step: 1
+        )
+        .tint(YuewenTheme.Colors.sunflowerGold)
+        .onChange(of: scrubberDraftPage) { _, newVal in
+            let targetZeroBased = max(0, min(total - 1, Int(newVal.rounded()) - 1))
+            if targetZeroBased != model.activePageIndex {
+                model.jumpToPage(targetZeroBased)
+            }
+        }
+    }
+
+    private func scrubberQuickJumpRow(currentOneBased: Int, total: Int) -> some View {
+        let items: [ScrubberQuickJumpItem] = [
+            ScrubberQuickJumpItem(id: "首页", targetPage: 0),
+            ScrubberQuickJumpItem(id: "-10", targetPage: max(0, model.activePageIndex - 10)),
+            ScrubberQuickJumpItem(id: "+10", targetPage: min(total - 1, model.activePageIndex + 10)),
+            ScrubberQuickJumpItem(id: "末页", targetPage: total - 1)
+        ]
+        let chipShape = scrubberChipShape
+
+        return HStack(spacing: 6) {
+            ForEach(items) { item in
+                scrubberQuickJumpButton(item: item, chipShape: chipShape)
+            }
+
+            Spacer(minLength: 4)
+
+            TextField("页码", text: $directPageInput)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.center)
+                .frame(width: 54)
+                .padding(.vertical, 4)
+                .background(
+                    chipShape
+                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.72))
+                        .overlay(chipShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
+                )
+                .accessibilityIdentifier("reader.pageJumpField")
+
+            Button {
+                let parsed = Int(directPageInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? currentOneBased
+                let clamped = max(1, min(total, parsed))
+                scrubberDraftPage = Double(clamped)
+                model.jumpToPage(clamped - 1)
+                directPageInput = ""
+            } label: {
+                Text("跳转")
+                    .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
+                    .foregroundStyle(YuewenTheme.Colors.deskBackground)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(chipShape.fill(YuewenTheme.Colors.sunflowerGold))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("reader.pageJumpConfirmBtn")
+        }
+    }
+
+    private func scrubberQuickJumpButton(item: ScrubberQuickJumpItem, chipShape: ArchitecturalChamferShape) -> some View {
+        Button {
+            scrubberDraftPage = Double(item.targetPage + 1)
+            model.jumpToPage(item.targetPage)
+        } label: {
+            Text(item.id)
+                .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    chipShape
+                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.85))
+                        .overlay(chipShape.strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func scrubberBookmarksStrip(bookmarks: [Int]) -> some View {
+        let chipShape = scrubberChipShape
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(bookmarks, id: \.self) { idx in
+                    scrubberBookmarkButton(pageIndex: idx, chipShape: chipShape)
                 }
             }
         }
-        .padding(14)
-        .frame(width: barWidth)
-        .background(
-            panelShape
-                .fill(YuewenTheme.Colors.porcelainSurface.opacity(0.96))
-                .overlay(panelShape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.68), lineWidth: 1.05))
-                .shadow(color: Color.black.opacity(0.28), radius: 5, x: 1, y: 3)
-        )
-        .position(x: viewport.width * 0.5, y: barY)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("reader.pageScrubberBar")
+    }
+
+    private func scrubberBookmarkButton(pageIndex: Int, chipShape: ArchitecturalChamferShape) -> some View {
+        let isCurrent = (pageIndex == model.activePageIndex)
+        let fgColor: Color = isCurrent ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold
+        let fillColor: Color = isCurrent ? YuewenTheme.Colors.sunflowerGold : YuewenTheme.Colors.botanicalVeil.opacity(0.75)
+
+        return Button {
+            scrubberDraftPage = Double(pageIndex + 1)
+            model.jumpToPage(pageIndex)
+        } label: {
+            Text("★ P.\(pageIndex + 1)")
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(fgColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    chipShape
+                        .fill(fillColor)
+                        .overlay(chipShape.strokeBorder(YuewenTheme.Colors.sunflowerGold.opacity(0.55), lineWidth: 0.85))
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 笔型/墨色与硬质→液态真实形变浮盒
