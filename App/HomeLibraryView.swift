@@ -69,7 +69,6 @@ public struct HomeLibraryView: View {
     public let onOpenDictionary: (_ anchor: CGRect?) -> Void
     public let onOpenBackupSettings: (_ anchor: CGRect?) -> Void
     public let onOpenSearch: (_ anchor: CGRect?) -> Void
-    public let onOpenTechTree: ((_ anchor: CGRect?) -> Void)?
     public let onOpenBookWithTransition: ((BookOpeningDescriptor, @escaping @MainActor () -> Void) -> Void)?
     public let isSunflowerGlidingAway: Bool
 
@@ -97,7 +96,6 @@ public struct HomeLibraryView: View {
         onOpenDictionary: @escaping (_ anchor: CGRect?) -> Void,
         onOpenBackupSettings: @escaping (_ anchor: CGRect?) -> Void,
         onOpenSearch: @escaping (_ anchor: CGRect?) -> Void = { _ in },
-        onOpenTechTree: ((_ anchor: CGRect?) -> Void)? = nil,
         onOpenBookWithTransition: ((BookOpeningDescriptor, @escaping @MainActor () -> Void) -> Void)? = nil,
         isSunflowerGlidingAway: Bool = false
     ) {
@@ -107,7 +105,6 @@ public struct HomeLibraryView: View {
         self.onOpenDictionary = onOpenDictionary
         self.onOpenBackupSettings = onOpenBackupSettings
         self.onOpenSearch = onOpenSearch
-        self.onOpenTechTree = onOpenTechTree
         self.onOpenBookWithTransition = onOpenBookWithTransition
         self.isSunflowerGlidingAway = isSunflowerGlidingAway
     }
@@ -1027,7 +1024,6 @@ public struct HomeLibraryView: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: isCompactHeader ? 5 : 6) {
-                        techTreeAtlasEntryPill(tokens: tokens)
                         monolithGlassUtilityPill(
                             title: "光影",
                             icon: "sun.max",
@@ -1208,53 +1204,6 @@ public struct HomeLibraryView: View {
             try? await Task.sleep(nanoseconds: 900_000_000)
             spiralTraceProgress = 0.0
         }
-    }
-
-    private func techTreeAtlasEntryPill(tokens: YuewenPaletteTokens) -> some View {
-        let metrics = model.techTreeMetrics
-        let badgeText = metrics.isAllKnowledgeConquered
-            ? "MAX · 未至境"
-            : "Lv.\(metrics.level) · \(metrics.completedKnowledgeUnits)/\(metrics.totalKnowledgeUnits)"
-        let pillShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
-        let btnID = "home.techTreeButton"
-
-        return Button {
-            if let onOpenTechTree {
-                onOpenTechTree(anchorCache.rects[btnID])
-            } else {
-                model.showTechTreeAtlas = true
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: metrics.isAllKnowledgeConquered ? "sparkles" : "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(tokens.sparkColor)
-                Text("知识云")
-                    .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
-                    .foregroundStyle(tokens.primaryColor)
-                Text(badgeText)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(tokens.groundColor)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        ArchitecturalChamferShape(topLeading: 0, topTrailing: 3, bottomTrailing: 0, bottomLeading: 2)
-                            .fill(tokens.sparkColor)
-                    )
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                pillShape
-                    .fill(tokens.elevatedColor.opacity(0.72))
-                    .overlay(pillShape.strokeBorder(tokens.sparkColor.opacity(0.58), lineWidth: 0.95))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .trackYuewenAnchor(btnID)
-        .accessibilityLabel("全教科书知识节点云，等级 \(metrics.level)，已掌握 \(metrics.completedKnowledgeUnits) 共 \(metrics.totalKnowledgeUnits) 知识点")
-        .accessibilityIdentifier(btnID)
     }
 
     private func monolithGlassUtilityPill(

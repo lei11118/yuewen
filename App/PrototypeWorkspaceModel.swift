@@ -182,11 +182,6 @@ public final class PrototypeWorkspaceModel {
     public var readerCustomBackdropFileName: String?
     public var readerBackdropFrostDensity: Double = 0.72
     public var readerCustomBackdropVersionToken: Int = 0
-    public var skillTreeBackdropPreset: BackdropPreset = .deepNordicGlass
-    public var skillTreePalettePreset: YuewenPalettePreset = .emeraldApricot
-    public var skillTreeCustomBackdropFileName: String?
-    public var skillTreeBackdropFrostDensity: Double = 0.72
-    public var skillTreeCustomBackdropVersionToken: Int = 0
 
     public var activeBackdropPreset: BackdropPreset {
         isReaderActive ? readerBackdropPreset : backdropPreset
@@ -250,43 +245,15 @@ public final class PrototypeWorkspaceModel {
     public var loadingStageDescription: String?
     public var loadingProgress: Double?
 
-    // R4 全行业知识科技树状态（完全独立于阅读文档/生词/书签）
-    public var techTreeGraphs: [TechTreeGraph] = []
-    public private(set) var isTechTreeLoaded: Bool = false
-    public var activeTechTreeID: String = BuiltInAllIndustryTechTree.graphID
-    public var techTreeProgress: TechTreeProgressState = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
-    public private(set) var techTreeMetrics: TechTreeQuantifiedMetrics = TechTreeGraph(
-        id: BuiltInAllIndustryTechTree.graphID,
-        title: "人类知识技能树",
-        nodes: []
-    ).computeQuantifiedMetrics(progress: TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID))
-    public private(set) var techTreeVisibilityProjection: TechTreeVisibilityProjection = .empty
-    public var techTreeValidationWarnings: [String] = []
-    public var techTreeImportError: String?
-    public var isPresentingTechTreeAtlas: Bool = false
-    public var activeBreakthroughCeremony: TechTreeBreakthroughEvent?
-    public var activeBreakthroughRibbon: TechTreeBreakthroughEvent?
-    public var latestBreakthroughFXEvent: TechTreeBreakthroughEvent?
-    public var techTreeUndoSnapshot: TechTreeProgressState?
-    public var techTreeUndoBannerMessage: String?
-    public var techTreeUnlockToastMessage: String?
-
-    public var showTechTreeAtlas: Bool {
-        get { isPresentingTechTreeAtlas }
-        set { isPresentingTechTreeAtlas = newValue }
-    }
-
-    public var activeTechTree: TechTreeGraph {
-        techTreeGraphs.first(where: { $0.id == activeTechTreeID }) ?? BuiltInAllIndustryTechTree.graph
-    }
-
-    // R5 精装阅读实用小巧思状态（丝带双位书签、阅读聚光带、纸温滤镜、章节节奏估算）
+    // R5 精装阅读实用小巧思状态（丝带双位书签、阅读聚光带、纸温滤镜、章节节奏估算）与生词本 FSRS-5 记忆队列
     public var ribbonPrimaryPageIndex: Int?
     public var ribbonPeekPageIndex: Int?
     public var readingPaperWarmth: ReadingPaperWarmth = .dayApricot
     public var isLineSpotlightEnabled: Bool = false
     public var spotlightVerticalRatio: CGFloat = 0.48
     public var estimatedSecondsPerPage: Double = 75.0
+    public private(set) var vocabFSRSStates: [UUID: FSRSCardState] = [:]
+    public private(set) var vocabReviewedTodayCount: Int = 0
 
     // 阅读、选区与 Pencil 悬停释义状态
     public var activePageIndex: Int = 0
@@ -385,7 +352,6 @@ public final class PrototypeWorkspaceModel {
     public let strokeEditor = StrokeEditor()
     public let arcController = ArcPaletteController()
     public let databaseStore: UserDatabaseStore
-    public let techTreeStore: TechTreeStore
     public let assetsDirectory: URL
     public var translationEngine: ContextTranslationEngine
     public let viewportTranslator: ViewportContextTranslator
@@ -404,8 +370,6 @@ public final class PrototypeWorkspaceModel {
     private var readingStateSaveTask: Task<Void, Never>? {
         didSet { taskBag.store(readingStateSaveTask, forKey: "readingStateSave") }
     }
-    @ObservationIgnored
-    private var techTreeRibbonClearTask: Task<Void, Never>?
     @ObservationIgnored
     private var bannerClearTask: Task<Void, Never>? {
         didSet { taskBag.store(bannerClearTask, forKey: "bannerClear") }
@@ -434,10 +398,6 @@ public final class PrototypeWorkspaceModel {
     private var typographyToken: Int = 0
     @ObservationIgnored
     private var lastPageTurnTimestamp: Date?
-    @ObservationIgnored
-    private var techTreeProgressByID: [String: TechTreeProgressState] = [:]
-    private var techTreeUndoClearTask: Task<Void, Never>?
-    private var techTreeToastClearTask: Task<Void, Never>?
     private var shouldPersistDefaults: Bool
 
     public static let availableInkColors: [(name: String, hex: String)] = [
@@ -450,6 +410,7 @@ public final class PrototypeWorkspaceModel {
 
     private static let keyEraserMode = "yuewen.eraser_mode.v1"
     private static let keyEraserRadius = "yuewen.eraser_radius.v1"
+    private static let keyFSRSVocabStates = "yuewen.fsrs_vocab_states.v1"
 
     public static let availableStrokeWeights: [(name: String, width: CGFloat)] = [
         ("细", 1.6),
@@ -470,11 +431,9 @@ public final class PrototypeWorkspaceModel {
     public init(
         databaseStore: UserDatabaseStore = UserDatabaseStore(),
         assetsDirectory: URL? = nil,
-        shouldLoadDefaults: Bool = true,
-        techTreeStore: TechTreeStore = TechTreeStore()
+        shouldLoadDefaults: Bool = true
     ) {
         self.databaseStore = databaseStore
-        self.techTreeStore = techTreeStore
         self.assetsDirectory = assetsDirectory ?? LocalPDFImporter.defaultImportDirectory()
         self.shouldPersistDefaults = shouldLoadDefaults
 
@@ -509,11 +468,17 @@ public final class PrototypeWorkspaceModel {
             self.readerPalettePreset = YuewenPalettePreset(rawValue: storedPrefs.readerPalettePresetRaw) ?? self.palettePreset
             self.readerCustomBackdropFileName = storedPrefs.readerCustomBackdropFileName
             self.readerBackdropFrostDensity = storedPrefs.readerBackdropFrostDensity
-            self.skillTreeBackdropPreset = storedPrefs.skillTreeBackdropPresetRaw.flatMap(BackdropPreset.init(rawValue:)) ?? self.backdropPreset
-            self.skillTreePalettePreset = storedPrefs.skillTreePalettePresetRaw.flatMap(YuewenPalettePreset.init(rawValue:)) ?? self.palettePreset
-            self.skillTreeCustomBackdropFileName = storedPrefs.skillTreeCustomBackdropFileName
-            self.skillTreeBackdropFrostDensity = storedPrefs.skillTreeBackdropFrostDensity ?? self.backdropFrostDensity
             self.defaultExportFolderName = AppPreferencesStore.defaultExportFolderDisplayName()
+            if let fsrsData = UserDefaults.standard.data(forKey: Self.keyFSRSVocabStates),
+               let decoded = try? JSONDecoder().decode([String: FSRSCardState].self, from: fsrsData) {
+                var map: [UUID: FSRSCardState] = [:]
+                for (k, v) in decoded {
+                    if let uid = UUID(uuidString: k) {
+                        map[uid] = v
+                    }
+                }
+                self.vocabFSRSStates = map
+            }
             if let rawEraser = UserDefaults.standard.string(forKey: Self.keyEraserMode),
                let parsedEraser = EraserMode(rawValue: rawEraser) {
                 self.eraserMode = parsedEraser
@@ -582,7 +547,6 @@ public final class PrototypeWorkspaceModel {
         guard !Task.isCancelled else { return }
         libraryAssets = assets
         syncArcControllerUndoFlags()
-        await loadTechTreeStateAsync()
     }
 
     // MARK: - 极简首页 -> 阅读流 & 自定义磨砂底图管理
@@ -612,7 +576,6 @@ public final class PrototypeWorkspaceModel {
         switch scope {
         case .home: return backdropPreset
         case .reader: return readerBackdropPreset
-        case .skillTree: return skillTreeBackdropPreset
         }
     }
 
@@ -620,7 +583,6 @@ public final class PrototypeWorkspaceModel {
         switch scope {
         case .home: return palettePreset
         case .reader: return readerPalettePreset
-        case .skillTree: return skillTreePalettePreset
         }
     }
 
@@ -628,7 +590,6 @@ public final class PrototypeWorkspaceModel {
         switch scope {
         case .home: return backdropFrostDensity
         case .reader: return readerBackdropFrostDensity
-        case .skillTree: return skillTreeBackdropFrostDensity
         }
     }
 
@@ -636,7 +597,6 @@ public final class PrototypeWorkspaceModel {
         switch scope {
         case .home: return customBackdropFileName
         case .reader: return readerCustomBackdropFileName
-        case .skillTree: return skillTreeCustomBackdropFileName
         }
     }
 
@@ -644,7 +604,6 @@ public final class PrototypeWorkspaceModel {
         let name: String? = switch scope {
         case .home: customBackdropFileName
         case .reader: readerCustomBackdropFileName
-        case .skillTree: skillTreeCustomBackdropFileName
         }
         guard let fileName = name, !fileName.isEmpty else { return nil }
         let url = customBackdropDirectory.appendingPathComponent(fileName)
@@ -675,13 +634,6 @@ public final class PrototypeWorkspaceModel {
             } else if preset != .deepNordicGlass, preset != .customPhoto, readerPalettePreset.isDarkFirst {
                 readerPalettePreset = .daylightEmerald
             }
-        case .skillTree:
-            skillTreeBackdropPreset = preset
-            if preset == .deepNordicGlass, !skillTreePalettePreset.isDarkFirst {
-                skillTreePalettePreset = .emeraldApricot
-            } else if preset != .deepNordicGlass, preset != .customPhoto, skillTreePalettePreset.isDarkFirst {
-                skillTreePalettePreset = .daylightEmerald
-            }
         }
         syncActiveThemePalette()
         persistPreferences()
@@ -711,15 +663,6 @@ public final class PrototypeWorkspaceModel {
             } else if readerBackdropPreset == .deepNordicGlass {
                 readerBackdropPreset = .warmParchmentFrost
             }
-        case .skillTree:
-            skillTreePalettePreset = preset
-            if preset.isDarkFirst {
-                if skillTreeBackdropPreset != .customPhoto {
-                    skillTreeBackdropPreset = .deepNordicGlass
-                }
-            } else if skillTreeBackdropPreset == .deepNordicGlass {
-                skillTreeBackdropPreset = .warmParchmentFrost
-            }
         }
         syncActiveThemePalette()
         persistPreferences()
@@ -731,8 +674,6 @@ public final class PrototypeWorkspaceModel {
             backdropFrostDensity = density
         case .reader:
             readerBackdropFrostDensity = density
-        case .skillTree:
-            skillTreeBackdropFrostDensity = density
         }
         persistPreferences()
     }
@@ -748,7 +689,6 @@ public final class PrototypeWorkspaceModel {
             let prefix: String = switch scope {
             case .home: "home_backdrop"
             case .reader: "reader_backdrop"
-            case .skillTree: "skilltree_backdrop"
             }
             let fileName = "\(prefix)_\(Int(Date().timeIntervalSince1970)).jpg"
             let dest = customBackdropDirectory.appendingPathComponent(fileName)
@@ -762,10 +702,6 @@ public final class PrototypeWorkspaceModel {
                 readerCustomBackdropFileName = fileName
                 readerBackdropPreset = .customPhoto
                 readerCustomBackdropVersionToken += 1
-            case .skillTree:
-                skillTreeCustomBackdropFileName = fileName
-                skillTreeBackdropPreset = .customPhoto
-                skillTreeCustomBackdropVersionToken += 1
             }
             persistPreferences()
         } catch {
@@ -793,15 +729,6 @@ public final class PrototypeWorkspaceModel {
                 readerBackdropPreset = readerPalettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
             }
             readerCustomBackdropVersionToken += 1
-        case .skillTree:
-            if let fileName = skillTreeCustomBackdropFileName {
-                try? FileManager.default.removeItem(at: customBackdropDirectory.appendingPathComponent(fileName))
-            }
-            skillTreeCustomBackdropFileName = nil
-            if skillTreeBackdropPreset == .customPhoto {
-                skillTreeBackdropPreset = skillTreePalettePreset.isDarkFirst ? .deepNordicGlass : .warmParchmentFrost
-            }
-            skillTreeCustomBackdropVersionToken += 1
         }
         persistPreferences()
     }
@@ -3077,10 +3004,6 @@ public final class PrototypeWorkspaceModel {
             readerCustomBackdropFileName: readerCustomBackdropFileName,
             readerBackdropFrostDensity: readerBackdropFrostDensity,
             readerPalettePresetRaw: readerPalettePreset.rawValue,
-            skillTreeBackdropPresetRaw: skillTreeBackdropPreset.rawValue,
-            skillTreeCustomBackdropFileName: skillTreeCustomBackdropFileName,
-            skillTreeBackdropFrostDensity: skillTreeBackdropFrostDensity,
-            skillTreePalettePresetRaw: skillTreePalettePreset.rawValue,
             activeDictionaryPackRaw: activeDictionaryPack.rawValue
         )
     }
@@ -3103,10 +3026,6 @@ public final class PrototypeWorkspaceModel {
         readerPalettePreset = YuewenPalettePreset(rawValue: prefs.readerPalettePresetRaw) ?? palettePreset
         readerCustomBackdropFileName = prefs.readerCustomBackdropFileName
         readerBackdropFrostDensity = prefs.readerBackdropFrostDensity
-        skillTreeBackdropPreset = prefs.skillTreeBackdropPresetRaw.flatMap(BackdropPreset.init(rawValue:)) ?? backdropPreset
-        skillTreePalettePreset = prefs.skillTreePalettePresetRaw.flatMap(YuewenPalettePreset.init(rawValue:)) ?? palettePreset
-        skillTreeCustomBackdropFileName = prefs.skillTreeCustomBackdropFileName
-        skillTreeBackdropFrostDensity = prefs.skillTreeBackdropFrostDensity ?? backdropFrostDensity
         syncActiveThemePalette()
         persistPreferences()
     }
@@ -3219,899 +3138,71 @@ public final class PrototypeWorkspaceModel {
         }
     }
 
-    // MARK: - R4 全行业知识科技树独立状态桥接（完全独立于阅读文档/生词/书签）
+    // MARK: - R5/v7 生词本 FSRS-5 间隔记忆复习队列
 
-    public func loadTechTreeStateAsync() async {
-        await BuiltInAllIndustryTechTree.preloadAsync()
-
-        if ProcessInfo.processInfo.arguments.contains("-YUEWEN_RESET_TECHTREE") {
-            techTreeGraphs = [BuiltInAllIndustryTechTree.graph]
-            activeTechTreeID = BuiltInAllIndustryTechTree.graphID
-            let fresh = TechTreeProgressState(graphID: BuiltInAllIndustryTechTree.graphID)
-            techTreeProgressByID = [BuiltInAllIndustryTechTree.graphID: fresh]
-            techTreeProgress = fresh
-            isTechTreeLoaded = true
-            refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-            return
-        }
-
-        let snapshot = await techTreeStore.loadSnapshot()
-        var mergedGraphs: [TechTreeGraph] = [BuiltInAllIndustryTechTree.graph]
-        for custom in snapshot.customGraphs where custom.id != BuiltInAllIndustryTechTree.graphID {
-            mergedGraphs.append(custom)
-        }
-        techTreeGraphs = mergedGraphs
-        let resolvedActiveID = mergedGraphs.contains(where: { $0.id == snapshot.activeGraphID })
-            ? snapshot.activeGraphID
-            : BuiltInAllIndustryTechTree.graphID
-        activeTechTreeID = resolvedActiveID
-        var reconciledByGraph = snapshot.progressByGraphID
-        if let activeG = mergedGraphs.first(where: { $0.id == resolvedActiveID }) {
-            let raw = snapshot.progressByGraphID[resolvedActiveID] ?? TechTreeProgressState(graphID: resolvedActiveID)
-            if let cleaned = try? await techTreeStore.reconcileProgress(raw, against: activeG) {
-                reconciledByGraph[resolvedActiveID] = cleaned
-            }
-        }
-        techTreeProgressByID = reconciledByGraph
-        techTreeProgress = reconciledByGraph[resolvedActiveID] ?? TechTreeProgressState(graphID: resolvedActiveID)
-        isTechTreeLoaded = true
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
+    public func fsrsState(for entryID: UUID) -> FSRSCardState {
+        vocabFSRSStates[entryID] ?? FSRSCardState()
     }
 
-    private func refreshTechTreeMetrics(
-        triggerCeremonyIfNewlyConquered: Bool = true,
-        anchorNodeID: String? = nil,
-        previousMasteredIDs: Set<String>? = nil
-    ) {
-        if techTreeGraphs.isEmpty {
-            techTreeGraphs = [BuiltInAllIndustryTechTree.graph]
-            isTechTreeLoaded = true
+    public func dueVocabularyEntries(now: Date = Date()) -> [SavedDictionaryEntry] {
+        let entries = translationEngine.savedEntries
+        let due = entries.filter { entry in
+            let st = vocabFSRSStates[entry.id]
+            return st == nil || st?.phase == .new || (st?.dueAt ?? now) <= now
         }
-        let previousMetrics = techTreeMetrics
-        let prevMastered = previousMasteredIDs ?? techTreeProgress.masteredNodeIDs
-        let next = activeTechTree.computeQuantifiedMetrics(progress: techTreeProgress)
-        techTreeMetrics = next
-        techTreeVisibilityProjection = activeTechTree.projectVisibleSubgraph(
-            profile: techTreeProgress.learnerProfile,
-            progress: techTreeProgress,
-            majorCatalog: BuiltInAllIndustryTechTree.majorCatalog
+        return due.sorted { lhs, rhs in
+            let ls = vocabFSRSStates[lhs.id]
+            let rs = vocabFSRSStates[rhs.id]
+            let lIsNew = ls == nil || ls?.phase == .new
+            let rIsNew = rs == nil || rs?.phase == .new
+            if lIsNew != rIsNew { return !lIsNew }
+            let ld = ls?.dueAt ?? lhs.savedAt
+            let rd = rs?.dueAt ?? rhs.savedAt
+            if ld != rd { return ld < rd }
+            return lhs.savedAt < rhs.savedAt
+        }
+    }
+
+    public func previewFSRSIntervalText(
+        for entryID: UUID,
+        rating: MemoryReviewRating,
+        now: Date = Date()
+    ) -> String {
+        let outcome = FSRSScheduler.schedule(
+            state: fsrsState(for: entryID),
+            rating: rating,
+            now: now
         )
-        guard triggerCeremonyIfNewlyConquered else { return }
-
-        if let event = activeTechTree.detectHighestBreakthrough(
-            from: previousMetrics,
-            to: next,
-            previousMasteredIDs: prevMastered,
-            nextMasteredIDs: techTreeProgress.masteredNodeIDs,
-            anchorNodeID: anchorNodeID
-        ) {
-            latestBreakthroughFXEvent = event
-            switch event.kind {
-            case .stageTransition, .singularity:
-                presentTechTreeBreakthroughRibbon(event)
-            case .directionApex, .humanCanonComplete:
-                techTreeRibbonClearTask?.cancel()
-                activeBreakthroughRibbon = nil
-                activeBreakthroughCeremony = event
-            }
+        let days = outcome.scheduledIntervalDays
+        if days <= 0.0 || rating == .again {
+            return "10 分钟"
         }
-    }
-
-    public var techTreeMajorCatalog: TechTreeMajorCatalog {
-        BuiltInAllIndustryTechTree.majorCatalog
-    }
-
-    /// 首次引导或重选完成：原子写入已勾选 K-12 已修课程、所选大学专业并开启迷雾技能树。
-    public func completeTechTreeOnboarding(
-        claimedK12NodeIDs: Set<String>,
-        selectedMajorID: String?,
-        additionalMajorIDs: [String] = []
-    ) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        let prevK12 = updated.learnerProfile.claimedK12NodeIDs
-        let removedK12 = prevK12.subtracting(claimedK12NodeIDs)
-        let now = Date()
-
-        // 取消之前在引导中勾选但本次取消勾选的 K-12 节点
-        for id in removedK12 {
-            updated.masteredNodeIDs.remove(id)
-            updated.inProgressNodeIDs.remove(id)
-            updated.completedUnitIDsByNode.removeValue(forKey: id)
-        }
-        // 点亮本次勾选的 K-12 已修节点
-        for id in claimedK12NodeIDs {
-            if let node = activeTechTree.node(for: id) {
-                updated.masteredNodeIDs.insert(id)
-                updated.inProgressNodeIDs.remove(id)
-                updated.lastReviewedAtByNode[id] = now
-                updated.completedUnitIDsByNode[id] = Set(node.resolvedKnowledgeUnits(includingCustom: updated.customUnitsByNode).map(\.id))
-            }
-        }
-
-        var majors: [String] = []
-        if let primary = selectedMajorID, techTreeMajorCatalog.major(for: primary) != nil {
-            majors.append(primary)
-        }
-        for extra in additionalMajorIDs where !majors.contains(extra) && techTreeMajorCatalog.major(for: extra) != nil {
-            majors.append(extra)
-        }
-
-        updated.learnerProfile.hasCompletedOnboarding = true
-        updated.learnerProfile.claimedK12NodeIDs = claimedK12NodeIDs
-        updated.learnerProfile.selectedMajorIDs = majors
-        updated.updatedAt = now
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        persistTechTreeProgressStateAsync(updated, in: graphID)
-    }
-
-    public func updateTechTreeK12Selection(_ nodeIDs: Set<String>) {
-        completeTechTreeOnboarding(
-            claimedK12NodeIDs: nodeIDs,
-            selectedMajorID: techTreeProgress.learnerProfile.selectedMajorIDs.first,
-            additionalMajorIDs: Array(techTreeProgress.learnerProfile.selectedMajorIDs.dropFirst())
-        )
-    }
-
-    public func selectPrimaryTechTreeMajor(_ majorID: String?) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        if let majorID, techTreeMajorCatalog.major(for: majorID) != nil {
-            var list = [majorID]
-            for extra in updated.learnerProfile.selectedMajorIDs where extra != majorID {
-                list.append(extra)
-            }
-            updated.learnerProfile.selectedMajorIDs = list
-        } else {
-            updated.learnerProfile.selectedMajorIDs = []
-            updated.learnerProfile.selectedSpecializationIDs = []
-        }
-        updated.learnerProfile.hasCompletedOnboarding = true
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        persistTechTreeProgressStateAsync(updated, in: graphID)
-    }
-
-    public func toggleTechTreeSpecialization(_ subfieldID: String) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        var specs = updated.learnerProfile.selectedSpecializationIDs
-        if let idx = specs.firstIndex(of: subfieldID) {
-            specs.remove(at: idx)
-        } else {
-            specs.append(subfieldID)
-        }
-        updated.learnerProfile.selectedSpecializationIDs = specs
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        persistTechTreeProgressStateAsync(updated, in: graphID)
-    }
-
-    public func setTechTreeSpecializationSelection(_ subfieldIDs: [String]) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        var deduped: [String] = []
-        for id in subfieldIDs where !deduped.contains(id) {
-            deduped.append(id)
-        }
-        updated.learnerProfile.selectedSpecializationIDs = deduped
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        persistTechTreeProgressStateAsync(updated, in: graphID)
-    }
-
-    public func setTechTreeDisplayMode(_ mode: TechTreeDisplayMode) {
-        guard techTreeProgress.learnerProfile.preferredDisplayMode != mode else { return }
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        updated.learnerProfile.preferredDisplayMode = mode
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        persistTechTreeProgressStateAsync(updated, in: graphID)
-    }
-
-    public func toggleCollapseMasteredFoundation() {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        updated.learnerProfile.collapseMasteredFoundation.toggle()
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        persistTechTreeProgressStateAsync(updated, in: graphID)
-    }
-
-    private func persistTechTreeProgressStateAsync(_ state: TechTreeProgressState, in graphID: String) {
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.restoreProgressState(state, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func presentTechTreeBreakthroughRibbon(_ event: TechTreeBreakthroughEvent) {
-        techTreeRibbonClearTask?.cancel()
-        activeBreakthroughRibbon = event
-        techTreeRibbonClearTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(4.8))
-            guard let self, !Task.isCancelled else { return }
-            self.activeBreakthroughRibbon = nil
-        }
-    }
-
-    public func showHumanCanonCompendiumIfConquered() {
-        guard techTreeMetrics.isAllKnowledgeConquered else { return }
-        let anchor = activeTechTree.nodes.last(where: \.isDirectionApex) ?? activeTechTree.nodes.last
-        let event = TechTreeBreakthroughEvent(
-            id: "bt.canon.reopen.\(activeTechTree.id)",
-            kind: .humanCanonComplete,
-            domain: anchor?.domain ?? .mathematics,
-            anchorNodeID: anchor?.id ?? "",
-            relatedNodeIDs: Array(activeTechTree.nodes.map(\.id).prefix(48)),
-            disciplineName: "全学科门类",
-            directionName: "全部研究方向",
-            title: "已修毕人类可授之学",
-            subtitle: "All Teachable Human Knowledge Completed",
-            epitaph: "从识字算数、中学分科，到各国大学与专著里能讲授给后人的全部定论，你都已经走完了。\n\n读过人类几千年整理好的书，才算真正看清书架的尽头在哪里。此刻身后再无待补的课本，身前也没有现成的标准答案——欢迎站在书页之外的真实世界里：你终于够格去问没有答案的问题了。\n\n巨人肩上，再往前一步。",
-            openProblemHint: "人类知识边界之外的每一个未知课题",
-            completedTextbooks: techTreeMetrics.directionBreakdowns.flatMap(\.featuredTextbooks).prefix(8).map { $0 },
-            totalDirectionHours: techTreeMetrics.completedHours,
-            accentHex: "#FACC15"
-        )
-        activeBreakthroughCeremony = event
-    }
-
-    public func selectTechTree(id: String) {
-        guard techTreeGraphs.contains(where: { $0.id == id }) else { return }
-        activeTechTreeID = id
-        techTreeImportError = nil
-        techTreeValidationWarnings = []
-        activeBreakthroughCeremony = nil
-        activeBreakthroughRibbon = nil
-        if let cached = techTreeProgressByID[id] {
-            techTreeProgress = cached
-        } else {
-            techTreeProgress = TechTreeProgressState(graphID: id)
-        }
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        let store = techTreeStore
-        let targetGraph = techTreeGraphs.first(where: { $0.id == id })
-        Task { @MainActor [weak self] in
-            try? await store.setActiveGraphID(id)
-            let rawState = await store.progressState(for: id)
-            let cleanedState: TechTreeProgressState
-            if let targetGraph, let cleaned = try? await store.reconcileProgress(rawState, against: targetGraph) {
-                cleanedState = cleaned
-            } else {
-                cleanedState = rawState
-            }
-            guard let self, self.activeTechTreeID == id else { return }
-            self.techTreeProgressByID[id] = cleanedState
-            self.techTreeProgress = cleanedState
-            self.refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        }
+        let rounded = max(1, Int(days.rounded()))
+        return "\(rounded) 天"
     }
 
     @discardableResult
-    public func importTechTreeOutline(
-        data: Data,
-        fileNameHint: String? = nil,
-        graphTitle: String? = nil
-    ) async -> Result<TechTreeGraph, Error> {
-        techTreeImportError = nil
-        techTreeValidationWarnings = []
-        do {
-            let result = try await Task.detached(priority: .userInitiated) {
-                try TechTreeOutlineImporter.importOutline(
-                    data: data,
-                    fileNameHint: fileNameHint,
-                    graphTitle: graphTitle
-                )
-            }.value
-
-            try await techTreeStore.upsertCustomGraph(result.graph, activate: true)
-            let freshProgress = await techTreeStore.progressState(for: result.graph.id)
-
-            if let existingIdx = techTreeGraphs.firstIndex(where: { $0.id == result.graph.id }) {
-                techTreeGraphs[existingIdx] = result.graph
-            } else {
-                techTreeGraphs.append(result.graph)
-            }
-            activeTechTreeID = result.graph.id
-            techTreeProgressByID[result.graph.id] = freshProgress
-            techTreeProgress = freshProgress
-            refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-            techTreeValidationWarnings = result.warnings
-            techTreeImportError = nil
-            return .success(result.graph)
-        } catch {
-            techTreeImportError = error.localizedDescription
-            return .failure(error)
-        }
-    }
-
-    public func deleteCustomTechTree(id: String) {
-        guard id != BuiltInAllIndustryTechTree.graphID else { return }
-        techTreeGraphs.removeAll { $0.id == id }
-        techTreeProgressByID.removeValue(forKey: id)
-        if activeTechTreeID == id {
-            activeTechTreeID = BuiltInAllIndustryTechTree.graphID
-            techTreeProgress = techTreeProgressByID[activeTechTreeID] ?? TechTreeProgressState(graphID: activeTechTreeID)
-            refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        }
-        let store = techTreeStore
-        Task {
-            try? await store.deleteCustomGraph(id: id)
-        }
-    }
-
-    public func techTreeNodeStatus(for nodeID: String) -> TechTreeNodeStatus {
-        activeTechTree.unlockState(
-            for: nodeID,
-            masteredIDs: techTreeProgress.masteredNodeIDs,
-            inProgressIDs: techTreeProgress.inProgressNodeIDs
+    public func reviewVocabularyEntry(
+        _ entryID: UUID,
+        rating: MemoryReviewRating,
+        now: Date = Date()
+    ) -> FSRSScheduleOutcome {
+        let outcome = FSRSScheduler.schedule(
+            state: fsrsState(for: entryID),
+            rating: rating,
+            now: now
         )
+        vocabFSRSStates[entryID] = outcome.nextState
+        vocabReviewedTodayCount += 1
+        persistVocabFSRSStates()
+        return outcome
     }
 
-    public func setTechTreeNodeStatus(_ status: TechTreeNodeStatus, nodeID: String) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        let prevMastered = updated.masteredNodeIDs
-        let targetNode = activeTechTree.node(for: nodeID)
-        let allUnitIDs = targetNode.map { Set($0.resolvedKnowledgeUnits(includingCustom: updated.customUnitsByNode).map(\.id)) }
-        let now = Date()
-        switch status {
-        case .mastered:
-            updated.masteredNodeIDs.insert(nodeID)
-            updated.inProgressNodeIDs.remove(nodeID)
-            updated.lastReviewedAtByNode[nodeID] = now
-            if let allUnitIDs, !allUnitIDs.isEmpty {
-                updated.completedUnitIDsByNode[nodeID] = allUnitIDs
-            }
-        case .inProgress:
-            updated.masteredNodeIDs.remove(nodeID)
-            updated.inProgressNodeIDs.insert(nodeID)
-            updated.lastReviewedAtByNode[nodeID] = now
-        case .available, .locked:
-            updated.masteredNodeIDs.remove(nodeID)
-            updated.inProgressNodeIDs.remove(nodeID)
-            updated.completedUnitIDsByNode.removeValue(forKey: nodeID)
+    private func persistVocabFSRSStates() {
+        guard shouldPersistDefaults else { return }
+        let rawMap = Dictionary(uniqueKeysWithValues: vocabFSRSStates.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(rawMap) {
+            UserDefaults.standard.set(data, forKey: Self.keyFSRSVocabStates)
         }
-        updated.updatedAt = now
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(
-            triggerCeremonyIfNewlyConquered: status == .mastered,
-            anchorNodeID: nodeID,
-            previousMasteredIDs: prevMastered
-        )
-        if status == .mastered {
-            notifyUnlockCascadeIfNeeded(beforeMastered: prevMastered, afterMastered: updated.masteredNodeIDs)
-        }
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.setNodeStatus(status, nodeID: nodeID, allUnitIDs: allUnitIDs, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func toggleTechTreeKnowledgeUnit(_ unitID: String, in node: TechTreeNode) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        let prevMastered = updated.masteredNodeIDs
-        let customList = updated.customUnitsByNode[node.id] ?? []
-        let validIDs = Set(node.resolvedKnowledgeUnits(includingCustom: updated.customUnitsByNode).map(\.id))
-        var completed = updated.masteredNodeIDs.contains(node.id)
-            ? validIDs
-            : (updated.completedUnitIDsByNode[node.id] ?? []).intersection(validIDs)
-
-        let now = Date()
-        if completed.contains(unitID) {
-            completed.remove(unitID)
-        } else {
-            completed.insert(unitID)
-            updated.lastReviewedAtByNode[node.id] = now
-        }
-
-        let prerequisitesMet = node.prerequisiteIDs.allSatisfy { updated.masteredNodeIDs.contains($0) }
-        var didCompleteNode = false
-        if completed.isEmpty {
-            updated.completedUnitIDsByNode.removeValue(forKey: node.id)
-            updated.masteredNodeIDs.remove(node.id)
-            updated.inProgressNodeIDs.remove(node.id)
-        } else if completed.count >= validIDs.count && prerequisitesMet {
-            updated.completedUnitIDsByNode[node.id] = validIDs
-            updated.masteredNodeIDs.insert(node.id)
-            updated.inProgressNodeIDs.remove(node.id)
-            updated.lastReviewedAtByNode[node.id] = now
-            didCompleteNode = true
-        } else {
-            updated.completedUnitIDsByNode[node.id] = completed
-            updated.masteredNodeIDs.remove(node.id)
-            updated.inProgressNodeIDs.insert(node.id)
-        }
-        updated.updatedAt = now
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(
-            triggerCeremonyIfNewlyConquered: didCompleteNode,
-            anchorNodeID: node.id,
-            previousMasteredIDs: prevMastered
-        )
-        if didCompleteNode {
-            notifyUnlockCascadeIfNeeded(beforeMastered: prevMastered, afterMastered: updated.masteredNodeIDs)
-        }
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.toggleKnowledgeUnit(
-                unitID,
-                for: node,
-                prerequisitesMet: prerequisitesMet,
-                customUnits: customList,
-                in: graphID
-            ),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    /// 认领指定节点的全部前置知识类别为已掌握（适合已有前置学历的学习者直达高阶课程）。
-    public func unlockTechTreeAncestors(for nodeID: String) {
-        let graphID = activeTechTreeID
-        let ancestorIDs = activeTechTree.ancestors(of: nodeID)
-        guard !ancestorIDs.isEmpty else { return }
-
-        let previousSnapshot = techTreeProgress
-        var unitsMap: [String: Set<String>] = [:]
-        var updated = techTreeProgress
-        let now = Date()
-        for aid in ancestorIDs {
-            updated.masteredNodeIDs.insert(aid)
-            updated.inProgressNodeIDs.remove(aid)
-            updated.lastReviewedAtByNode[aid] = now
-            if let n = activeTechTree.node(for: aid) {
-                let ids = Set(n.resolvedKnowledgeUnits(includingCustom: updated.customUnitsByNode).map(\.id))
-                updated.completedUnitIDsByNode[aid] = ids
-                unitsMap[aid] = ids
-            }
-        }
-        let prevMastered = techTreeProgress.masteredNodeIDs
-        updated.updatedAt = now
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(
-            triggerCeremonyIfNewlyConquered: true,
-            anchorNodeID: nodeID,
-            previousMasteredIDs: prevMastered
-        )
-        presentTechTreeUndoBanner(
-            previousState: previousSnapshot,
-            message: "已点亮 \(ancestorIDs.count) 个前置星节点（4 秒内可撤回）"
-        )
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.claimStageOrAncestorsMastered(nodeIDs: ancestorIDs, allUnitIDsByNode: unitsMap, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    /// 国内基础教育学段认领（严格按中国教育主科口径点亮，绝不误认领财经/信息编程/通用技术/农耕烹饪等拓展课程）。
-    public func claimTextbookStageMastered(profile: TechTreeChinaStageClaimProfile) {
-        let graphID = activeTechTreeID
-        let eligibleIDs = activeTechTree.eligibleChinaMainSubjectNodeIDs(for: profile)
-        guard !eligibleIDs.isEmpty else { return }
-
-        var toMaster = Set(eligibleIDs)
-        // 为保险起见，闭环补全非拓展课前置祖先（如高中生物所需的初中化学，绝不跨入 literacyExtension）
-        for id in eligibleIDs {
-            for aid in activeTechTree.ancestors(of: id) {
-                if let anc = activeTechTree.node(for: aid),
-                   anc.curriculumRole != .literacyExtension,
-                   anc.curriculumRole != .higherEducation,
-                   anc.stage <= profile.maxStage {
-                    toMaster.insert(aid)
-                }
-            }
-        }
-
-        let previousSnapshot = techTreeProgress
-        let newlyMasteredCount = toMaster.subtracting(previousSnapshot.masteredNodeIDs).count
-        let excludedCount = activeTechTree.excludedNonCoreExtensionNodeIDs(for: profile.maxStage).count
-
-        var unitsMap: [String: Set<String>] = [:]
-        var updated = techTreeProgress
-        let now = Date()
-        for id in toMaster {
-            updated.masteredNodeIDs.insert(id)
-            updated.inProgressNodeIDs.remove(id)
-            updated.lastReviewedAtByNode[id] = now
-            if let n = activeTechTree.node(for: id) {
-                let ids = Set(n.resolvedKnowledgeUnits(includingCustom: updated.customUnitsByNode).map(\.id))
-                updated.completedUnitIDsByNode[id] = ids
-                unitsMap[id] = ids
-            }
-        }
-        updated.updatedAt = now
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(
-            triggerCeremonyIfNewlyConquered: true,
-            anchorNodeID: toMaster.sorted().last,
-            previousMasteredIDs: previousSnapshot.masteredNodeIDs
-        )
-        notifyUnlockCascadeIfNeeded(beforeMastered: previousSnapshot.masteredNodeIDs, afterMastered: updated.masteredNodeIDs)
-        presentTechTreeUndoBanner(
-            previousState: previousSnapshot,
-            message: "已认领「\(profile.maxStage.shortTitle)主科」：点亮 \(max(newlyMasteredCount, toMaster.count)) 科，已排除 \(excludedCount) 项拓展课程"
-        )
-
-        let orderedIDs = Array(toMaster)
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.claimStageOrAncestorsMastered(nodeIDs: orderedIDs, allUnitIDsByNode: unitsMap, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    /// 便捷入口：使用推荐国内主科配置认领指定学段。
-    public func claimTextbookStageMastered(_ maxStage: TechTreeTextbookStage) {
-        claimTextbookStageMastered(profile: TechTreeChinaStageClaimProfile.recommendedDefault(for: maxStage))
-    }
-
-    /// 撤回最近一次学段/前置批量认领（4 秒后悔药）。
-    public func undoLastTechTreeClaim() {
-        guard let previous = techTreeUndoSnapshot else { return }
-        let graphID = activeTechTreeID
-        techTreeUndoClearTask?.cancel()
-        techTreeUndoSnapshot = nil
-        techTreeUndoBannerMessage = nil
-        techTreeProgress = previous
-        techTreeProgressByID[graphID] = previous
-        techTreeRibbonClearTask?.cancel()
-        activeBreakthroughCeremony = nil
-        activeBreakthroughRibbon = nil
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.restoreProgressState(previous, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func addCustomTechTreeUnit(
-        title: String,
-        textbookRef: String,
-        xp: Int = 24,
-        to node: TechTreeNode
-    ) {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let graphID = activeTechTreeID
-        let ref = textbookRef.trimmingCharacters(in: .whitespacesAndNewlines)
-        let unit = TechTreeKnowledgeUnit(
-            id: "\(node.id).custom.\(UUID().uuidString.prefix(8))",
-            title: trimmed,
-            textbookRef: ref.isEmpty ? "个人补充笔记" : ref,
-            xp: max(10, min(100, xp))
-        )
-        var updated = techTreeProgress
-        var list = updated.customUnitsByNode[node.id] ?? []
-        list.append(unit)
-        updated.customUnitsByNode[node.id] = list
-        if updated.masteredNodeIDs.contains(node.id) {
-            let baseIDs = Set(node.resolvedKnowledgeUnits.map(\.id))
-            updated.completedUnitIDsByNode[node.id] = (updated.completedUnitIDsByNode[node.id] ?? []).union(baseIDs)
-            updated.masteredNodeIDs.remove(node.id)
-            updated.inProgressNodeIDs.insert(node.id)
-        }
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.restoreProgressState(updated, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func removeCustomTechTreeUnit(_ unitID: String, from node: TechTreeNode) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        var list = updated.customUnitsByNode[node.id] ?? []
-        list.removeAll { $0.id == unitID }
-        if list.isEmpty {
-            updated.customUnitsByNode.removeValue(forKey: node.id)
-        } else {
-            updated.customUnitsByNode[node.id] = list
-        }
-        updated.completedUnitIDsByNode[node.id]?.remove(unitID)
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.removeCustomKnowledgeUnit(unitID: unitID, from: node, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func markTechTreeNodeReviewed(_ nodeID: String) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        let now = Date()
-        updated.lastReviewedAtByNode[nodeID] = now
-        updated.updatedAt = now
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        showTechTreeUnlockToast("已完成温故巩固：记忆热力已回满 100%")
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.markNodeReviewed(nodeID: nodeID, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func logTechTreeStudyMinutes(_ minutes: Int, for nodeID: String) {
-        guard minutes > 0 else { return }
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        let now = Date()
-        updated.loggedMinutesByNode[nodeID, default: 0] += minutes
-        updated.lastReviewedAtByNode[nodeID] = now
-        updated.updatedAt = now
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        showTechTreeUnlockToast("心流专注 +\(minutes) 分钟已计入档案")
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.logStudyMinutes(minutes, for: nodeID, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func exportTechTreeProgressJSON() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return try encoder.encode(techTreeProgress)
-    }
-
-    @discardableResult
-    public func importTechTreeProgressJSON(_ data: Data) async throws -> TechTreeProgressState {
-        let graphID = activeTechTreeID
-        let persisted = try await techTreeStore.importProgressData(data, into: graphID)
-        techTreeProgress = persisted
-        techTreeProgressByID[graphID] = persisted
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-        showTechTreeUnlockToast("学习星图进度档案已导入并覆盖")
-        return persisted
-    }
-
-    private func presentTechTreeUndoBanner(previousState: TechTreeProgressState, message: String) {
-        techTreeUndoClearTask?.cancel()
-        techTreeUndoSnapshot = previousState
-        techTreeUndoBannerMessage = message
-        techTreeUndoClearTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(4))
-            guard let self, !Task.isCancelled else { return }
-            self.techTreeUndoSnapshot = nil
-            self.techTreeUndoBannerMessage = nil
-        }
-    }
-
-    private func showTechTreeUnlockToast(_ message: String) {
-        techTreeToastClearTask?.cancel()
-        techTreeUnlockToastMessage = message
-        techTreeToastClearTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(3.2))
-            guard let self, !Task.isCancelled else { return }
-            self.techTreeUnlockToastMessage = nil
-        }
-    }
-
-    private func notifyUnlockCascadeIfNeeded(beforeMastered: Set<String>, afterMastered: Set<String>) {
-        var newlyAvailableTitles: [String] = []
-        for node in activeTechTree.nodes {
-            guard !afterMastered.contains(node.id) else { continue }
-            let wasLocked = !node.prerequisiteIDs.allSatisfy { beforeMastered.contains($0) }
-            let nowUnlocked = node.prerequisiteIDs.allSatisfy { afterMastered.contains($0) }
-            if wasLocked && nowUnlocked {
-                newlyAvailableTitles.append(node.title)
-            }
-        }
-        guard !newlyAvailableTitles.isEmpty else { return }
-        let preview = newlyAvailableTitles.prefix(2).joined(separator: "、")
-        let suffix = newlyAvailableTitles.count > 2 ? " 等 \(newlyAvailableTitles.count) 颗新星" : ""
-        showTechTreeUnlockToast("星轨激活！新解锁：\(preview)\(suffix)")
-    }
-
-    public func toggleTechTreeNodeMastered(_ nodeID: String) {
-        if techTreeProgress.masteredNodeIDs.contains(nodeID) {
-            setTechTreeNodeStatus(.available, nodeID: nodeID)
-        } else {
-            setTechTreeNodeStatus(.mastered, nodeID: nodeID)
-        }
-    }
-
-    public func toggleTechTreeNodeInProgress(_ nodeID: String) {
-        if techTreeProgress.inProgressNodeIDs.contains(nodeID) {
-            setTechTreeNodeStatus(.available, nodeID: nodeID)
-        } else {
-            setTechTreeNodeStatus(.inProgress, nodeID: nodeID)
-        }
-    }
-
-    public func toggleTechTreeGoalBookmark(_ nodeID: String) {
-        let graphID = activeTechTreeID
-        var updated = techTreeProgress
-        if updated.bookmarkedGoalNodeIDs.contains(nodeID) {
-            updated.bookmarkedGoalNodeIDs.remove(nodeID)
-        } else {
-            updated.bookmarkedGoalNodeIDs.insert(nodeID)
-        }
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.toggleBookmarkedGoal(nodeID: nodeID, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func updateTechTreeNodeNote(_ note: String, nodeID: String) {
-        let graphID = activeTechTreeID
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        var updated = techTreeProgress
-        if trimmed.isEmpty {
-            updated.personalNotes.removeValue(forKey: nodeID)
-        } else {
-            updated.personalNotes[nodeID] = trimmed
-        }
-        updated.updatedAt = Date()
-        techTreeProgress = updated
-        techTreeProgressByID[graphID] = updated
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.updatePersonalNote(note, nodeID: nodeID, in: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    public func resetActiveTechTreeProgress() {
-        let graphID = activeTechTreeID
-        techTreeUndoClearTask?.cancel()
-        techTreeUndoSnapshot = nil
-        techTreeUndoBannerMessage = nil
-        techTreeUnlockToastMessage = nil
-        let fresh = TechTreeProgressState(graphID: graphID, updatedAt: Date())
-        techTreeProgress = fresh
-        techTreeProgressByID[graphID] = fresh
-        techTreeRibbonClearTask?.cancel()
-        activeBreakthroughCeremony = nil
-        activeBreakthroughRibbon = nil
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-
-        let store = techTreeStore
-        Task { @MainActor [weak self] in
-            if let persisted = try? await store.resetProgress(for: graphID),
-               let self, self.activeTechTreeID == graphID {
-                self.techTreeProgressByID[graphID] = persisted
-            }
-        }
-    }
-
-    /// 仅供 UI 自动化回归场景使用：将进度预置为「除最后一个高阶研究方向顶点教材外全部修毕」，
-    /// 以便实测在完成最后 1 项顶点课程时触发「已修毕人类可授之学」全景手账。
-    public func prepareVerificationTechTreeNearComplete() async {
-        await bootstrapTask?.value
-        activeTechTreeID = BuiltInAllIndustryTechTree.graphID
-        let graph = activeTechTree
-        techTreeGraphs = [graph]
-        isTechTreeLoaded = true
-        var updated = TechTreeProgressState(graphID: graph.id, updatedAt: Date())
-        let unlockableSubfields = Set(techTreeMajorCatalog.majors.flatMap(\.unlockableDirectionIDs))
-        let apexNodes = graph.nodes.filter(\.isDirectionApex)
-        let lastApexNode = apexNodes.last(where: { unlockableSubfields.contains($0.subfieldID) })
-            ?? apexNodes.last
-            ?? graph.nodes.last
-        let lastApexID = lastApexNode?.id
-        for node in graph.nodes where node.id != lastApexID {
-            updated.masteredNodeIDs.insert(node.id)
-            updated.completedUnitIDsByNode[node.id] = Set(node.resolvedKnowledgeUnits.map(\.id))
-        }
-        updated.learnerProfile.hasCompletedOnboarding = true
-        if let targetApex = lastApexNode {
-            if let matchingMajor = techTreeMajorCatalog.majors.first(where: { $0.unlockableDirectionIDs.contains(targetApex.subfieldID) })
-                ?? techTreeMajorCatalog.majors.first {
-                updated.learnerProfile.selectedMajorIDs = [matchingMajor.id]
-            }
-            updated.learnerProfile.selectedSpecializationIDs = [targetApex.subfieldID]
-        }
-        techTreeProgress = updated
-        techTreeProgressByID[graph.id] = updated
-        activeBreakthroughCeremony = nil
-        activeBreakthroughRibbon = nil
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
-    }
-
-    /// 仅供 UI 与单测验证第三重「研究方向登顶（已修毕〔方向名〕可授之学）」：保留首个研究方向最后 1 颗顶点课程未修毕。
-    public func prepareVerificationDirectionNearComplete() async {
-        await bootstrapTask?.value
-        activeTechTreeID = BuiltInAllIndustryTechTree.graphID
-        let graph = activeTechTree
-        guard let targetApex = graph.nodes.first(where: \.isDirectionApex) else { return }
-        let dirNodes = graph.nodes.filter {
-            $0.stage >= .undergraduate
-                && $0.domain == targetApex.domain
-                && ($0.subfieldID == targetApex.subfieldID || $0.researchDirection == targetApex.researchDirection)
-                && $0.id != targetApex.id
-        }
-        var requiredIDs = Set(dirNodes.map(\.id))
-        for n in dirNodes {
-            requiredIDs.formUnion(graph.ancestors(of: n.id))
-        }
-        for aid in graph.ancestors(of: targetApex.id) where aid != targetApex.id {
-            requiredIDs.insert(aid)
-        }
-        var updated = TechTreeProgressState(graphID: graph.id, updatedAt: Date())
-        for id in requiredIDs {
-            if let node = graph.node(for: id) {
-                updated.masteredNodeIDs.insert(id)
-                updated.completedUnitIDsByNode[id] = Set(node.resolvedKnowledgeUnits.map(\.id))
-            }
-        }
-        techTreeProgress = updated
-        techTreeProgressByID[graph.id] = updated
-        activeBreakthroughCeremony = nil
-        activeBreakthroughRibbon = nil
-        refreshTechTreeMetrics(triggerCeremonyIfNewlyConquered: false)
     }
 }

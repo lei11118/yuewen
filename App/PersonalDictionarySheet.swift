@@ -16,12 +16,14 @@ struct PersonalDictionarySheet: View {
     enum DictionaryTab: String, CaseIterable, Identifiable {
         case packs = "packs"
         case saved = "saved"
+        case review = "review"
 
         var id: String { rawValue }
         var title: String {
             switch self {
             case .packs: return "专业词典库"
             case .saved: return "个人生词本"
+            case .review: return "间隔复习"
             }
         }
     }
@@ -45,6 +47,10 @@ struct PersonalDictionarySheet: View {
     @State private var revealedEntryIDs: Set<UUID> = []
     @State private var manuallyMaskedEntryIDs: Set<UUID> = []
 
+    // FSRS-5 间隔记忆复习状态
+    @State private var isReviewAnswerRevealed: Bool = false
+    @State private var includeAheadCards: Bool = false
+
     @State private var editingEntry: SavedDictionaryEntry?
     @State private var editedTranslation: String = ""
     @State private var editedNote: String = ""
@@ -62,21 +68,36 @@ struct PersonalDictionarySheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 顶部选项卡（专业词典库 / 个人生词本）
+            // 顶部选项卡（专业词典库 / 个人生词本 / FSRS 间隔复习）
+            let dueCount = model.dueVocabularyEntries().count
             HStack(spacing: 6) {
                 ForEach(DictionaryTab.allCases) { tab in
                     let active = (selectedTab == tab)
                     let tabShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                    let tabIcon: String = switch tab {
+                    case .packs: "books.vertical"
+                    case .saved: "bookmark.circle"
+                    case .review: "clock.arrow.circlepath"
+                    }
+                    let tabLabel: String = switch tab {
+                    case .packs: tab.title
+                    case .saved: "\(tab.title) (\(model.translationEngine.savedEntries.count))"
+                    case .review: dueCount > 0 ? "\(tab.title) (\(dueCount))" : tab.title
+                    }
                     Button {
                         withAnimation(YuewenMotion.snappyTap) {
                             selectedTab = tab
+                            if tab == .review {
+                                isReviewAnswerRevealed = false
+                            }
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: tab == .packs ? "books.vertical" : "bookmark.circle")
+                            Image(systemName: tabIcon)
                                 .font(.system(size: 11.5, weight: .semibold))
-                            Text(tab == .packs ? tab.title : "\(tab.title) (\(model.translationEngine.savedEntries.count))")
+                            Text(tabLabel)
                                 .font(YuewenFonts.humanistUI(size: 12, weight: active ? .bold : .medium))
+                                .lineLimit(1)
                         }
                         .foregroundStyle(active ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
                         .frame(maxWidth: .infinity)
@@ -99,48 +120,52 @@ struct PersonalDictionarySheet: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
 
-            // 检索输入框
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                TextField(
-                    selectedTab == .packs ? "查词试译（覆盖 29.8 万开源词条，按当前词典库实时出译）..." : "搜索生词、译文或语境例句...",
-                    text: $searchText
-                )
-                .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
-                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .accessibilityIdentifier("dict.searchField")
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                        dictSearchHits = []
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(10)
-            .background(
-                YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
-                    .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.55))
-                    .overlay(
-                        YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
-                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+            if selectedTab != .review {
+                // 检索输入框
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                    TextField(
+                        selectedTab == .packs ? "查词试译（覆盖 29.8 万开源词条，按当前词典库实时出译）..." : "搜索生词、译文或语境例句...",
+                        text: $searchText
                     )
-            )
-            .padding(12)
-            .onChange(of: searchText) { _, newValue in
-                refreshLiveDictionarySearch(query: newValue)
-            }
-            .onChange(of: model.activeDictionaryPack) { _, _ in
-                refreshLiveDictionarySearch(query: searchText)
+                    .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("dict.searchField")
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                            dictSearchHits = []
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+                .background(
+                    YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.55))
+                        .overlay(
+                            YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
+                                .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                        )
+                )
+                .padding(12)
+                .onChange(of: searchText) { _, newValue in
+                    refreshLiveDictionarySearch(query: newValue)
+                }
+                .onChange(of: model.activeDictionaryPack) { _, _ in
+                    refreshLiveDictionarySearch(query: searchText)
+                }
+            } else {
+                Spacer().frame(height: 10)
             }
 
             if selectedTab == .packs {
@@ -183,10 +208,13 @@ struct PersonalDictionarySheet: View {
 
             SwissRule(weight: 0.9, color: YuewenTheme.Colors.hairlineBorder)
 
-            if selectedTab == .packs {
+            switch selectedTab {
+            case .packs:
                 dictionaryPacksContent
-            } else {
+            case .saved:
                 savedVocabularyContent
+            case .review:
+                fsrsReviewDeckView
             }
         }
         .atelierSheetSurface(showsTopAccentBar: false)
@@ -773,6 +801,215 @@ struct PersonalDictionarySheet: View {
             }.value
             guard token == dictSearchToken else { return }
             dictSearchHits = hits
+        }
+    }
+
+    // MARK: - FSRS-5 科学间隔记忆复习卡组
+
+    @ViewBuilder
+    private var fsrsReviewDeckView: some View {
+        let allSaved = model.translationEngine.savedEntries
+        let dueEntries = model.dueVocabularyEntries()
+        let activeQueue: [SavedDictionaryEntry] = !dueEntries.isEmpty
+            ? dueEntries
+            : (includeAheadCards ? allSaved : [])
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Text("FSRS-5 间隔记忆调度")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                    Spacer()
+                    Text("待巩固 \(dueEntries.count) · 今日已复习 \(model.vocabReviewedTodayCount)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                }
+
+                if allSaved.isEmpty {
+                    YuewenAtelierSectionCard(
+                        title: "尚未收藏任何生词",
+                        badge: "EMPTY",
+                        accentTint: YuewenTheme.Colors.botanicalEmerald
+                    ) {
+                        Text("在 PDF 或 EPUB 阅读页中划词或用 Pencil 悬停查词后轻点收藏，即可自动编入 FSRS-5 科学间隔记忆队列。")
+                            .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                    }
+                } else if let currentEntry = activeQueue.first {
+                    let cardState = model.fsrsState(for: currentEntry.id)
+                    let cardShape = ArchitecturalChamferShape(
+                        topLeading: 1,
+                        topTrailing: YuewenMath.fib13,
+                        bottomTrailing: 1,
+                        bottomLeading: YuewenMath.fib8
+                    )
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(cardState.reps == 0 ? "NEW · 初次识记" : "FSRS · S=\(String(format: "%.1f", cardState.stability))d · \(cardState.reps)次")
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                            Spacer()
+                            Button {
+                                model.speakSelectionText(currentEntry.wordOrPhrase, languageCode: currentEntry.sourceLanguage)
+                            } label: {
+                                Label("朗读", systemImage: "speaker.wave.2")
+                                    .font(YuewenFonts.humanistUI(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        ArchitecturalChamferShape(uniform: 4)
+                                            .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.75))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Text(currentEntry.wordOrPhrase)
+                            .font(YuewenFonts.displaySerif(size: 24, bold: true))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .textSelection(.enabled)
+
+                        if !currentEntry.contextSentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("「\(currentEntry.contextSentence)」")
+                                .font(YuewenFonts.editorialSerif(size: 13))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    ArchitecturalChamferShape(uniform: 4)
+                                        .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.45))
+                                )
+                        }
+
+                        if !isReviewAnswerRevealed {
+                            Button {
+                                withAnimation(YuewenMotion.snappyTap) {
+                                    isReviewAnswerRevealed = true
+                                }
+                            } label: {
+                                Text("显示释义与笔记")
+                                    .font(YuewenFonts.humanistUI(size: 13, weight: .bold))
+                                    .foregroundStyle(YuewenTheme.Colors.deskBackground)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(
+                                        ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+                                            .fill(YuewenTheme.Colors.sunflowerGold)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("dict.review.revealBtn")
+                        } else {
+                            SwissRule(weight: 0.8, color: YuewenTheme.Colors.hairlineBorder)
+
+                            Text(currentEntry.translation)
+                                .font(YuewenFonts.humanistUI(size: 16, weight: .bold))
+                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                .textSelection(.enabled)
+
+                            if let note = currentEntry.note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("注记：\(note)")
+                                    .font(YuewenFonts.humanistUI(size: 12.5, weight: .regular))
+                                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            }
+
+                            let ratingSpecs: [(rating: MemoryReviewRating, idKey: String, label: String, tint: Color)] = [
+                                (.again, "again", "重来", YuewenAtelierTokens.vermilionAmber),
+                                (.hard, "hard", "困难", YuewenTheme.Colors.swissCobalt),
+                                (.good, "good", "良好", YuewenTheme.Colors.botanicalEmerald),
+                                (.easy, "easy", "简单", YuewenTheme.Colors.sunflowerGold)
+                            ]
+
+                            HStack(spacing: 8) {
+                                ForEach(ratingSpecs, id: \.idKey) { spec in
+                                    let intervalLabel = model.previewFSRSIntervalText(for: currentEntry.id, rating: spec.rating)
+                                    let btnShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                                    Button {
+                                        withAnimation(YuewenMotion.snappyTap) {
+                                            model.reviewVocabularyEntry(currentEntry.id, rating: spec.rating)
+                                            isReviewAnswerRevealed = false
+                                        }
+                                    } label: {
+                                        VStack(spacing: 3) {
+                                            Text(spec.label)
+                                                .font(YuewenFonts.humanistUI(size: 12.5, weight: .bold))
+                                                .foregroundStyle(YuewenTheme.Colors.primaryText)
+                                            Text(intervalLabel)
+                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(spec.tint)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            btnShape
+                                                .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.65))
+                                                .overlay(btnShape.strokeBorder(spec.tint.opacity(0.75), lineWidth: 1.0))
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("dict.review.rate.\(spec.idKey)")
+                                }
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(
+                        cardShape
+                            .fill(YuewenTheme.Colors.porcelainSurface.opacity(0.88))
+                            .overlay(cardShape.strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.55), lineWidth: 1.0))
+                    )
+                    .contentShape(cardShape)
+                    .onTapGesture {
+                        if !isReviewAnswerRevealed {
+                            withAnimation(YuewenMotion.snappyTap) {
+                                isReviewAnswerRevealed = true
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("dict.review.card")
+                } else {
+                    let nextDue = model.vocabFSRSStates.values.map(\.dueAt).filter { $0 > Date() }.min()
+                    let nextHint: String = {
+                        guard let nextDue else { return "所有词条已排入远期记忆曲线。" }
+                        let mins = max(1, Int((nextDue.timeIntervalSinceNow / 60.0).rounded(.up)))
+                        if mins < 60 { return "最近一张复习卡将在约 \(mins) 分钟后到期。" }
+                        let hrs = max(1, Int((nextDue.timeIntervalSinceNow / 3600.0).rounded(.up)))
+                        if hrs < 24 { return "最近一张复习卡将在约 \(hrs) 小时后到期。" }
+                        let days = max(1, Int((nextDue.timeIntervalSinceNow / 86400.0).rounded(.up)))
+                        return "最近一张复习卡将在约 \(days) 天后到期。"
+                    }()
+
+                    YuewenAtelierSectionCard(
+                        title: "今日待复习词汇已全部巩固",
+                        subtitle: "已复习 \(model.vocabReviewedTodayCount) 词",
+                        badge: "CLEAR",
+                        accentTint: YuewenTheme.Colors.botanicalEmerald
+                    ) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(nextHint)
+                                .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
+                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                            Button {
+                                withAnimation(YuewenMotion.snappyTap) {
+                                    includeAheadCards = true
+                                    isReviewAnswerRevealed = false
+                                }
+                            } label: {
+                                Label("提前巩固全部生词 (\(allSaved.count))", systemImage: "arrow.clockwise")
+                                    .font(YuewenFonts.humanistUI(size: 12.5, weight: .bold))
+                            }
+                            .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
+                            .accessibilityIdentifier("dict.review.studyAheadBtn")
+                        }
+                    }
+                }
+            }
+            .padding(14)
         }
     }
 }

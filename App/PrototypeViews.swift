@@ -62,10 +62,6 @@ public struct PrototypeRootView: View {
                             modalAnchorRect = anchor
                             model.isSearchSheetOpen = true
                         },
-                        onOpenTechTree: { anchor in
-                            modalAnchorRect = anchor
-                            model.showTechTreeAtlas = true
-                        },
                         onOpenBookWithTransition: { descriptor, loadAction in
                             startBookOpeningChoreography(descriptor: descriptor, loadAction: loadAction)
                         },
@@ -157,18 +153,6 @@ public struct PrototypeRootView: View {
                 )
                 .transition(.asymmetric(
                     insertion: .opacity.combined(with: .scale(scale: 0.992)),
-                    removal: .opacity
-                ))
-            }
-
-            if model.isPresentingTechTreeAtlas {
-                TechTreeAtlasView(
-                    model: model,
-                    onClose: { model.isPresentingTechTreeAtlas = false }
-                )
-                .zIndex(65)
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.985)),
                     removal: .opacity
                 ))
             }
@@ -304,9 +288,6 @@ public struct PrototypeRootView: View {
             await applyVerificationScene("RULER_CROSSPAGE")
         } else if args.contains("-YUEWEN_SCENE_ARC_EXTENDED") {
             await applyVerificationScene("ARC_EXTENDED")
-        } else if args.contains("-YUEWEN_SCENE_TECHTREE_NEAR_COMPLETE") {
-            await model.prepareVerificationTechTreeNearComplete()
-            model.showTechTreeAtlas = true
         }
     }
 

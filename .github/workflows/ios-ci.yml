@@ -54,10 +54,7 @@ jobs:
         run: |
           ONLY_UNIT="true"
           TEST_MODE="unit"
-          if echo "$COMMIT_MSG" | grep -qE '\[techtree-ui\]'; then
-            ONLY_UNIT="false"
-            TEST_MODE="techtree-ui"
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
             ONLY_UNIT="false"
             TEST_MODE="full-ui"
           elif echo "$COMMIT_MSG" | grep -qE '\[(ui|full-ui)\]'; then
@@ -132,27 +129,7 @@ jobs:
                   assert sample in names, f"Missing bundled test sample in IPA: {sample}"
                   assert len(zf.read(sample)) > 0, f"Empty test sample in IPA: {sample}"
 
-              cloud_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_knowledge_universe_v6.json"
-              majors_entry = "Payload/YuewenPrototype.app/Fixtures/yuewen_major_catalog_v6.json"
-              assert cloud_entry in names, f"Missing {cloud_entry} in IPA"
-              assert majors_entry in names, f"Missing {majors_entry} in IPA"
-              import json as _json
-              cloud_data = _json.loads(zf.read(cloud_entry).decode("utf-8"))
-              assert len(cloud_data["nodes"]) >= 3500, f"Unexpected v6 universe nodes count: {len(cloud_data['nodes'])}"
-              assert len(cloud_data.get("subfields", [])) >= 650, f"Unexpected v6 subfields count: {len(cloud_data.get('subfields', []))}"
-              assert len(set(n["domain"] for n in cloud_data["nodes"])) == 24, "Expected all 24 macro disciplines"
-              assert all(int(n.get("stage", -1)) in (0, 1, 2, 3, 4) for n in cloud_data["nodes"]), "Unexpected stage > 4"
-              assert all(n.get("canonicalTextbooks") and len(n["canonicalTextbooks"]) >= 1 for n in cloud_data["nodes"]), "Missing canonicalTextbooks"
-              assert all(n.get("subfieldID") for n in cloud_data["nodes"]), "Missing subfieldID"
-
-              majors_data = _json.loads(zf.read(majors_entry).decode("utf-8"))
-              majors_list = majors_data.get("majors", [])
-              assert 800 <= len(majors_list) <= 920, f"Unexpected v6 majors count: {len(majors_list)}"
-              assert majors_data.get("gateCount", 0) >= 15, f"Expected >= 15 borderless gates, got {majors_data.get('gateCount')}"
-              assert majors_data.get("groupCount", 0) >= 80, f"Expected >= 80 borderless groups, got {majors_data.get('groupCount')}"
-              majors_blob = _json.dumps(majors_data, ensure_ascii=False)
-              for forbidden in ("教育部", "MOE-", "NCES", "CIP", "GB/T"):
-                  assert forbidden not in majors_blob, f"Policy/country keyword leaked into majors catalog: {forbidden}"
+              assert not any("yuewen_knowledge_universe" in n or "yuewen_major_catalog" in n for n in names), "Obsolete TechTree JSONs must not be bundled in IPA"
 
           raw_sqlite = zlib.decompress(raw_zlib, -zlib.MAX_WBITS)
           with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:
@@ -261,20 +238,6 @@ jobs:
               -destination-timeout 120 \
               -resultBundlePath build/TestResults.xcresult \
               -only-testing:YuewenPrototypeTests \
-              CODE_SIGNING_ALLOWED=NO
-          elif [ "${{ steps.mode.outputs.test_mode }}" = "techtree-ui" ]; then
-            xcodebuild test-without-building \
-              -project YuewenPrototype.xcodeproj \
-              -scheme YuewenPrototype \
-              -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
-              -derivedDataPath build/DerivedData-Sim \
-              -destination-timeout 120 \
-              -retry-tests-on-failure \
-              -test-iterations 2 \
-              -resultBundlePath build/TestResults.xcresult \
-              -only-testing:YuewenPrototypeTests \
-              -only-testing:YuewenUITests/YuewenUITests/testTechTreeAtlasNavigationImportAndMasteryFlow \
-              -only-testing:YuewenUITests/YuewenUITests/testTechTreeAllTeachableCanonCompletionCeremony \
               CODE_SIGNING_ALLOWED=NO
           else
             xcodebuild test-without-building \

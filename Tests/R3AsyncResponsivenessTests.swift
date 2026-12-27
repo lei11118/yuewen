@@ -186,13 +186,11 @@ final class R3AsyncResponsivenessTests: XCTestCase {
         try epubData.write(to: epubURL)
 
         let db = UserDatabaseStore(databaseURL: dir.appendingPathComponent("db.sqlite"))
-        let treeStore = TechTreeStore(storageURL: dir.appendingPathComponent("tree.json"))
         let assetsDir = dir.appendingPathComponent("assets", isDirectory: true)
         let model = PrototypeWorkspaceModel(
             databaseStore: db,
             assetsDirectory: assetsDir,
-            shouldLoadDefaults: false,
-            techTreeStore: treeStore
+            shouldLoadDefaults: false
         )
 
         await model.openLocalEPUBAsync(at: epubURL, title: "Async Responsive Book")
@@ -296,8 +294,7 @@ final class R3AsyncResponsivenessTests: XCTestCase {
         let model = PrototypeWorkspaceModel(
             databaseStore: db,
             assetsDirectory: assetsDir,
-            shouldLoadDefaults: false,
-            techTreeStore: TechTreeStore(storageURL: dir.appendingPathComponent("tree.json"))
+            shouldLoadDefaults: false
         )
         model.libraryAssets = [pdfAsset, epubAsset]
 
@@ -389,8 +386,7 @@ final class R3AsyncResponsivenessTests: XCTestCase {
         let model = PrototypeWorkspaceModel(
             databaseStore: db,
             assetsDirectory: assetsDir,
-            shouldLoadDefaults: false,
-            techTreeStore: TechTreeStore(storageURL: dir.appendingPathComponent("tree.json"))
+            shouldLoadDefaults: false
         )
         model.libraryAssets = [assetA, assetB, assetC]
 
@@ -433,9 +429,9 @@ final class R3AsyncResponsivenessTests: XCTestCase {
         await model.shutdownForTeardown()
     }
 
-    // MARK: - 4. TechTreeLayoutEngine 缓存与 DictionaryDatabaseService 并发 prewarmAsync 幂等
+    // MARK: - 4. DictionaryDatabaseService 并发 prewarmAsync 幂等
 
-    func testTechTreeLayoutCachingAndConcurrentDictionaryPrewarmIdempotence() async throws {
+    func testConcurrentDictionaryPrewarmIdempotence() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -455,31 +451,5 @@ final class R3AsyncResponsivenessTests: XCTestCase {
             XCTAssertEqual(counts.count, 8)
             XCTAssertTrue(counts.allSatisfy { $0 == counts[0] && $0 > 200_000 })
         }
-
-        // 后台布局引擎缓存一致性与零节点重叠验证
-        let engine = TechTreeLayoutEngine()
-        let graph = BuiltInAllIndustryTechTree.graph
-        let s1 = await engine.layout(for: graph, direction: .leftToRight)
-        let s2 = await engine.layout(for: graph, direction: .leftToRight)
-        XCTAssertEqual(s1, s2, "同 revision + direction 应命中确定性缓存返回完全一致布局快照")
-        XCTAssertEqual(s1.nodeLayouts.count, graph.nodes.count)
-
-        // 校验任意两节点矩形无重叠
-        let frames = s1.nodeLayouts.map(\.frame)
-        var overlapPair: (Int, Int)?
-        outer: for i in 0..<frames.count {
-            let fi = frames[i]
-            for j in (i + 1)..<frames.count {
-                if fi.intersects(frames[j]) {
-                    overlapPair = (i, j)
-                    break outer
-                }
-            }
-        }
-        XCTAssertNil(overlapPair, "Sugiyama 布局节点不应重叠：\(String(describing: overlapPair))")
-
-        let vertical = await engine.layout(for: graph, direction: .topToBottom)
-        XCTAssertNotEqual(vertical.direction, s1.direction)
-        XCTAssertEqual(vertical.nodeLayouts.count, graph.nodes.count)
     }
 }
