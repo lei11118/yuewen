@@ -1,20 +1,17 @@
 import XCTest
 
 final class YuewenUITests: XCTestCase {
-    private var activeApp: XCUIApplication?
-
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
 
     override func tearDownWithError() throws {
         runOnMainActor {
-            let app = activeApp ?? XCUIApplication()
+            let app = XCUIApplication()
             if app.state != .notRunning {
                 app.terminate()
                 _ = app.wait(for: .notRunning, timeout: 10.0)
             }
-            activeApp = nil
         }
     }
 
@@ -41,7 +38,6 @@ final class YuewenUITests: XCTestCase {
         }
         app.launchArguments = arguments
         app.launch()
-        activeApp = app
         return app
     }
 
@@ -95,12 +91,12 @@ final class YuewenUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.45)
         }
         XCTAssertTrue(app.descendants(matching: .any)["home.ribbonResumeBtn"].firstMatch.exists, "Interactive pull-to-resume silk ribbon must exist")
-        attachScreenshot(named: "01_home_botanical_sunflower_3d")
+        attachScreenshot(from: app, named: "01_home_botanical_sunflower_3d")
 
         // 1b. 验证横屏黄金手账对开构图（与精装硬壳质感一致），随后复原竖屏继续后续流程
         XCUIDevice.shared.orientation = .landscapeLeft
         Thread.sleep(forTimeInterval: 0.75)
-        attachScreenshot(named: "01b_home_landscape_folio")
+        attachScreenshot(from: app, named: "01b_home_landscape_folio")
         XCUIDevice.shared.orientation = .portrait
         Thread.sleep(forTimeInterval: 0.65)
 
@@ -131,7 +127,7 @@ final class YuewenUITests: XCTestCase {
             sunflowerMotif.tap()
             Thread.sleep(forTimeInterval: 0.25)
         }
-        attachScreenshot(named: "02_home_backdrop_customizer")
+        attachScreenshot(from: app, named: "02_home_backdrop_customizer")
         let closeBackdrop = app.descendants(matching: .any)["backdrop.closeBtn"].firstMatch
         XCTAssertTrue(closeBackdrop.waitForExistence(timeout: 3.0), "Backdrop close button should be visible and accessible")
         closeBackdrop.tap()
@@ -160,7 +156,7 @@ final class YuewenUITests: XCTestCase {
                 textSearch.typeText("equity\n")
                 Thread.sleep(forTimeInterval: 0.55)
             }
-            attachScreenshot(named: "02c_dictionary_domain_packs")
+            attachScreenshot(from: app, named: "02c_dictionary_domain_packs")
             let generalChip = app.buttons["dict.chip.general"]
             if generalChip.exists && generalChip.isHittable {
                 generalChip.tap()
@@ -184,7 +180,7 @@ final class YuewenUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.9)
             XCTAssertFalse(app.descendants(matching: .any)["reader.capsule"].exists, "ArchivalReaderView must never show permanent corner capsule")
             XCTAssertFalse(app.descendants(matching: .any)["reader.edgeDrawer"].exists, "ArchivalReaderView must default to 0-UI before edge swipe")
-            attachScreenshot(named: "03c_epub_bound_hardcover_reader")
+            attachScreenshot(from: app, named: "03c_epub_bound_hardcover_reader")
             _ = revealRightEdgeDrawer(in: app)
             XCTAssertTrue(app.buttons["reader.bookmarkBtn"].waitForExistence(timeout: 4.0), "EPUB must expose bookmark toggle inside right-edge drawer")
             XCTAssertTrue(app.buttons["reader.tocBtn"].waitForExistence(timeout: 4.0), "EPUB must expose chapter TOC toggle inside right-edge drawer")
@@ -213,19 +209,19 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(sampleBtn.isHittable, "home.sample.multiPage must be hittable after swipeLeft")
         sampleBtn.tap()
         Thread.sleep(forTimeInterval: 0.18)
-        attachScreenshot(named: "02b_book_opening_3d")
+        attachScreenshot(from: app, named: "02b_book_opening_3d")
 
         Thread.sleep(forTimeInterval: 1.0)
         XCTAssertFalse(app.descendants(matching: .any)["reader.capsule"].exists, "Pure Zero-UI reader must mount without permanent capsule")
         XCTAssertFalse(app.descendants(matching: .any)["home.sunflower3D"].exists, "Non-reading Sanctuary botanical view must be destroyed inside ArchivalReaderView")
-        attachScreenshot(named: "03_pure_reader_open_book")
+        attachScreenshot(from: app, named: "03_pure_reader_open_book")
 
         // 4. 右侧边缘向内轻滑呼出精简控制抽屉（不再使用常驻胶囊与重叠花瓣）
         _ = revealRightEdgeDrawer(in: app)
         XCTAssertTrue(app.buttons["capsule.petal.ruler"].waitForExistence(timeout: 5.0))
         XCTAssertTrue(app.buttons["capsule.petal.ink"].waitForExistence(timeout: 2.0))
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "04_reader_capsule_bloomed")
+        attachScreenshot(from: app, named: "04_reader_capsule_bloomed")
 
         // 5. 打开硬质->液态形变笔刷与导出浮盒（支持弧盘入口 + 所有笔型 + 指绘模式 + 导出）
         app.buttons["capsule.petal.ink"].tap()
@@ -237,7 +233,7 @@ final class YuewenUITests: XCTestCase {
         let fingerBtn = app.buttons["ink.fingerToggle"]
         if fingerBtn.exists { fingerBtn.tap() }
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "05_reader_ink_morph_drawer")
+        attachScreenshot(from: app, named: "05_reader_ink_morph_drawer")
 
         // 用指绘分别以毛笔和折叠转角荧光笔书写连续平滑矢量笔迹后截图验重与关闭笔盒
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.55))
@@ -256,7 +252,7 @@ final class YuewenUITests: XCTestCase {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.70))
                 .press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.71)))
             Thread.sleep(forTimeInterval: 0.30)
-            attachScreenshot(named: "05b_highlighter_zero_overlap")
+            attachScreenshot(from: app, named: "05b_highlighter_zero_overlap")
         }
         if fingerBtn.exists { fingerBtn.tap() }
         if app.buttons["ink.tool.readSelect"].exists { app.buttons["ink.tool.readSelect"].tap() }
@@ -278,10 +274,10 @@ final class YuewenUITests: XCTestCase {
             XCTAssertTrue(app.buttons["selection.btn.edit"].exists)
             XCTAssertTrue(app.buttons["selection.btn.query"].exists)
             XCTAssertTrue(app.buttons["selection.btn.share"].exists)
-            attachScreenshot(named: "06a_selection_callout_bar")
+            attachScreenshot(from: app, named: "06a_selection_callout_bar")
             app.buttons["selection.btn.translate"].tap()
             Thread.sleep(forTimeInterval: 0.45)
-            attachScreenshot(named: "06_selection_callout_and_detail")
+            attachScreenshot(from: app, named: "06_selection_callout_and_detail")
             let closeDetail = app.descendants(matching: .any)["detailTranslation.closeBtn"].firstMatch
             if closeDetail.exists { closeDetail.tap() }
             if app.buttons["selection.btn.dismiss"].exists {
@@ -323,7 +319,7 @@ final class YuewenUITests: XCTestCase {
             "hover.speakBtn frame \(singleSpeakBtn.frame) overflowed hover.contextPopup frame \(contextPopup.frame)"
         )
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "07_hover_single_word_dual_popups")
+        attachScreenshot(from: app, named: "07_hover_single_word_dual_popups")
 
         // 场景 A 扩展（R2/R5）：展开结构化词典卡片（词形/领域/搭配/例句）并收藏一条入个人生词本
         let expandExtrasBtn = app.buttons["hover.expandExtrasBtn"].firstMatch
@@ -341,7 +337,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(saveHoverDictBtn.isHittable, "hover.saveDictBtn must be hittable")
         saveHoverDictBtn.tap()
         Thread.sleep(forTimeInterval: 0.25)
-        attachScreenshot(named: "19_hover_structured_dict_card")
+        attachScreenshot(from: app, named: "19_hover_structured_dict_card")
 
         // 场景 B：Pencil 悬停识别词组（river bank）-> 逐词上方小窗 + 统领大窗
         let phraseTrigger = app.buttons["test.scene.phraseHover"]
@@ -354,7 +350,7 @@ final class YuewenUITests: XCTestCase {
         let riverBankTitle = phrasePopup.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "river bank")).firstMatch
         XCTAssertTrue(riverBankTitle.waitForExistence(timeout: 2.0), "hover.phraseSummaryPopup must display 'river bank' title without clipping")
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "08_hover_phrase_multi_popups")
+        attachScreenshot(from: app, named: "08_hover_phrase_multi_popups")
 
         // 场景 D（在画笔提交前截取洁净纸面）：双层同心工具弧盘展开（深墨绿暗色调）
         let arcTrigger = app.buttons["test.scene.arcExtended"]
@@ -364,7 +360,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(app.buttons["arc.outer.rulerToggle"].exists)
         XCTAssertTrue(app.buttons["arc.slot.eraser"].exists)
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "10_arc_palette_dual_layer_dark_frost")
+        attachScreenshot(from: app, named: "10_arc_palette_dual_layer_dark_frost")
 
         // 场景 C：自研无限光学折射直尺 + 实时角度水滴 + 跨页连续矢量笔迹
         let rulerTrigger = app.buttons["test.scene.rulerCrosspage"]
@@ -373,7 +369,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["reader.physicalRuler"].firstMatch.waitForExistence(timeout: 4.0))
         XCTAssertTrue(app.descendants(matching: .any)["ruler.angleBadge"].firstMatch.exists)
         Thread.sleep(forTimeInterval: 0.55)
-        attachScreenshot(named: "09_physical_ruler_refraction_crosspage")
+        attachScreenshot(from: app, named: "09_physical_ruler_refraction_crosspage")
 
         let cleanupTrigger = app.buttons["test.scene.cleanup"]
         if cleanupTrigger.exists {
@@ -403,7 +399,7 @@ final class YuewenUITests: XCTestCase {
         tocBtn.tap()
         Thread.sleep(forTimeInterval: 0.45)
         XCTAssertTrue(app.descendants(matching: .any)["reader.toc.pacePill"].firstMatch.waitForExistence(timeout: 3.0))
-        attachScreenshot(named: "14_epub_toc_illustrations_clean")
+        attachScreenshot(from: app, named: "14_epub_toc_illustrations_clean")
 
         let tocWindow = app.descendants(matching: .any)["window.readerTOC"].firstMatch
         let closeTOC = app.buttons["readerTOC.closeBtn"]
@@ -427,7 +423,7 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(spotlightToggle.waitForExistence(timeout: 3.5), "Physical ruler must expose ruler.spotlightToggle")
         spotlightToggle.tap()
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "15_ribbon_bookmark_spotlight")
+        attachScreenshot(from: app, named: "15_ribbon_bookmark_spotlight")
 
         // 还原关闭聚光带与直尺，再从右缘抽屉返回首页
         if spotlightToggle.exists {
@@ -484,7 +480,7 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.25)
         XCTAssertTrue(app.buttons["dict.flashcard.reveal.hide"].firstMatch.waitForExistence(timeout: 2.5), "Revealed card must transition to hide state")
 
-        attachScreenshot(named: "16_personal_dictionary_flashcard")
+        attachScreenshot(from: app, named: "16_personal_dictionary_flashcard")
         let closeDict = app.descendants(matching: .any)["dictionary.closeBtn"].firstMatch
         XCTAssertTrue(closeDict.waitForExistence(timeout: 2.5))
         closeDict.tap()
@@ -497,7 +493,7 @@ final class YuewenUITests: XCTestCase {
         let searchSheet = app.descendants(matching: .any)["search.sheet"].firstMatch
         XCTAssertTrue(searchSheet.waitForExistence(timeout: 3.0))
         Thread.sleep(forTimeInterval: 0.35)
-        attachScreenshot(named: "17_global_search_atelier")
+        attachScreenshot(from: app, named: "17_global_search_atelier")
 
         let closeGlobalSearch = app.descendants(matching: .any)["globalSearch.closeBtn"].firstMatch
         let closeReaderSearch = app.descendants(matching: .any)["search.closeBtn"].firstMatch
@@ -516,7 +512,7 @@ final class YuewenUITests: XCTestCase {
         let settingsSheet = app.descendants(matching: .any)["settings.sheet"].firstMatch
         XCTAssertTrue(settingsSheet.waitForExistence(timeout: 3.0))
         Thread.sleep(forTimeInterval: 0.35)
-        attachScreenshot(named: "18_backup_settings_atelier")
+        attachScreenshot(from: app, named: "18_backup_settings_atelier")
         let closeSettings = app.descendants(matching: .any)["settings.closeBtn"].firstMatch
         XCTAssertTrue(closeSettings.waitForExistence(timeout: 2.5))
         closeSettings.tap()
@@ -525,8 +521,7 @@ final class YuewenUITests: XCTestCase {
 
     @MainActor
     private func attachScreenshot(from app: XCUIApplication? = nil, named name: String) {
-        let targetApp = app ?? activeApp
-        let img = targetApp?.screenshot() ?? XCUIScreen.main.screenshot()
+        let img = (app ?? XCUIApplication()).screenshot()
         let attachment = XCTAttachment(screenshot: img)
         attachment.name = name
         attachment.lifetime = .keepAlways
