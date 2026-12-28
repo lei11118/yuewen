@@ -55,8 +55,8 @@ final class YuewenUITests: XCTestCase {
     private func revealRightEdgeDrawer(in app: XCUIApplication) -> XCUIElement {
         let drawer = app.descendants(matching: .any)["reader.edgeDrawer"].firstMatch
         if drawer.exists { return drawer }
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.992, dy: 0.50))
-            .press(forDuration: 0.04, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.50)))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.988, dy: 0.50))
+            .press(forDuration: 0.04, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.70, dy: 0.50)))
         XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Right-edge inward swipe must reveal reader.edgeDrawer")
         return drawer
     }

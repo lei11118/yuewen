@@ -585,10 +585,7 @@ public struct HomeLibraryView: View {
                     coverImage: loadedCovers[req.cacheKey] ?? BookCoverService.shared.cachedCover(for: req)
                 )
             ) {
-                Task { @MainActor in
-                    let url = await ReadingSession.prepareBuiltInMultiPageSamplePDFURL()
-                    await model.openLocalPDFAsync(at: url, title: "学术样章：跨页多义词典")
-                }
+                model.loadBuiltInMultiPageSamplePDF(activateReader: false)
             }
         }
     }
@@ -796,23 +793,16 @@ public struct HomeLibraryView: View {
             ) {
                 switch sample.id {
                 case "multiPage":
-                    Task { @MainActor in
-                        let url = await ReadingSession.prepareBuiltInMultiPageSamplePDFURL()
-                        await model.openLocalPDFAsync(at: url, title: "学术样章：跨页多义词典")
-                    }
+                    model.loadBuiltInMultiPageSamplePDF(activateReader: false)
                 case "singleColumn":
                     if let url = Bundle.main.url(forResource: "clean_single_column", withExtension: "pdf", subdirectory: "Fixtures")
                         ?? Bundle.main.url(forResource: "clean_single_column", withExtension: "pdf") {
-                        Task { @MainActor in
-                            await model.openLocalPDFAsync(at: url, title: "内置样本：单栏英文")
-                        }
+                        model.openLocalPDF(at: url, title: "内置样本：单栏英文")
                     }
                 case "twoColumn":
                     if let url = Bundle.main.url(forResource: "two_column_academic", withExtension: "pdf", subdirectory: "Fixtures")
                         ?? Bundle.main.url(forResource: "two_column_academic", withExtension: "pdf") {
-                        Task { @MainActor in
-                            await model.openLocalPDFAsync(at: url, title: "内置样本：双栏排版")
-                        }
+                        model.openLocalPDF(at: url, title: "内置样本：双栏排版")
                     }
                 default:
                     Task { @MainActor in

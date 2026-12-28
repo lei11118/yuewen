@@ -22,7 +22,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build IPA & Run Simulator Tests
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:

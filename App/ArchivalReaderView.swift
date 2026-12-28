@@ -61,10 +61,10 @@ public struct ArchivalReaderView: View {
                 readerCanvasBody(viewportSize: geo.size)
                     .zIndex(0)
 
-                // 1b. 轻量右缘内滑触发窄带（默认完全透明零视觉痕迹，仅接收手指左滑呼出控制台）
+                // 1b. 轻量右缘内滑触发窄带（默认完全透明零视觉痕迹，位于标尺覆盖层上方接收手指左滑呼出控制台）
                 if !model.isEdgeDrawerOpen {
                     rightEdgeSwipeTriggerStrip
-                        .zIndex(6)
+                        .zIndex(20)
                 }
 
                 // 2. 自研无限长物理光学折射直尺覆盖层 + 专注行聚光带
@@ -283,22 +283,32 @@ public struct ArchivalReaderView: View {
     private var rightEdgeSwipeTriggerStrip: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
-            Color.clear
-                .frame(width: 24)
+            Color.black.opacity(0.001)
+                .frame(width: 22)
                 .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                        .onChanged { val in
+                            triggerRightEdgeRevealIfMatched(val.translation)
+                        }
                         .onEnded { val in
-                            if val.translation.width <= -18 {
-                                withAnimation(YuewenMotion.fluidMorph) {
-                                    model.isEdgeDrawerOpen = true
-                                }
-                            }
+                            triggerRightEdgeRevealIfMatched(val.translation)
                         }
                 )
                 .accessibilityHidden(true)
         }
         .ignoresSafeArea()
+    }
+
+    private func triggerRightEdgeRevealIfMatched(_ translation: CGSize) {
+        guard !model.isEdgeDrawerOpen,
+              translation.width <= -14,
+              abs(translation.width) >= abs(translation.height) * 0.75 else {
+            return
+        }
+        withAnimation(YuewenMotion.fluidMorph) {
+            model.isEdgeDrawerOpen = true
+        }
     }
 
     @ViewBuilder

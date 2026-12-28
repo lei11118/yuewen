@@ -17,7 +17,7 @@ private final class ArcPalettePassthroughView: UIView {
 /// - 承接 `UIPencilInteraction`（轻捏时若悬停单词则优先自动朗读；否则唤起/控制双层弧形工具盘）；
 /// - 承接 Zero-UI 右侧边缘内滑呼出控制抽屉及落笔自动收敛。
 @MainActor
-public final class WorkspaceStageViewController: UIViewController, UIPencilInteractionDelegate, UIScribbleInteractionDelegate {
+public final class WorkspaceStageViewController: UIViewController, UIPencilInteractionDelegate, UIScribbleInteractionDelegate, UIGestureRecognizerDelegate {
     let pdfCoordinator: IntegratedPDFWorkspaceView.Coordinator
     public let pdfView: PDFView
     public let arcController: ArcPaletteController
@@ -55,6 +55,8 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     private var lastHoverPoint: CGPoint?
     private var openedArcOnCurrentSqueeze = false
     private var isPencilTouchActive = false
+    private weak var rightEdgePanRecognizer: UIScreenEdgePanGestureRecognizer?
+    private weak var rightBezelFallbackPanRecognizer: UIPanGestureRecognizer?
 
     init(
         initialRepresentable: IntegratedPDFWorkspaceView,
@@ -231,7 +233,22 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         let rightEdgePan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleRightEdgePan(_:)))
         rightEdgePan.edges = .right
         rightEdgePan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        rightEdgePan.delegate = self
         view.addGestureRecognizer(rightEdgePan)
+        self.rightEdgePanRecognizer = rightEdgePan
+
+        let rightBezelFallbackPan = UIPanGestureRecognizer(target: self, action: #selector(handleRightBezelFallbackPan(_:)))
+        rightBezelFallbackPan.maximumNumberOfTouches = 1
+        rightBezelFallbackPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        rightBezelFallbackPan.cancelsTouchesInView = false
+        rightBezelFallbackPan.delegate = self
+        view.addGestureRecognizer(rightBezelFallbackPan)
+        self.rightBezelFallbackPanRecognizer = rightBezelFallbackPan
+
+        for scrollView in pdfView.subviews.compactMap({ $0 as? UIScrollView }) {
+            scrollView.panGestureRecognizer.require(toFail: rightEdgePan)
+            scrollView.panGestureRecognizer.require(toFail: rightBezelFallbackPan)
+        }
 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
         twoFingerTap.numberOfTouchesRequired = 2
@@ -249,10 +266,37 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
     @objc private func handleRightEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
         if recognizer.state == .began || recognizer.state == .changed {
             let translation = recognizer.translation(in: view)
-            if translation.x <= -18.0 {
+            if translation.x <= -14.0 {
                 onRightEdgeSwipeReveal()
             }
         }
+    }
+
+    @objc private func handleRightBezelFallbackPan(_ recognizer: UIPanGestureRecognizer) {
+        if recognizer.state == .began || recognizer.state == .changed {
+            let translation = recognizer.translation(in: view)
+            if translation.x <= -14.0, abs(translation.x) >= abs(translation.y) * 0.75 {
+                onRightEdgeSwipeReveal()
+            }
+        }
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === rightBezelFallbackPanRecognizer,
+           let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let loc = pan.location(in: view)
+            let vel = pan.velocity(in: view)
+            guard loc.x >= view.bounds.width - 26 else { return false }
+            return vel.x < -15 && abs(vel.x) >= abs(vel.y) * 0.75
+        }
+        return true
+    }
+
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === rightEdgePanRecognizer || gestureRecognizer === rightBezelFallbackPanRecognizer {
+            return true
+        }
+        return false
     }
 
     @objc private func handleTwoFingerTap() {

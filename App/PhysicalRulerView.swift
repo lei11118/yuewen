@@ -138,6 +138,7 @@ public struct PhysicalRulerOverlay: View {
                 }
             }
         }
+        .allowsHitTesting(rulerState.isVisible)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.physicalRuler")
     }
@@ -410,6 +411,10 @@ final class RulerInteractiveContainerView: UIView {
         if let touches = event?.allTouches, touches.contains(where: { $0.type == .pencil }) {
             return nil
         }
+        // 保留右侧 24pt 边缘控制呼出带给 ArchivalReaderView，防止横置无限直尺吞掉右缘内滑手势
+        if point.x >= bounds.width - 24 {
+            return nil
+        }
         // 双指及以上操作时，即使某根手指稍在尺体边缘也接管旋转
         if let touches = event?.allTouches, touches.count >= 2 {
             let anyNear = touches.contains { touch in
@@ -431,6 +436,7 @@ final class RulerInteractiveContainerView: UIView {
     }
 
     func applyRulerState(_ state: PhysicalRulerState) {
+        guard state != rulerState else { return }
         rulerState = state
         ticksLayer.rulerState = state
         ticksLayer.setNeedsDisplay()
@@ -439,7 +445,7 @@ final class RulerInteractiveContainerView: UIView {
 
     func scheduleBackdropCapture(from sourceView: UIView, force: Bool) {
         let now = CACurrentMediaTime()
-        let throttle = force ? 0.04 : 0.14
+        let throttle = force ? 0.05 : 0.16
         guard now - lastCaptureTimestamp >= throttle,
               let metalDevice,
               bounds.width > 16,
@@ -450,9 +456,9 @@ final class RulerInteractiveContainerView: UIView {
         }
         lastCaptureTimestamp = now
 
-        // 以 0.5x 降采样快速采集 PDF 底图供 Snell 光学折射采样（高速无卡顿）
+        // 以 0.35x 降采样快速采集 PDF 底图供 Snell 光学折射采样（高速无卡顿）
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
+        format.scale = 0.35
         format.opaque = true
         let renderSize = bounds.size
         let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)

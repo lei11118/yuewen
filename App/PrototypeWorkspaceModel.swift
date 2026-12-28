@@ -28,6 +28,7 @@ public final class PrototypeWorkspaceModel {
                     isDictionarySheetOpen = false
                     isBackupSettingsOpen = false
                     isEdgeDrawerOpen = false
+                    isCapsuleExpanded = false
                 }
             }
         }
