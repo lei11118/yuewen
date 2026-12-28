@@ -22,7 +22,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build IPA & Run Simulator Tests
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
 
     steps:
@@ -176,11 +176,13 @@ jobs:
                   name = dev.get("name", "")
                   if "iPad" in name:
                       score = 0
-                      if "iPad Pro 13-inch" in name:
-                          score = 3
-                      elif "iPad Pro" in name:
-                          score = 2
+                      if "iPad Pro 11-inch" in name or "iPad Air 11-inch" in name:
+                          score = 4
                       elif "iPad Air" in name:
+                          score = 3
+                      elif "iPad Pro" in name and "13-inch" not in name:
+                          score = 2
+                      elif "iPad Pro 13-inch" in name:
                           score = 1
                       candidates.append((score, runtime, name, dev["udid"]))
           candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)

@@ -1,17 +1,20 @@
 import XCTest
 
 final class YuewenUITests: XCTestCase {
+    private var activeApp: XCUIApplication?
+
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
 
     override func tearDownWithError() throws {
         runOnMainActor {
-            let app = XCUIApplication()
+            let app = activeApp ?? XCUIApplication()
             if app.state != .notRunning {
                 app.terminate()
                 _ = app.wait(for: .notRunning, timeout: 10.0)
             }
+            activeApp = nil
         }
     }
 
@@ -38,6 +41,7 @@ final class YuewenUITests: XCTestCase {
         }
         app.launchArguments = arguments
         app.launch()
+        activeApp = app
         return app
     }
 
@@ -520,8 +524,9 @@ final class YuewenUITests: XCTestCase {
     }
 
     @MainActor
-    private func attachScreenshot(from _: XCUIApplication? = nil, named name: String) {
-        let img = XCUIScreen.main.screenshot()
+    private func attachScreenshot(from app: XCUIApplication? = nil, named name: String) {
+        let targetApp = app ?? activeApp
+        let img = targetApp?.screenshot() ?? XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: img)
         attachment.name = name
         attachment.lifetime = .keepAlways
