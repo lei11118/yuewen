@@ -6,8 +6,10 @@ private struct WorkspaceShareItem: Identifiable {
     let items: [Any]
 }
 
-/// 跃文 V7.0 根入口视图：
-/// 素瓷白绿植物光影底布 -> 左栏书籍分布 × 右画布 1/4 3D 金葵花与每日金句 -> 3D 翻开实体书 -> 超净纯阅读舞台。
+/// 跃文 M1 顶层双态硬隔离入口：
+/// - 非阅读态：`SanctuaryShellView`（深墨绿 × 暖杏纸 × 3D 植物雕版 × 书籍手账策展）；
+/// - 阅读态：`ArchivalReaderView`（100% Zero-UI 纯净阅读与物理书写舞台）；
+/// - 切入阅读态时严格卸载并释放非阅读态实例与内存缓存。
 public struct PrototypeRootView: View {
     @State private var model: PrototypeWorkspaceModel
     @State private var showingImporter = false
@@ -31,130 +33,36 @@ public struct PrototypeRootView: View {
 
     public var body: some View {
         ZStack {
-            FrostedBackdropCanvas(
-                preset: model.activeBackdropPreset,
-                palettePreset: model.activePalettePreset,
-                customImageURL: model.activeCustomBackdropImageURL,
-                customImageToken: model.activeCustomBackdropVersionToken,
-                frostDensity: model.activeBackdropFrostDensity,
-                rainIntensity: model.rainIntensity,
-                isPaused: model.isReaderActive
-            )
-
-            if !model.isReaderActive {
-                ZStack {
-                    HomeLibraryView(
+            Group {
+                if !model.isReaderActive {
+                    SanctuaryShellView(
                         model: model,
+                        modalAnchorRect: $modalAnchorRect,
+                        isSunflowerGlidingAway: isSunflowerGlidingAway,
                         onTapOpenDocuments: { showingImporter = true },
-                        onOpenBackdropSettings: { anchor in
-                            modalAnchorRect = anchor
-                            model.isBackdropSettingsOpen = true
-                        },
-                        onOpenDictionary: { anchor in
-                            modalAnchorRect = anchor
-                            model.isDictionarySheetOpen = true
-                        },
-                        onOpenBackupSettings: { anchor in
-                            modalAnchorRect = anchor
-                            model.isBackupSettingsOpen = true
-                        },
-                        onOpenSearch: { anchor in
-                            modalAnchorRect = anchor
-                            model.isSearchSheetOpen = true
-                        },
                         onOpenBookWithTransition: { descriptor, loadAction in
                             startBookOpeningChoreography(descriptor: descriptor, loadAction: loadAction)
-                        },
-                        isSunflowerGlidingAway: isSunflowerGlidingAway
+                        }
                     )
-
-                    if model.isBackdropSettingsOpen {
-                        BackdropSettingsView(
-                            model: model,
-                            initialScope: .home,
-                            spawnAnchorRect: modalAnchorRect,
-                            onOpenBackupSettings: {
-                                model.isBackdropSettingsOpen = false
-                                model.isBackupSettingsOpen = true
-                            },
-                            onClose: { model.isBackdropSettingsOpen = false }
-                        )
-                        .zIndex(30)
-                    }
-
-                    if model.isDictionarySheetOpen {
-                        ResizableFloatingWindow(
-                            windowID: "dictionary",
-                            title: "个人词典",
-                            subtitle: "GLOSSARY · φ",
-                            minSize: CGSize(width: 340, height: 280),
-                            defaultSize: YuewenMath.goldenWindowSize(width: 580),
-                            initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
-                            spawnAnchorRect: modalAnchorRect,
-                            entranceStyle: .bookUnfold,
-                            allowsBackgroundInteraction: true,
-                            closeIdentifier: "dictionary.closeBtn",
-                            onClose: { model.isDictionarySheetOpen = false }
-                        ) {
-                            PersonalDictionarySheet(model: model)
+                    .id("sanctuary-shell")
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.985)),
+                        removal: .opacity
+                    ))
+                } else {
+                    ArchivalReaderView(
+                        model: model,
+                        onTapOpenDocumentPicker: { showingImporter = true },
+                        onExportPDFURL: { exportedURL in
+                            pendingShareItem = WorkspaceShareItem(items: [exportedURL])
                         }
-                        .zIndex(32)
-                    }
-
-                    if model.isSearchSheetOpen {
-                        ResizableFloatingWindow(
-                            windowID: "homeSearch",
-                            title: "全局检索",
-                            subtitle: "LIBRARY & GLOSSARY",
-                            minSize: CGSize(width: 340, height: 280),
-                            defaultSize: YuewenMath.goldenWindowSize(width: 580),
-                            initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
-                            spawnAnchorRect: modalAnchorRect,
-                            entranceStyle: .reticleZoom,
-                            allowsBackgroundInteraction: true,
-                            closeIdentifier: "globalSearch.closeBtn",
-                            onClose: { model.isSearchSheetOpen = false }
-                        ) {
-                            GlobalSearchSheet(model: model, onClose: { model.isSearchSheetOpen = false })
-                        }
-                        .zIndex(33)
-                    }
-
-                    if model.isBackupSettingsOpen {
-                        ResizableFloatingWindow(
-                            windowID: "settings",
-                            title: "账户与系统设置",
-                            subtitle: "EX LIBRIS · BACKUP",
-                            minSize: CGSize(width: 380, height: 340),
-                            defaultSize: YuewenMath.dinPageSize(width: 448),
-                            initialNormalizedOrigin: CGPoint(x: 0.44, y: 0.5),
-                            spawnAnchorRect: modalAnchorRect,
-                            entranceStyle: .scaleFromAnchor,
-                            allowsBackgroundInteraction: true,
-                            closeIdentifier: "settings.closeBtn",
-                            onClose: { model.isBackupSettingsOpen = false }
-                        ) {
-                            BackupAndSettingsSheet(model: model, onClose: { model.isBackupSettingsOpen = false })
-                        }
-                        .zIndex(34)
-                    }
+                    )
+                    .id("archival-reader")
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.992)),
+                        removal: .opacity
+                    ))
                 }
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.985)),
-                    removal: .opacity
-                ))
-            } else {
-                FluidReaderStageView(
-                    model: model,
-                    onTapOpenDocumentPicker: { showingImporter = true },
-                    onExportPDFURL: { exportedURL in
-                        pendingShareItem = WorkspaceShareItem(items: [exportedURL])
-                    }
-                )
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.992)),
-                    removal: .opacity
-                ))
             }
 
             if let openingBookDescriptor {
@@ -395,7 +303,6 @@ public struct PrototypeRootView: View {
         }
     }
 
-    /// 联动首页金葵花优雅让开、3D 实体精装书平顺展开、无缝溶入超净阅读纸面。
     @MainActor
     private func startBookOpeningChoreography(
         descriptor: BookOpeningDescriptor,
@@ -412,19 +319,16 @@ public struct PrototypeRootView: View {
         }
 
         bookTransitionTask = Task { @MainActor in
-            // 1. 封面/散页拔起至中央时后台装填文档（确保中段 3D 转场清晰可感）
             try? await Task.sleep(nanoseconds: 170_000_000)
             guard !Task.isCancelled else { return }
             loadAction()
 
-            // 2. 内页铺展就绪后切入超净精装阅读视图
             try? await Task.sleep(nanoseconds: 340_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(YuewenMotion.fluidMorph) {
                 model.isReaderActive = true
             }
 
-            // 3. 轻柔淡出实体书封面叠加层，回归纯白无干扰书页
             try? await Task.sleep(nanoseconds: 160_000_000)
             guard !Task.isCancelled else { return }
             openingBookDescriptor = nil

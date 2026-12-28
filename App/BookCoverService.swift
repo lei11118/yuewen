@@ -228,6 +228,12 @@ public final class BookCoverService {
         }
     }
 
+    /// 切入纯阅读态时释放内存封面与内页缩略图缓存（保留磁盘缓存供返回首页瞬间重载）。
+    public func purgeInMemoryCache() {
+        cache.removeAllObjects()
+        pageCountCache.removeAllObjects()
+    }
+
     public func clearCache() {
         cache.removeAllObjects()
         pageCountCache.removeAllObjects()

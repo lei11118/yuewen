@@ -895,7 +895,7 @@ struct PersonalDictionarySheet: View {
             let trimmedContext = entry.contextSentence.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedContext.isEmpty {
                 Text("「\(trimmedContext)」")
-                    .font(YuewenFonts.editorialSerif(size: 13))
+                    .font(YuewenFonts.poeticItalic(size: 13))
                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -52,6 +52,16 @@ final class YuewenUITests: XCTestCase {
     }
 
     @MainActor
+    private func revealRightEdgeDrawer(in app: XCUIApplication) -> XCUIElement {
+        let drawer = app.descendants(matching: .any)["reader.edgeDrawer"].firstMatch
+        if drawer.exists { return drawer }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.992, dy: 0.50))
+            .press(forDuration: 0.04, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.50)))
+        XCTAssertTrue(drawer.waitForExistence(timeout: 4.0), "Right-edge inward swipe must reveal reader.edgeDrawer")
+        return drawer
+    }
+
+    @MainActor
     func testHomeFlowCleanReaderCapsuleSelectionAndMorphWindows() throws {
         let app = launchApp()
 
@@ -159,21 +169,21 @@ final class YuewenUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.25)
         }
 
-        // 2b. 先验证精装书卷（EPUB）翻开后精装实体阅读感
+        // 2b. 先验证精装书卷（EPUB）翻开后 Zero-UI 极净阅读态与右侧边缘滑动抽屉
         let epubBtn = app.buttons["home.sample.epub"]
         if epubBtn.waitForExistence(timeout: 3.0) {
             epubBtn.tap()
-            let capsuleEPUB = app.descendants(matching: .any)["reader.capsule"].firstMatch
-            XCTAssertTrue(capsuleEPUB.waitForExistence(timeout: 12.0), "EPUB bound hardcover reader should settle cleanly")
             let loadingEPUB = app.descendants(matching: .any)["reader.loadingBanner"].firstMatch
             if loadingEPUB.exists {
                 XCTAssertTrue(waitUntilNotExists(loadingEPUB, timeout: 15.0), "EPUB reader must finish loading before interaction")
             }
-            Thread.sleep(forTimeInterval: 0.45)
+            Thread.sleep(forTimeInterval: 0.9)
+            XCTAssertFalse(app.descendants(matching: .any)["reader.capsule"].exists, "ArchivalReaderView must never show permanent corner capsule")
+            XCTAssertFalse(app.descendants(matching: .any)["reader.edgeDrawer"].exists, "ArchivalReaderView must default to 0-UI before edge swipe")
             attachScreenshot(named: "03c_epub_bound_hardcover_reader")
-            capsuleEPUB.tap()
-            XCTAssertTrue(app.buttons["reader.bookmarkBtn"].waitForExistence(timeout: 4.0), "EPUB must expose bookmark toggle identical to PDF")
-            XCTAssertTrue(app.buttons["reader.tocBtn"].waitForExistence(timeout: 4.0), "EPUB must expose chapter TOC toggle")
+            _ = revealRightEdgeDrawer(in: app)
+            XCTAssertTrue(app.buttons["reader.bookmarkBtn"].waitForExistence(timeout: 4.0), "EPUB must expose bookmark toggle inside right-edge drawer")
+            XCTAssertTrue(app.buttons["reader.tocBtn"].waitForExistence(timeout: 4.0), "EPUB must expose chapter TOC toggle inside right-edge drawer")
             XCTAssertTrue(app.buttons["epub.typographyToggle"].exists, "EPUB must expose typography controls")
             XCTAssertTrue(app.buttons["capsule.petal.ink"].exists, "EPUB must expose full ink & eraser drawer identical to PDF")
             let returnHome = app.buttons["capsule.petal.home"]
@@ -183,7 +193,7 @@ final class YuewenUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.7)
         }
 
-        // 3. 验证左侧索引区可互动小册子/书卷预览（轻滑翻页）-> 点击进入纯阅读舞台
+        // 3. 验证左侧索引区可互动小册子/书卷预览（轻滑翻页）-> 点击进入 Zero-UI 纯阅读舞台
         let multiPagePreview = app.descendants(matching: .any)["book.preview.multiPage"].firstMatch
         let epubPreview = app.descendants(matching: .any)["book.preview.epub"].firstMatch
         XCTAssertTrue(multiPagePreview.waitForExistence(timeout: 12.0), "Interactive PDF sheaf preview in left ledger should render")
@@ -201,25 +211,16 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.18)
         attachScreenshot(named: "02b_book_opening_3d")
 
-        let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch
-        XCTAssertTrue(capsule.waitForExistence(timeout: 7.0), "Pure reader must settle after 3D book-opening transition")
-        Thread.sleep(forTimeInterval: 0.5)
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertFalse(app.descendants(matching: .any)["reader.capsule"].exists, "Pure Zero-UI reader must mount without permanent capsule")
+        XCTAssertFalse(app.descendants(matching: .any)["home.sunflower3D"].exists, "Non-reading Sanctuary botanical view must be destroyed inside ArchivalReaderView")
         attachScreenshot(named: "03_pure_reader_open_book")
 
-        // 自由拖动移动角落书签晶珠
-        let capFrame = capsule.frame
-        let cStart = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: capFrame.midX, dy: capFrame.midY))
-        let cEnd = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: capFrame.midX - 180, dy: capFrame.midY - 80))
-        cStart.press(forDuration: 0.06, thenDragTo: cEnd)
-        Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(named: "03b_reader_corner_leaf_moved")
-
-        // 4. 点开液态胶囊：向外散发弹出 7 个非重叠常用工具花瓣（弧盘已迁入笔盒）
-        capsule.tap()
+        // 4. 右侧边缘向内轻滑呼出精简控制抽屉（不再使用常驻胶囊与重叠花瓣）
+        _ = revealRightEdgeDrawer(in: app)
         XCTAssertTrue(app.buttons["capsule.petal.ruler"].waitForExistence(timeout: 5.0))
         XCTAssertTrue(app.buttons["capsule.petal.ink"].waitForExistence(timeout: 2.0))
-        XCTAssertFalse(app.buttons["capsule.petal.arc"].exists, "Overlapping arc petal must be removed from capsule bloom")
-        Thread.sleep(forTimeInterval: 0.5)
+        Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "04_reader_capsule_bloomed")
 
         // 5. 打开硬质->液态形变笔刷与导出浮盒（支持弧盘入口 + 所有笔型 + 指绘模式 + 导出）
@@ -284,13 +285,8 @@ final class YuewenUITests: XCTestCase {
             }
         }
 
-        // 收尾返回首页并确保阅读舞台干净释放，避免 Xcode 26 Runner 在下一个测试 launch 时 terminate 超时
-        if !app.buttons["capsule.petal.home"].exists {
-            let cap = app.descendants(matching: .any)["reader.capsule"].firstMatch
-            if cap.exists {
-                cap.tap()
-            }
-        }
+        // 收尾通过右缘滑出抽屉返回首页并确保阅读舞台干净释放
+        _ = revealRightEdgeDrawer(in: app)
         let finishHomePetal = app.buttons["capsule.petal.home"]
         if finishHomePetal.waitForExistence(timeout: 2.5) {
             finishHomePetal.tap()
@@ -391,13 +387,12 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(epubBtn.waitForExistence(timeout: 8.0))
         epubBtn.tap()
 
-        let capsule = app.descendants(matching: .any)["reader.capsule"].firstMatch
-        XCTAssertTrue(capsule.waitForExistence(timeout: 12.0), "EPUB reader must settle cleanly")
         let loadingBanner = app.descendants(matching: .any)["reader.loadingBanner"].firstMatch
         if loadingBanner.exists {
             XCTAssertTrue(waitUntilNotExists(loadingBanner, timeout: 15.0), "EPUB reader must finish loading before opening TOC")
         }
-        capsule.tap()
+        Thread.sleep(forTimeInterval: 0.7)
+        _ = revealRightEdgeDrawer(in: app)
 
         let tocBtn = app.buttons["reader.tocBtn"]
         XCTAssertTrue(tocBtn.waitForExistence(timeout: 6.0))
@@ -410,22 +405,18 @@ final class YuewenUITests: XCTestCase {
         let closeTOC = app.buttons["readerTOC.closeBtn"]
         XCTAssertTrue(closeTOC.waitForExistence(timeout: 3.0), "TOC close button must exist")
         closeTOC.tap()
-        XCTAssertTrue(waitUntilNotExists(tocWindow, timeout: 3.5), "TOC window must dismiss before expanding capsule")
+        XCTAssertTrue(waitUntilNotExists(tocWindow, timeout: 3.5), "TOC window must dismiss before reopening edge drawer")
 
-        // 2. 点击 readerTOC 时胶囊会自动收起，因此先检查并重新展开 reader.capsule，再强断言丝带书签与聚光带交互
-        if !app.buttons["reader.ribbon.peek"].exists || !app.buttons["capsule.petal.ruler"].exists {
-            XCTAssertTrue(capsule.waitForExistence(timeout: 3.0), "Reader capsule must exist after closing TOC")
-            capsule.tap()
-            Thread.sleep(forTimeInterval: 0.35)
-        }
+        // 2. 右缘滑动重新呼出抽屉，验证丝带书签与物理直尺/聚光带交互
+        _ = revealRightEdgeDrawer(in: app)
 
         let ribbonBtn = app.buttons["reader.ribbon.peek"]
-        XCTAssertTrue(ribbonBtn.waitForExistence(timeout: 3.0), "Expanded capsule must expose reader.ribbon.peek")
+        XCTAssertTrue(ribbonBtn.waitForExistence(timeout: 3.0), "Edge drawer must expose reader.ribbon.peek")
         ribbonBtn.tap()
         Thread.sleep(forTimeInterval: 0.25)
 
         let rulerPetal = app.buttons["capsule.petal.ruler"]
-        XCTAssertTrue(rulerPetal.waitForExistence(timeout: 3.0), "Expanded capsule must expose capsule.petal.ruler")
+        XCTAssertTrue(rulerPetal.waitForExistence(timeout: 3.0), "Edge drawer must expose capsule.petal.ruler")
         rulerPetal.tap()
 
         let spotlightToggle = app.buttons["ruler.spotlightToggle"]
@@ -434,20 +425,15 @@ final class YuewenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.45)
         attachScreenshot(named: "15_ribbon_bookmark_spotlight")
 
-        // 还原关闭聚光带与直尺
+        // 还原关闭聚光带与直尺，再从右缘抽屉返回首页
         if spotlightToggle.exists {
             spotlightToggle.tap()
             Thread.sleep(forTimeInterval: 0.2)
         }
-        if !rulerPetal.exists {
-            capsule.tap()
-        }
-        XCTAssertTrue(rulerPetal.waitForExistence(timeout: 2.5))
-        rulerPetal.tap()
-        Thread.sleep(forTimeInterval: 0.25)
-
-        if !app.buttons["capsule.petal.home"].exists {
-            capsule.tap()
+        _ = revealRightEdgeDrawer(in: app)
+        if rulerPetal.exists {
+            rulerPetal.tap()
+            Thread.sleep(forTimeInterval: 0.25)
         }
         let returnHome = app.buttons["capsule.petal.home"]
         XCTAssertTrue(returnHome.waitForExistence(timeout: 3.0))

@@ -93,6 +93,7 @@ public struct FrostedBackdropCanvas: View {
     public let frostDensity: Double
     public let rainIntensity: Double
     public let isPaused: Bool
+    public let diagnostics: DiagnosticsTracker?
 
     @State private var cachedCustomImage: UIImage?
     @Environment(\.colorScheme) private var colorScheme
@@ -104,7 +105,8 @@ public struct FrostedBackdropCanvas: View {
         customImageToken: Int = 0,
         frostDensity: Double = 0.72,
         rainIntensity: Double = 0.78,
-        isPaused: Bool = false
+        isPaused: Bool = false,
+        diagnostics: DiagnosticsTracker? = nil
     ) {
         self.preset = preset
         self.palettePreset = palettePreset
@@ -113,6 +115,7 @@ public struct FrostedBackdropCanvas: View {
         self.frostDensity = frostDensity
         self.rainIntensity = rainIntensity
         self.isPaused = isPaused
+        self.diagnostics = diagnostics
     }
 
     private var customBackdropCacheKey: String {
@@ -147,6 +150,13 @@ public struct FrostedBackdropCanvas: View {
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+        .onAppear {
+            diagnostics?.registerBackdropCanvasMount(1)
+        }
+        .onDisappear {
+            diagnostics?.registerBackdropCanvasMount(-1)
+            cachedCustomImage = nil
+        }
         .task(id: customBackdropCacheKey) {
             guard preset == .customPhoto, let url = customImageURL else {
                 cachedCustomImage = nil
