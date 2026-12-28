@@ -159,7 +159,8 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        stageVectorInkView.releaseOffscreenResources()
+        stageVectorInkView.requestFrame(hasContent: false)
+        stageVectorInkView.releaseDrawables()
     }
 
     private func setupInteractionsAndGestures() {

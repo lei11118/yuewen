@@ -9,7 +9,7 @@ import UIKit
 @MainActor
 @Observable
 public final class LookupSession {
-    public struct DocumentContextSnapshot: Sendable {
+    public struct DocumentContextSnapshot {
         public let pdfURL: URL?
         public let cachedPDF: PDFDocument?
         public let fingerprint: String
