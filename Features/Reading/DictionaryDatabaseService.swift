@@ -1067,7 +1067,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
     private var stmtEntryByID: OpaquePointer?
     private var stmtEntryMetaByWord: OpaquePointer?
     private var stmtLemma: OpaquePointer?
-    private var stmtLemmaExists: OpaquePointer?
+    private var stmtLemmaMeta: OpaquePointer?
     private var stmtPhraseByID: OpaquePointer?
     private var stmtCollocations: OpaquePointer?
 
@@ -1083,6 +1083,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
 
     private var hotLookupCache: [String: DictionaryEntryMatch] = [:]
     private var hotDecodedRowCache: [String: UnifiedDictRow] = [:]
+    private var hotLemmaHeadwordCache: [String: String] = [:]
     private let maxHotCacheCount = 2048
 
     private var phraseAutomaton = PhraseTemplateAutomaton()
@@ -1109,7 +1110,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         if let stmt = stmtEntryByID { sqlite3_finalize(stmt) }
         if let stmt = stmtEntryMetaByWord { sqlite3_finalize(stmt) }
         if let stmt = stmtLemma { sqlite3_finalize(stmt) }
-        if let stmt = stmtLemmaExists { sqlite3_finalize(stmt) }
+        if let stmt = stmtLemmaMeta { sqlite3_finalize(stmt) }
         if let stmt = stmtPhraseByID { sqlite3_finalize(stmt) }
         if let stmt = stmtCollocations { sqlite3_finalize(stmt) }
         if let db = mainDB { sqlite3_close(db) }
@@ -1131,6 +1132,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
                 self.lock.withLock {
                     self.ensureOpenLocked()
                 }
+                SentenceMorphAnalyzer.prewarmIfNeeded()
             }
             prewarmTask = created
             return created
@@ -1268,9 +1270,22 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
 
         return lock.withLock {
             ensureOpenLocked()
+            var resolvedLemmas: [String?] = []
+            resolvedLemmas.reserveCapacity(tokens.count)
+            for idx in 0..<tokens.count {
+                let rawLower = tokens[idx].lowercased()
+                if idx < lemmas.count,
+                   let provided = lemmas[idx]?.lowercased(),
+                   !provided.isEmpty,
+                   provided != rawLower {
+                    resolvedLemmas.append(provided)
+                } else {
+                    resolvedLemmas.append(resolveAutomatonLemmaLocked(lowerToken: rawLower))
+                }
+            }
             guard let best = phraseAutomaton.matchBest(
                 tokens: tokens,
-                lemmas: lemmas,
+                lemmas: resolvedLemmas,
                 canBridgeToNext: canBridgeToNext,
                 hoverTokenIndex: hoverTokenIndex,
                 preferredDomainMask: resolvedDomainMask
@@ -1375,8 +1390,10 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
                 if let meta = queryV2EntryMetaLocked(key: key) {
                     return meta
                 }
-                if checkV2LemmaExistsLocked(form: key) {
-                    return (true, true, 1, 8)
+                if let lemmaMeta = queryV2LemmaMetaLocked(form: key) {
+                    let hasAcad = ((lemmaMeta.mask & 1) != 0) || (lemmaMeta.rank > 0 && lemmaMeta.rank <= 18_000)
+                    let domainCount = hasAcad ? Int(lemmaMeta.mask.nonzeroBitCount) : min(1, Int(lemmaMeta.mask.nonzeroBitCount))
+                    return (true, hasAcad, domainCount, lemmaMeta.glossLen)
                 }
                 return (false, false, 0, 0)
             }
@@ -2636,25 +2653,79 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         guard let stmt = prepareOrReuseStmtLocked(cache: &stmtEntryMetaByWord, db: db, sql: sql) else {
             return nil
         }
-        defer { sqlite3_reset(stmt) }
-        sqlite3_bind_text(stmt, 1, key, -1, dictSqliteTransient)
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-        let mask = UInt16(max(0, min(0x1FFF, sqlite3_column_int(stmt, 0))))
-        let rank = Int(sqlite3_column_int(stmt, 1))
-        let glossLen = Int(sqlite3_column_int(stmt, 2))
-        let hasAcad = ((mask & 1) != 0) || (rank > 0 && rank <= 18_000)
+        guard let baseRow: (mask: UInt16, rank: Int, glossLen: Int) = {
+            defer { sqlite3_reset(stmt) }
+            sqlite3_bind_text(stmt, 1, key, -1, dictSqliteTransient)
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            let m = UInt16(max(0, min(0x1FFF, sqlite3_column_int(stmt, 0))))
+            let r = Int(sqlite3_column_int(stmt, 1))
+            let g = Int(sqlite3_column_int(stmt, 2))
+            return (m, r, g)
+        }() else {
+            return nil
+        }
+        var mask = baseRow.mask
+        var rank = baseRow.rank
+        var glossLen = baseRow.glossLen
+        var hasAcad = ((mask & 1) != 0) || (rank > 0 && rank <= 18_000)
+        // 对于自身无高频/学术标志的屈折 entry（如 `produces`），聚合关联原型（`produce`）的频次与领域信息
+        if !hasAcad, let lemmaMeta = queryV2LemmaMetaLocked(form: key) {
+            mask |= lemmaMeta.mask
+            if lemmaMeta.rank > 0 {
+                rank = (rank == 0) ? lemmaMeta.rank : min(rank, lemmaMeta.rank)
+            }
+            glossLen = max(glossLen, lemmaMeta.glossLen)
+            hasAcad = ((mask & 1) != 0) || (rank > 0 && rank <= 18_000)
+        }
         return (true, hasAcad, Int(mask.nonzeroBitCount), glossLen)
     }
 
-    private func checkV2LemmaExistsLocked(form: String) -> Bool {
-        guard let db = mainDB else { return false }
-        let sql = "SELECT 1 FROM lemma_map WHERE form = ? LIMIT 1;"
-        guard let stmt = prepareOrReuseStmtLocked(cache: &stmtLemmaExists, db: db, sql: sql) else {
-            return false
+    private func queryV2LemmaMetaLocked(form: String) -> (headword: String, mask: UInt16, rank: Int, glossLen: Int)? {
+        guard let db = mainDB else { return nil }
+        let sql = "SELECT e.headword, e.domain_mask, e.freq_rank, LENGTH(e.gloss_preview) FROM lemma_map l JOIN entries e ON e.id = l.entry_id WHERE l.form = ? LIMIT 1;"
+        guard let stmt = prepareOrReuseStmtLocked(cache: &stmtLemmaMeta, db: db, sql: sql) else {
+            return nil
         }
         defer { sqlite3_reset(stmt) }
         sqlite3_bind_text(stmt, 1, form, -1, dictSqliteTransient)
-        return sqlite3_step(stmt) == SQLITE_ROW
+        guard sqlite3_step(stmt) == SQLITE_ROW,
+              let hwPtr = sqlite3_column_text(stmt, 0) else {
+            if hotLemmaHeadwordCache.count >= maxHotCacheCount {
+                hotLemmaHeadwordCache.removeAll(keepingCapacity: true)
+            }
+            hotLemmaHeadwordCache[form] = ""
+            return nil
+        }
+        let hw = String(cString: hwPtr)
+        let mask = UInt16(max(0, min(0x1FFF, sqlite3_column_int(stmt, 1))))
+        let rank = Int(sqlite3_column_int(stmt, 2))
+        let glossLen = Int(sqlite3_column_int(stmt, 3))
+        if hotLemmaHeadwordCache.count >= maxHotCacheCount {
+            hotLemmaHeadwordCache.removeAll(keepingCapacity: true)
+        }
+        hotLemmaHeadwordCache[form] = hw
+        return (hw, mask, rank, glossLen)
+    }
+
+    private func resolveAutomatonLemmaLocked(lowerToken: String) -> String? {
+        guard lowerToken.count >= 2, lowerToken.unicodeScalars.allSatisfy({ $0.value >= 0x61 && $0.value <= 0x7A }) else {
+            return nil
+        }
+        if let cached = hotLemmaHeadwordCache[lowerToken] {
+            return (cached.isEmpty || cached == lowerToken) ? nil : cached
+        }
+        let found: String?
+        if isV2Schema {
+            found = queryV2LemmaMetaLocked(form: lowerToken)?.headword
+        } else {
+            found = queryV1LemmaLocked(form: lowerToken)
+            if hotLemmaHeadwordCache.count >= maxHotCacheCount {
+                hotLemmaHeadwordCache.removeAll(keepingCapacity: true)
+            }
+            hotLemmaHeadwordCache[lowerToken] = found ?? ""
+        }
+        guard let found, !found.isEmpty, found != lowerToken else { return nil }
+        return found
     }
 
     private func queryLemmaHeadwordLocked(form: String) -> String? {

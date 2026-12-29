@@ -302,7 +302,11 @@ public enum TextNormalizer {
         pageHeight: CGFloat = 792.0
     ) -> PageTextLayer {
         let tStart = CFAbsoluteTimeGetCurrent()
-        let resolvedPageH = max(pageHeight, (fragments.map { $0.bounds.y + $0.bounds.height }.max() ?? 792.0))
+        var resolvedPageH = pageHeight
+        for frag in fragments {
+            let maxY = frag.bounds.y + frag.bounds.height
+            if maxY > resolvedPageH { resolvedPageH = maxY }
+        }
         let plan = buildLayoutPlan(
             pageIndex: pageIndex,
             fragments: fragments,
@@ -312,15 +316,19 @@ public enum TextNormalizer {
         )
 
         var readingText = ""
+        readingText.reserveCapacity(fragments.count * 7)
+        var readingUTF16Count = 0
         var originalRuns: [OriginalTextRun] = []
         originalRuns.reserveCapacity(fragments.count)
 
         struct EmittedLineRecord {
             let text: String
+            let utf16Length: Int
             let readingRange: UTF16Range
             let blockID: String
         }
         var lineRecords: [EmittedLineRecord] = []
+        lineRecords.reserveCapacity(max(16, fragments.count / 4))
         var runLocations: [LayoutRunLocation] = []
         runLocations.reserveCapacity(fragments.count)
 
@@ -344,19 +352,27 @@ public enum TextNormalizer {
                     builtLines.reserveCapacity(bPlan.lines.count)
                     var blockBounds = CGRect.null
                     var blockRunIndices: [Int] = []
+                    blockRunIndices.reserveCapacity(bPlan.lines.count * 6)
 
                     for (lIdx, lPlan) in bPlan.lines.enumerated() {
-                        if !readingText.isEmpty {
+                        if readingUTF16Count > 0 {
                             readingText.append("\n")
+                            readingUTF16Count += 1
                         }
-                        let lineStartUTF16 = readingText.utf16.count
+                        let lineStartUTF16 = readingUTF16Count
+                        var lineString = ""
+                        lineString.reserveCapacity(lPlan.fragments.count * 7)
+                        var lineUTF16Len = 0
                         var previousFrag: RawTextFragment?
                         var lineBounds = CGRect.null
                         var lineRunIndices: [Int] = []
+                        lineRunIndices.reserveCapacity(lPlan.fragments.count)
                         var lineSpans: [LayoutSpan] = []
+                        lineSpans.reserveCapacity(4)
 
                         struct EmittedFragInfo {
                             let fragInfo: FragInfo
+                            let cleanedText: String
                             let globalRunIdx: Int
                             let readingRange: UTF16Range
                             let mathReasons: [MathSpanReason]
@@ -369,27 +385,33 @@ public enum TextNormalizer {
 
                         for fInfo in lPlan.fragments {
                             let frag = fInfo.frag
-                            let cleanedFrag = frag.text.trimmingCharacters(in: .newlines)
+                            let cleanedFrag = trimmedNewlinesIfNeeded(frag.text)
                             guard !cleanedFrag.isEmpty else { continue }
 
                             if let prev = previousFrag {
                                 let previousEndX = prev.bounds.x + prev.bounds.width
                                 let gap = frag.bounds.x - previousEndX
-                                let avgCharW = max(2.0, frag.bounds.width / CGFloat(max(1, cleanedFrag.count)))
+                                let avgCharW = max(2.0, frag.bounds.width / CGFloat(max(1, fInfo.charCount)))
                                 let refH = max(6.0, min(prev.bounds.height, frag.bounds.height))
                                 let isTightPunct = isGluedPunctuationPair(prev: prev.text, next: cleanedFrag)
                                 let spaceThreshold = isTightPunct
                                     ? max(1.8, refH * 0.28)
                                     : max(0.85, min(avgCharW * 0.22, refH * 0.145))
                                 let needsSpace = prev.followedByWhitespaceInSource || (gap > spaceThreshold)
-                                if needsSpace && !readingText.hasSuffix(" ") && !cleanedFrag.hasPrefix(" ") {
+                                if needsSpace && !lineString.hasSuffix(" ") && !cleanedFrag.hasPrefix(" ") {
                                     readingText.append(" ")
+                                    lineString.append(" ")
+                                    readingUTF16Count += 1
+                                    lineUTF16Len += 1
                                 }
                             }
 
-                            let runStartUTF16 = readingText.utf16.count
+                            let runStartUTF16 = readingUTF16Count
                             readingText.append(cleanedFrag)
-                            let runLenUTF16 = readingText.utf16.count - runStartUTF16
+                            lineString.append(cleanedFrag)
+                            let runLenUTF16 = fastUTF16Count(cleanedFrag)
+                            readingUTF16Count += runLenUTF16
+                            lineUTF16Len += runLenUTF16
                             let runReadingRange = UTF16Range(location: runStartUTF16, length: runLenUTF16)
 
                             let globalRunIdx = originalRuns.count
@@ -431,6 +453,7 @@ public enum TextNormalizer {
                             emittedLineFrags.append(
                                 EmittedFragInfo(
                                     fragInfo: fInfo,
+                                    cleanedText: cleanedFrag,
                                     globalRunIdx: globalRunIdx,
                                     readingRange: runReadingRange,
                                     mathReasons: mathReasons
@@ -454,7 +477,7 @@ public enum TextNormalizer {
                                 let mathID = "\(blockID)_l\(lIdx)_m\(spanIdx)"
                                 let mSpan = MathSpan(
                                     id: mathID,
-                                    text: item.fragInfo.frag.text,
+                                    text: item.cleanedText,
                                     bounds: item.fragInfo.frag.bounds,
                                     readingRange: item.readingRange,
                                     reasons: item.mathReasons,
@@ -464,7 +487,7 @@ public enum TextNormalizer {
                                 )
                                 lineSpans.append(LayoutSpan(
                                     id: spanID,
-                                    text: item.fragInfo.frag.text,
+                                    text: item.cleanedText,
                                     bounds: item.fragInfo.frag.bounds,
                                     readingRange: item.readingRange,
                                     runIndices: [item.globalRunIdx],
@@ -477,8 +500,7 @@ public enum TextNormalizer {
                                 eIdx += 1
                             } else {
                                 // 合并连续常规非数学文本片段为同一 LayoutSpan
-                                let startItem = item
-                                var mergedText = item.fragInfo.frag.text
+                                var mergedText = item.cleanedText
                                 var mergedRect = item.fragInfo.frag.bounds.cgRect
                                 var mergedRunIndices = [item.globalRunIdx]
                                 let startLoc = item.readingRange.location
@@ -496,14 +518,13 @@ public enum TextNormalizer {
                                     if nextItem.readingRange.location > endLoc {
                                         mergedText.append(" ")
                                     }
-                                    mergedText.append(nextItem.fragInfo.frag.text)
+                                    mergedText.append(nextItem.cleanedText)
                                     mergedRect = mergedRect.union(nextItem.fragInfo.frag.bounds.cgRect)
                                     mergedRunIndices.append(nextItem.globalRunIdx)
                                     endLoc = nextItem.readingRange.upperBound
                                     j += 1
                                 }
 
-                                _ = startItem
                                 lineSpans.append(LayoutSpan(
                                     id: "\(blockID)_l\(lIdx)_s\(spanIdx)",
                                     text: mergedText,
@@ -520,10 +541,10 @@ public enum TextNormalizer {
                             }
                         }
 
-                        let lineEndUTF16 = readingText.utf16.count
-                        let lineSlice = UTF16Range(location: lineStartUTF16, length: max(0, lineEndUTF16 - lineStartUTF16))
+                        let lineSlice = UTF16Range(location: lineStartUTF16, length: lineUTF16Len)
                         lineRecords.append(EmittedLineRecord(
-                            text: lineSlice.substring(in: readingText),
+                            text: lineString,
+                            utf16Length: lineUTF16Len,
                             readingRange: lineSlice,
                             blockID: blockID
                         ))
@@ -598,7 +619,10 @@ public enum TextNormalizer {
 
         // 从 ReadingText 生成 NormalizedText，并保留严格区间映射（禁止跨 Block 误合并连字符）
         var normalizedText = ""
+        normalizedText.reserveCapacity(readingUTF16Count + 32)
+        var normalizedUTF16Count = 0
         var mappingEntries: [NormalizedMappingEntry] = []
+        mappingEntries.reserveCapacity(lineRecords.count * 2 + 8)
 
         var i = 0
         while i < lineRecords.count {
@@ -615,34 +639,38 @@ public enum TextNormalizer {
                 let currentText = current.text
                 let trimmedEndLen = trimmedTrailingWhitespaceUTF16Length(in: currentText)
                 let lastWordStartOffset = lastTokenStartUTF16Offset(in: currentText, endOffset: trimmedEndLen)
-                let prefixText = UTF16Range(location: 0, length: lastWordStartOffset).substring(in: currentText)
+                let prefixText = utf16Substring(currentText, location: 0, length: lastWordStartOffset)
 
                 if !prefixText.isEmpty {
                     appendCollapsed(
                         rawText: prefixText,
                         readingStart: current.readingRange.location,
                         normalizedText: &normalizedText,
+                        normalizedUTF16Count: &normalizedUTF16Count,
                         mappingEntries: &mappingEntries
                     )
                 }
 
                 let currentTailLen = trimmedEndLen - lastWordStartOffset
-                let currentTailWithoutHyphen = UTF16Range(
+                let currentTailWithoutHyphen = utf16Substring(
+                    currentText,
                     location: lastWordStartOffset,
                     length: max(0, currentTailLen - 1)
-                ).substring(in: currentText)
+                )
 
                 let nextLeadOffset = leadingWhitespaceUTF16Offset(in: next.text)
                 let nextFirstWordEndOffset = firstTokenEndUTF16Offset(in: next.text, startOffset: nextLeadOffset)
-                let nextHead = UTF16Range(
+                let nextHead = utf16Substring(
+                    next.text,
                     location: nextLeadOffset,
                     length: max(0, nextFirstWordEndOffset - nextLeadOffset)
-                ).substring(in: next.text)
+                )
                 let joinedWord = currentTailWithoutHyphen + nextHead
 
-                let normStart = normalizedText.utf16.count
+                let normStart = normalizedUTF16Count
                 normalizedText.append(joinedWord)
-                let normLen = normalizedText.utf16.count - normStart
+                let normLen = fastUTF16Count(joinedWord)
+                normalizedUTF16Count += normLen
 
                 let readingJoinStart = current.readingRange.location + lastWordStartOffset
                 let readingJoinEnd = next.readingRange.location + nextFirstWordEndOffset
@@ -654,23 +682,26 @@ public enum TextNormalizer {
                     )
                 )
 
-                let nextRemainder = UTF16Range(
+                let nextRemainder = utf16Substring(
+                    next.text,
                     location: nextFirstWordEndOffset,
-                    length: max(0, next.text.utf16.count - nextFirstWordEndOffset)
-                ).substring(in: next.text)
+                    length: max(0, next.utf16Length - nextFirstWordEndOffset)
+                )
 
                 if !nextRemainder.isEmpty {
                     appendCollapsed(
                         rawText: nextRemainder,
                         readingStart: next.readingRange.location + nextFirstWordEndOffset,
                         normalizedText: &normalizedText,
+                        normalizedUTF16Count: &normalizedUTF16Count,
                         mappingEntries: &mappingEntries
                     )
                 }
 
                 if i + 2 < lineRecords.count {
-                    let spaceStart = normalizedText.utf16.count
+                    let spaceStart = normalizedUTF16Count
                     normalizedText.append(" ")
+                    normalizedUTF16Count += 1
                     mappingEntries.append(
                         NormalizedMappingEntry(
                             normalizedRange: UTF16Range(location: spaceStart, length: 1),
@@ -687,12 +718,14 @@ public enum TextNormalizer {
                 rawText: current.text,
                 readingStart: current.readingRange.location,
                 normalizedText: &normalizedText,
+                normalizedUTF16Count: &normalizedUTF16Count,
                 mappingEntries: &mappingEntries
             )
 
             if i + 1 < lineRecords.count {
-                let spaceStart = normalizedText.utf16.count
+                let spaceStart = normalizedUTF16Count
                 normalizedText.append(" ")
+                normalizedUTF16Count += 1
                 mappingEntries.append(
                     NormalizedMappingEntry(
                         normalizedRange: UTF16Range(location: spaceStart, length: 1),
@@ -828,7 +861,7 @@ public enum TextNormalizer {
         var allInfos: [FragInfo] = []
         allInfos.reserveCapacity(fragments.count)
         for frag in fragments {
-            if frag.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            guard hasNonWhitespaceContent(frag.text) else { continue }
             let r = frag.bounds.cgRect
             let fs = (frag.style?.fontSize ?? 0) > 0.5 ? frag.style!.fontSize : max(5.0, min(42.0, r.height))
             let isSpecial = (frag.style?.isMathFont ?? false)
@@ -940,11 +973,20 @@ public enum TextNormalizer {
         // 5. 计算常规行距 regularLeading
         let regularLeading = computeRegularLeading(physicalLines, bodyFontSize: bodyFontSize)
 
-        let contentMinX = mainInfos.map(\.minX).min() ?? 0
-        let contentMaxX = mainInfos.map(\.maxX).max() ?? pageWidth
+        var contentMinX = CGFloat.greatestFiniteMagnitude
+        var contentMaxX = -CGFloat.greatestFiniteMagnitude
+        var contentMinY = CGFloat.greatestFiniteMagnitude
+        var contentMaxY = -CGFloat.greatestFiniteMagnitude
+        for info in mainInfos {
+            if info.minX < contentMinX { contentMinX = info.minX }
+            if info.maxX > contentMaxX { contentMaxX = info.maxX }
+            if info.minY < contentMinY { contentMinY = info.minY }
+            if info.maxY > contentMaxY { contentMaxY = info.maxY }
+        }
+        if contentMinX == CGFloat.greatestFiniteMagnitude {
+            contentMinX = 0; contentMaxX = pageWidth; contentMinY = 0; contentMaxY = pageHeight
+        }
         let contentWidth = max(1.0, contentMaxX - contentMinX)
-        let contentMinY = mainInfos.map(\.minY).min() ?? 0
-        let contentMaxY = mainInfos.map(\.maxY).max() ?? pageHeight
         let contentHeight = max(1.0, contentMaxY - contentMinY)
 
         // 6. 探测全局强垂直槽道（由图形竖线 + 跨 >=3 行多栏投影共同确定，用来精准判别通栏横幅与跨栏页眉）
@@ -961,16 +1003,11 @@ public enum TextNormalizer {
             allowShortTwoRowBand: false
         )
 
-        // 7. 标记通栏横幅行（大通栏文本、跨全局槽道的标题行、顶部/底部双端页眉页脚）
+        // 7. 标记通栏横幅行（仅在存在分栏时识别跨全局槽道的标题/横幅，以及顶部/底部双端页眉页脚，避免单栏正文被误拆）
         var lineIsBanner = [Bool](repeating: false, count: physicalLines.count)
         for (idx, line) in physicalLines.enumerated() {
             let spans = line.spans
             guard !spans.isEmpty else { continue }
-            let maxSpanW = spans.map { $0.maxX - $0.minX }.max() ?? 0
-            if spans.count == 1 && maxSpanW > contentWidth * 0.70 {
-                lineIsBanner[idx] = true
-                continue
-            }
 
             if !globalSplits.isEmpty {
                 let crossesGlobal = spans.contains { sp in
@@ -987,7 +1024,8 @@ public enum TextNormalizer {
                             globalSplits.contains { sx in ns.minX < sx - 6.0 && ns.maxX > sx + 6.0 }
                         }
                     }
-                    if neighborHasCols {
+                    let isHeadingAcrossCols = spans.count == 1 && line.dominantFontSize >= bodyFontSize * 1.15
+                    if neighborHasCols || isHeadingAcrossCols {
                         lineIsBanner[idx] = true
                         continue
                     }
@@ -996,15 +1034,15 @@ public enum TextNormalizer {
 
             if let firstSpan = spans.first, let lastSpan = spans.last, spans.count >= 2 {
                 let lineSpanW = lastSpan.maxX - firstSpan.minX
-                let isTopEdge = line.midY >= contentMaxY - contentHeight * 0.10
-                    || (idx == 0 && line.midY >= contentMaxY - contentHeight * 0.14)
-                let isBottomEdge = line.midY <= contentMinY + contentHeight * 0.10
-                    || (idx == physicalLines.count - 1 && line.midY <= contentMinY + contentHeight * 0.14)
+                let isTopMarginBand = line.midY >= pageHeight * 0.90
+                    || (idx == 0 && line.midY >= contentMaxY - contentHeight * 0.10 && line.midY >= pageHeight * 0.84 && line.dominantFontSize <= bodyFontSize * 0.95)
+                let isBottomMarginBand = line.midY <= pageHeight * 0.10
+                    || (idx == physicalLines.count - 1 && line.midY <= contentMinY + contentHeight * 0.10 && line.midY <= pageHeight * 0.14 && line.dominantFontSize <= bodyFontSize * 0.95)
                 let spansBothSides = lineSpanW > contentWidth * 0.65
                     && firstSpan.minX <= contentMinX + contentWidth * 0.20
                     && lastSpan.maxX >= contentMaxX - contentWidth * 0.20
-                if (isTopEdge || isBottomEdge) && spansBothSides {
-                    let neighbors: [Int] = isTopEdge
+                if (isTopMarginBand || isBottomMarginBand) && spansBothSides {
+                    let neighbors: [Int] = isTopMarginBand
                         ? (idx + 1 < physicalLines.count ? [idx + 1] : [])
                         : (idx - 1 >= 0 ? [idx - 1] : [])
                     let matchesNeighbors = neighbors.contains { nIdx in
@@ -1020,6 +1058,7 @@ public enum TextNormalizer {
 
         // 8. 识别跨越主版心的宽水平图形规则线及通栏表格上下边界（内部表格横线不拆散表格；单栏局部横线留作栏内切分）
         var wideHorizontalCutYs: [CGFloat] = []
+        let neighborRuleWindow = max(24.0, regularLeading * 1.8)
         for rule in horizontalBarriers {
             let rr = rule.bounds.cgRect
             let insideTableBox = boxOrTableBarriers.contains { tb in
@@ -1030,14 +1069,17 @@ public enum TextNormalizer {
             }
             if insideTableBox { continue }
 
-            let isWide = rr.width >= contentWidth * 0.55
-            let spansAcrossGlobalSplits = globalSplits.contains { sx in rr.minX < sx - 8 && rr.maxX > sx + 8 }
-            let noNeighborColumnCrosses = !physicalLines.contains { line in
-                line.midY > rr.minY - 2 && line.midY < rr.maxY + 2 && line.spans.contains { sp in
+            let hasNeighborColumnAcrossRule = physicalLines.contains { line in
+                abs(line.midY - rr.midY) <= neighborRuleWindow && line.spans.contains { sp in
                     sp.maxX < rr.minX - 6 || sp.minX > rr.maxX + 6
                 }
             }
-            if isWide || spansAcrossGlobalSplits || (rr.width >= contentWidth * 0.35 && noNeighborColumnCrosses) {
+            let coversGlobalSplits = globalSplits.isEmpty || globalSplits.allSatisfy { sx in
+                rr.minX <= sx + 12.0 && rr.maxX >= sx - 12.0
+            }
+            let isPageWide = rr.width >= contentWidth * 0.62 && (coversGlobalSplits || !hasNeighborColumnAcrossRule)
+            let spansAcrossGlobalSplits = globalSplits.contains { sx in rr.minX < sx - 8 && rr.maxX > sx + 8 }
+            if isPageWide || spansAcrossGlobalSplits || (rr.width >= contentWidth * 0.35 && !hasNeighborColumnAcrossRule && globalSplits.isEmpty) {
                 wideHorizontalCutYs.append(rr.midY)
             }
         }
@@ -1116,10 +1158,16 @@ public enum TextNormalizer {
 
             case .band(let bandLines):
                 guard !bandLines.isEmpty else { continue }
-                let bandMinX = bandLines.map(\.minX).min() ?? contentMinX
-                let bandMaxX = bandLines.map(\.maxX).max() ?? contentMaxX
-                let bandMinY = bandLines.map(\.minY).min() ?? contentMinY
-                let bandMaxY = bandLines.map(\.maxY).max() ?? contentMaxY
+                var bandMinX = CGFloat.greatestFiniteMagnitude
+                var bandMaxX = -CGFloat.greatestFiniteMagnitude
+                var bandMinY = CGFloat.greatestFiniteMagnitude
+                var bandMaxY = -CGFloat.greatestFiniteMagnitude
+                for bl in bandLines {
+                    if bl.minX < bandMinX { bandMinX = bl.minX }
+                    if bl.maxX > bandMaxX { bandMaxX = bl.maxX }
+                    if bl.minY < bandMinY { bandMinY = bl.minY }
+                    if bl.maxY > bandMaxY { bandMaxY = bl.maxY }
+                }
 
                 let bandSplits = detectColumnSplits(
                     in: bandLines,
@@ -1151,7 +1199,7 @@ public enum TextNormalizer {
                             bandBuckets[cIdx].append(f)
                         }
                     }
-                    bandBuckets = bandBuckets.filter { !$0.isEmpty }
+                    bandBuckets.removeAll(where: \.isEmpty)
                 } else {
                     bandBuckets = [bandLines.flatMap(\.fragments)]
                 }
@@ -1167,37 +1215,64 @@ public enum TextNormalizer {
                     }
                 }
 
-                let maxBucketSpanW = bandBuckets.map { b -> CGFloat in
-                    let x0 = b.map(\.minX).min() ?? 0
-                    let x1 = b.map(\.maxX).max() ?? 0
-                    return x1 - x0
-                }.max() ?? contentWidth
-
-                for bucket in bandBuckets {
-                    let bMinX = bucket.map(\.minX).min() ?? 0
-                    let bMaxX = bucket.map(\.maxX).max() ?? 0
-                    let bMinY = bucket.map(\.minY).min() ?? 0
-                    let bMaxY = bucket.map(\.maxY).max() ?? 0
-                    let bWidth = bMaxX - bMinX
-
-                    let colLines = clusterPhysicalLines(bucket, verticalBarriers: allVerticalCheckEdges, wordSpanGapThreshold: wordSpanGapThreshold).map { line -> PhysicalLine in
-                        var copy = line
-                        copy.spans = mergeCohesiveSpans(in: line.fragments, maxWordGap: wordSpanGapThreshold, verticalBarriers: allVerticalCheckEdges, y: line.midY)
-                        return copy
+                struct BucketRect {
+                    let minX: CGFloat
+                    let maxX: CGFloat
+                    let minY: CGFloat
+                    let maxY: CGFloat
+                    var width: CGFloat { maxX - minX }
+                }
+                var bucketRects: [BucketRect] = []
+                bucketRects.reserveCapacity(bandBuckets.count)
+                var maxBucketSpanW: CGFloat = 0
+                for b in bandBuckets {
+                    var x0 = CGFloat.greatestFiniteMagnitude
+                    var x1 = -CGFloat.greatestFiniteMagnitude
+                    var y0 = CGFloat.greatestFiniteMagnitude
+                    var y1 = -CGFloat.greatestFiniteMagnitude
+                    for f in b {
+                        if f.minX < x0 { x0 = f.minX }
+                        if f.maxX > x1 { x1 = f.maxX }
+                        if f.minY < y0 { y0 = f.minY }
+                        if f.maxY > y1 { y1 = f.maxY }
                     }
+                    let bw = max(0, x1 - x0)
+                    if bw > maxBucketSpanW { maxBucketSpanW = bw }
+                    bucketRects.append(BucketRect(minX: x0, maxX: x1, minY: y0, maxY: y1))
+                }
+                if maxBucketSpanW <= 0 { maxBucketSpanW = contentWidth }
 
-                    // 判断此栏是否属于侧边栏 Marginalia（被 boxBorder 包围或外侧极窄注释栏，且非均等三栏表）
-                    let enclosedInBox = boxOrTableBarriers.contains { b in
+                for (bIdx, bucket) in bandBuckets.enumerated() {
+                    let brRect = bucketRects[bIdx]
+                    let bMinX = brRect.minX
+                    let bMaxX = brRect.maxX
+                    let bMinY = brRect.minY
+                    let bMaxY = brRect.maxY
+                    let bWidth = brRect.width
+
+                    let colLines = bandSplits.isEmpty ? bandLines : clusterPhysicalLines(bucket, verticalBarriers: allVerticalCheckEdges, wordSpanGapThreshold: wordSpanGapThreshold)
+
+                    // 判断此栏是否属于侧边栏 Marginalia（被 boxBorder 包围或外侧极窄注释栏，严禁把多列表格列误标为侧边栏）
+                    let insideMultiColTable = bandBuckets.count >= 2 && boxOrTableBarriers.contains { b in
+                        guard b.kind == .tableBorder else { return false }
+                        let br = b.bounds.cgRect
+                        let xOverlap = min(br.maxX, bMaxX) - max(br.minX, bMinX)
+                        let yOverlap = min(br.maxY, bMaxY) - max(br.minY, bMinY)
+                        guard xOverlap > bWidth * 0.65 && yOverlap > (bMaxY - bMinY) * 0.55 else { return false }
+                        return br.width > bWidth * 1.75 + 24.0
+                    }
+                    let enclosedInBox = !insideMultiColTable && boxOrTableBarriers.contains { b in
                         guard b.kind == .boxBorder || (b.kind == .tableBorder && bWidth < pageWidth * 0.30) else { return false }
                         let br = b.bounds.cgRect
                         let xOverlap = min(br.maxX, bMaxX) - max(br.minX, bMinX)
                         let yOverlap = min(br.maxY, bMaxY) - max(br.minY, bMinY)
                         return xOverlap > bWidth * 0.65 && yOverlap > (bMaxY - bMinY) * 0.55
+                            && br.width <= max(bWidth * 1.75 + 32.0, 120.0)
                             && bWidth < maxBucketSpanW * 0.65
                             && (bMinX > contentMinX + contentWidth * 0.62 || bMaxX < contentMinX + contentWidth * 0.35)
                     }
                     let isOuterNarrowMarginalia: Bool = {
-                        guard bandBuckets.count >= 2 else { return false }
+                        guard bandBuckets.count >= 2, !insideMultiColTable else { return false }
                         if enclosedInBox { return true }
                         let hasLocalFootnoteRuleAbove = bMaxY < pageHeight * 0.45 && horizontalBarriers.contains { hr in
                             let r = hr.bounds.cgRect
@@ -1328,8 +1403,12 @@ public enum TextNormalizer {
         let spanWidth = max(1.0, maxX - minX)
         guard spanWidth > 100.0, lines.count >= 2 else { return [] }
 
-        let minY = lines.map(\.minY).min() ?? 0
-        let maxY = lines.map(\.maxY).max() ?? 0
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+        for l in lines {
+            if l.minY < minY { minY = l.minY }
+            if l.maxY > maxY { maxY = l.maxY }
+        }
         let bandHeight = max(1.0, maxY - minY)
 
         // A. 来自矢量图形垂直分隔线及侧边栏/表框垂直边界的强候分割点
@@ -1347,19 +1426,31 @@ public enum TextNormalizer {
             if insideEmbeddedTable { continue }
             let overlapH = min(vr.maxY, maxY) - max(vr.minY, minY)
             guard overlapH >= min(bandHeight * 0.35, 36.0) else { continue }
-            let sx = vr.midX
+            let sx = vb.bounds.cgRect.midX
             guard sx > minX + spanWidth * 0.08 && sx < maxX - spanWidth * 0.08 else { continue }
             if isVerifiedVerticalSplit(sx: sx, lines: lines, spanWidth: spanWidth, minClearRatio: 0.75, minParallelRows: 1) {
-                graphicSplitXs.append(sx)
+                if !graphicSplitXs.contains(where: { abs($0 - sx) < 16.0 }) {
+                    graphicSplitXs.append(sx)
+                }
             }
         }
         for bb in boxBarriers {
             let br = bb.bounds.cgRect
             let overlapH = min(br.maxY, maxY) - max(br.minY, minY)
             guard overlapH >= min(bandHeight * 0.35, 36.0) else { continue }
+            let isNarrowTable = (bb.kind == .tableBorder && br.width < spanWidth * 0.75)
             for edgeX in [br.minX, br.maxX] {
                 guard edgeX > minX + spanWidth * 0.08 && edgeX < maxX - spanWidth * 0.08 else { continue }
-                if isVerifiedVerticalSplit(sx: edgeX, lines: lines, spanWidth: spanWidth, minClearRatio: 0.72, minParallelRows: 1) {
+                // 若是栏内局部嵌表边框，且表外上下行正文实际横跨该边界（如正文尾词紧邻右边），绝不升格为栏级切分点
+                if isNarrowTable {
+                    let crossedOutsideTable = lines.contains { line in
+                        (line.midY > br.maxY + 2.0 || line.midY < br.minY - 2.0)
+                            && line.spans.contains { sp in sp.minX < edgeX - 2.0 && sp.maxX > edgeX + 2.0 }
+                    }
+                    if crossedOutsideTable { continue }
+                }
+                if !graphicSplitXs.contains(where: { abs($0 - edgeX) < 16.0 }),
+                   isVerifiedVerticalSplit(sx: edgeX, lines: lines, spanWidth: spanWidth, minClearRatio: 0.72, minParallelRows: 1) {
                     graphicSplitXs.append(edgeX)
                 }
             }
@@ -1391,10 +1482,31 @@ public enum TextNormalizer {
             )
         }
 
-        // 合并图形垂直隔断与 Whitespace Rivers，去重距离过近（< 18pt）的候选分割点
+        // 合并图形垂直隔断与 Whitespace Rivers：
+        // 1) 若河道与已采纳图形隔断位于同一无文字走廊，保留图形位置避免重复切分
+        // 2) 若河道穿入栏内窄嵌入表框，且表外同栏正文实际横跨该 X 坐标，绝不用表格内部列隙劈裂表上方正文
         var combined: [CGFloat] = graphicSplitXs
         for rx in riverCandidates {
-            if !combined.contains(where: { abs($0 - rx) < 16.0 }) {
+            let insideCrossedEmbeddedTable = boxBarriers.contains { tb in
+                guard tb.kind == .tableBorder else { return false }
+                let tr = tb.bounds.cgRect
+                guard tr.width < spanWidth * 0.75, rx > tr.minX + 2.0 && rx < tr.maxX - 2.0 else { return false }
+                return lines.contains { line in
+                    (line.midY > tr.maxY + 2.0 || line.midY < tr.minY - 2.0)
+                        && line.spans.contains { sp in sp.minX < rx - 2.0 && sp.maxX > rx + 2.0 }
+                }
+            }
+            if insideCrossedEmbeddedTable { continue }
+
+            let sharesCorridorWithGraphic = combined.contains { gx in
+                if abs(gx - rx) < 16.0 { return true }
+                let lo = min(gx, rx)
+                let hi = max(gx, rx)
+                return !lines.contains { line in
+                    line.fragments.contains { $0.midX >= lo && $0.midX <= hi }
+                }
+            }
+            if !sharesCorridorWithGraphic {
                 combined.append(rx)
             }
         }
@@ -1452,58 +1564,69 @@ public enum TextNormalizer {
         }
 
         var active: [ActiveRiver] = []
+        active.reserveCapacity(4)
         var completed: [ActiveRiver] = []
+        completed.reserveCapacity(8)
+        var nextActive: [ActiveRiver] = []
+        nextActive.reserveCapacity(4)
+        var validFree: [(CGFloat, CGFloat)] = []
+        validFree.reserveCapacity(8)
+        var freeMatched: [Bool] = []
+        freeMatched.reserveCapacity(8)
+
+        let innerMin = minX + spanWidth * 0.08
+        let innerMax = maxX - spanWidth * 0.08
+        let minGapRatioWidth = minRiverWidth * 0.5
+        let halfSpan = spanWidth * 0.54
+        let fragMaxSideSpan = spanWidth * 0.58
 
         for (rowIdx, line) in lines.enumerated() {
-            // 计算当前行在 [minX, maxX] 内的空白间隙区间（合并碎片避免单块遮挡误判，忽略单跨度占满 >52% 宽度的长句）
-            var freeIntervals: [(CGFloat, CGFloat)] = []
+            validFree.removeAll(keepingCapacity: true)
+            freeMatched.removeAll(keepingCapacity: true)
+
             var cursor = minX
             for sp in line.spans {
-                if (sp.maxX - sp.minX) >= spanWidth * 0.54 {
-                    // 若整行某连续块占据超过一半版心，直接阻断该 X 范围的河道
-                    if sp.minX > cursor + minRiverWidth * 0.5 {
-                        freeIntervals.append((cursor, sp.minX))
+                if (sp.maxX - sp.minX) >= halfSpan {
+                    if sp.minX > cursor + minGapRatioWidth {
+                        appendFreeRiverInterval(cursor, sp.minX, minRiverWidth: minRiverWidth, innerMin: innerMin, innerMax: innerMax, into: &validFree, matched: &freeMatched)
                     }
-                    cursor = max(cursor, sp.maxX)
+                    if sp.maxX > cursor { cursor = sp.maxX }
                 } else {
                     if sp.minX > cursor {
-                        freeIntervals.append((cursor, sp.minX))
+                        appendFreeRiverInterval(cursor, sp.minX, minRiverWidth: minRiverWidth, innerMin: innerMin, innerMax: innerMax, into: &validFree, matched: &freeMatched)
                     }
-                    cursor = max(cursor, sp.maxX)
+                    if sp.maxX > cursor { cursor = sp.maxX }
                 }
             }
             if maxX > cursor {
-                freeIntervals.append((cursor, maxX))
+                appendFreeRiverInterval(cursor, maxX, minRiverWidth: minRiverWidth, innerMin: innerMin, innerMax: innerMax, into: &validFree, matched: &freeMatched)
             }
 
-            // 过滤掉太窄的空闲段及贴近版心最外侧（<8% 边界）的空白边距
-            let innerMin = minX + spanWidth * 0.08
-            let innerMax = maxX - spanWidth * 0.08
-            let validFree = freeIntervals.filter { (a, b) in
-                (b - a) >= minRiverWidth && ((a + b) * 0.5) > innerMin && ((a + b) * 0.5) < innerMax
-            }
-
-            var nextActive: [ActiveRiver] = []
-            var matchedFreeIndices = Set<Int>()
+            nextActive.removeAll(keepingCapacity: true)
 
             for river in active {
                 var extended = false
-                for (fIdx, free) in validFree.enumerated() {
+                for fIdx in validFree.indices {
+                    let free = validFree[fIdx]
                     let iStart = max(river.xStart, free.0)
                     let iEnd = min(river.xEnd, free.1)
                     if (iEnd - iStart) >= minRiverWidth {
                         let mid = (iStart + iEnd) * 0.5
-                        let hasLeft = line.fragments.contains { $0.maxX <= mid + 2.0 && $0.width < spanWidth * 0.58 }
-                        let hasRight = line.fragments.contains { $0.minX >= mid - 2.0 && $0.width < spanWidth * 0.58 }
-                        let nextR = ActiveRiver(
+                        var hasLeft = false
+                        var hasRight = false
+                        for f in line.fragments where f.width < fragMaxSideSpan {
+                            if f.maxX <= mid + 2.0 { hasLeft = true }
+                            if f.minX >= mid - 2.0 { hasRight = true }
+                            if hasLeft && hasRight { break }
+                        }
+                        nextActive.append(ActiveRiver(
                             xStart: iStart,
                             xEnd: iEnd,
                             startRow: river.startRow,
                             lastRow: rowIdx,
                             parallelRows: river.parallelRows + ((hasLeft && hasRight) ? 1 : 0)
-                        )
-                        nextActive.append(nextR)
-                        matchedFreeIndices.insert(fIdx)
+                        ))
+                        freeMatched[fIdx] = true
                         extended = true
                         break
                     }
@@ -1513,10 +1636,16 @@ public enum TextNormalizer {
                 }
             }
 
-            for (fIdx, free) in validFree.enumerated() where !matchedFreeIndices.contains(fIdx) {
+            for fIdx in validFree.indices where !freeMatched[fIdx] {
+                let free = validFree[fIdx]
                 let mid = (free.0 + free.1) * 0.5
-                let hasLeft = line.fragments.contains { $0.maxX <= mid + 2.0 && $0.width < spanWidth * 0.58 }
-                let hasRight = line.fragments.contains { $0.minX >= mid - 2.0 && $0.width < spanWidth * 0.58 }
+                var hasLeft = false
+                var hasRight = false
+                for f in line.fragments where f.width < fragMaxSideSpan {
+                    if f.maxX <= mid + 2.0 { hasLeft = true }
+                    if f.minX >= mid - 2.0 { hasRight = true }
+                    if hasLeft && hasRight { break }
+                }
                 nextActive.append(ActiveRiver(
                     xStart: free.0,
                     xEnd: free.1,
@@ -1526,7 +1655,7 @@ public enum TextNormalizer {
                 ))
             }
 
-            active = nextActive
+            swap(&active, &nextActive)
         }
         completed.append(contentsOf: active)
 
@@ -1546,15 +1675,37 @@ public enum TextNormalizer {
             }
             let minReqParallel = (matchesGlobalCorridor || hasTerminatingSideRule) ? 1 : min(2, minConsecutiveLines)
             guard r.parallelRows >= minReqParallel else { continue }
-            let clearRows = lines.filter { line in
-                !line.fragments.contains { $0.minX < mid - 1.5 && $0.maxX > mid + 1.5 }
-            }.count
+            var clearRows = 0
+            for line in lines {
+                if !line.fragments.contains(where: { $0.minX < mid - 1.5 && $0.maxX > mid + 1.5 }) {
+                    clearRows += 1
+                }
+            }
             guard Double(clearRows) / Double(totalRows) >= 0.65 else { continue }
             if !result.contains(where: { abs($0 - mid) < 16.0 }) {
                 result.append(mid)
             }
         }
         return result.sorted()
+    }
+
+    @inline(__always)
+    private static func appendFreeRiverInterval(
+        _ a: CGFloat,
+        _ b: CGFloat,
+        minRiverWidth: CGFloat,
+        innerMin: CGFloat,
+        innerMax: CGFloat,
+        into validFree: inout [(CGFloat, CGFloat)],
+        matched: inout [Bool]
+    ) {
+        if (b - a) >= minRiverWidth {
+            let mid = (a + b) * 0.5
+            if mid > innerMin && mid < innerMax {
+                validFree.append((a, b))
+                matched.append(false)
+            }
+        }
     }
 
     private static func isVerifiedVerticalSplit(
@@ -1971,6 +2122,7 @@ public enum TextNormalizer {
             var midYSum: CGFloat = 0
             var maxFS: CGFloat = 0
 
+            var maxAllFS: CGFloat = 0
             for f in sortedX {
                 minX = min(minX, f.minX)
                 maxX = max(maxX, f.maxX)
@@ -1979,16 +2131,18 @@ public enum TextNormalizer {
                 midYSum += f.midY
                 totalChars += f.charCount
                 if f.isBold { boldChars += f.charCount }
+                if f.fontSize > maxAllFS { maxAllFS = f.fontSize }
                 if f.fontSize > maxFS && !f.isMathOrSpecial { maxFS = f.fontSize }
             }
-            if maxFS <= 0 { maxFS = sortedX.map(\.fontSize).max() ?? 10.0 }
+            if maxFS <= 0 { maxFS = maxAllFS > 0 ? maxAllFS : 10.0 }
 
             // 计算主体字号与主体中线（忽略行内角标小字，确保 ^2 / _i 正确对比主体基准）
             var mainMidSum: CGFloat = 0
-            var mainCount = 0
             var mainFSSum: CGFloat = 0
             var mainCharWeight = 0
-            var fontWeightMap: [String: Int] = [:]
+            var primaryFontName: String?
+            var primaryFontWeight = 0
+            var fontWeightMap: [String: Int]? = nil
 
             for f in sortedX {
                 let rise = abs(f.frag.style?.textRise ?? 0)
@@ -1996,15 +2150,24 @@ public enum TextNormalizer {
                     mainMidSum += f.midY * CGFloat(f.charCount)
                     mainFSSum += f.fontSize * CGFloat(f.charCount)
                     mainCharWeight += f.charCount
-                    mainCount += 1
                 }
                 if let fn = f.frag.style?.fontName, !fn.isEmpty {
-                    fontWeightMap[fn, default: 0] += f.charCount
+                    if primaryFontName == nil {
+                        primaryFontName = fn
+                        primaryFontWeight = f.charCount
+                    } else if fn == primaryFontName {
+                        primaryFontWeight += f.charCount
+                    } else {
+                        if fontWeightMap == nil {
+                            fontWeightMap = [primaryFontName!: primaryFontWeight]
+                        }
+                        fontWeightMap![fn, default: 0] += f.charCount
+                    }
                 }
             }
             let mainMidY = mainCharWeight > 0 ? (mainMidSum / CGFloat(mainCharWeight)) : (midYSum / CGFloat(sortedX.count))
             let mainFS = mainCharWeight > 0 ? (mainFSSum / CGFloat(mainCharWeight)) : maxFS
-            let domFontName = fontWeightMap.max(by: { $0.value < $1.value })?.key
+            let domFontName = fontWeightMap?.max(by: { $0.value < $1.value })?.key ?? primaryFontName
             let isWholeBold = totalChars > 0 && Double(boldChars) / Double(totalChars) >= 0.85
 
             var pl = PhysicalLine(
@@ -2150,6 +2313,12 @@ public enum TextNormalizer {
     }
 
     private static func containsMathOperatorSymbol(_ text: String) -> Bool {
+        var hasNonASCII = false
+        for b in text.utf8 where b >= 0x80 {
+            hasNonASCII = true
+            break
+        }
+        guard hasNonASCII else { return false }
         for scalar in text.unicodeScalars {
             let v = scalar.value
             if (0x2200...0x22FF).contains(v) // Mathematical Operators
@@ -2290,25 +2459,80 @@ public enum TextNormalizer {
 
     // MARK: - String Normalization & Mapping Helpers
 
+    private static let gluedOpeningSet: Set<Character> = ["(", "[", "{", "“", "‘", "（", "【", "《", "—", "–"]
+    private static let gluedClosingSet: Set<Character> = [".", ",", ";", ":", "!", "?", ")", "]", "}", "”", "’", "，", "。", "；", "：", "！", "？", "）", "】", "》"]
+    private static let gluedApostrophes: Set<Character> = ["'", "’"]
+
     /// 判定相邻字符是否属于天然紧贴的标点/撇号边界（避免给 `position.`、`(Figure 5.20).`、`we’re` 插入多余空格）。
     public static func isGluedPunctuationPair(prev: String, next: String) -> Bool {
         guard let lastCh = prev.last, let firstCh = next.first else { return false }
-        let openingSet: Set<Character> = ["(", "[", "{", "“", "‘", "（", "【", "《", "—", "–"]
-        let closingSet: Set<Character> = [".", ",", ";", ":", "!", "?", ")", "]", "}", "”", "’", "，", "。", "；", "：", "！", "？", "）", "】", "》"]
-        let apostrophes: Set<Character> = ["'", "’"]
-        if openingSet.contains(lastCh) || closingSet.contains(firstCh) {
+        if gluedOpeningSet.contains(lastCh) || gluedClosingSet.contains(firstCh) {
             return true
         }
-        if apostrophes.contains(lastCh) && firstCh.isLetter {
+        if gluedApostrophes.contains(lastCh) && firstCh.isLetter {
             return true
         }
         if lastCh == "-" && firstCh.isLetter && prev.count >= 2 {
             return true
         }
-        if lastCh.isNumber && firstCh == "." || lastCh == "." && firstCh.isNumber {
+        if (lastCh.isNumber && firstCh == ".") || (lastCh == "." && firstCh.isNumber) {
             return true
         }
         return false
+    }
+
+    @inline(__always)
+    private static func hasNonWhitespaceContent(_ text: String) -> Bool {
+        for b in text.utf8 {
+            if b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D {
+                if b < 0x80 { return true }
+                return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        return false
+    }
+
+    @inline(__always)
+    private static func trimmedNewlinesIfNeeded(_ text: String) -> String {
+        for b in text.utf8 where b == 0x0A || b == 0x0D {
+            return text.trimmingCharacters(in: .newlines)
+        }
+        return text
+    }
+
+    @inline(__always)
+    private static func fastUTF16Count(_ text: String) -> Int {
+        var allASCII = true
+        var count = 0
+        for b in text.utf8 {
+            if b >= 0x80 {
+                allASCII = false
+                break
+            }
+            count += 1
+        }
+        return allASCII ? count : text.utf16.count
+    }
+
+    @inline(__always)
+    private static func utf16Substring(_ text: String, location: Int, length: Int) -> String {
+        guard length > 0 else { return "" }
+        let utf16 = text.utf16
+        guard let start = utf16.index(utf16.startIndex, offsetBy: location, limitedBy: utf16.endIndex),
+              let end = utf16.index(start, offsetBy: length, limitedBy: utf16.endIndex) else {
+            return UTF16Range(location: location, length: length).substring(in: text)
+        }
+        return String(text[start..<end])
+    }
+
+    @inline(__always)
+    private static func isFastSpaceUnit(_ u: UInt16) -> Bool {
+        if u == 0x0020 || u == 0x0009 { return true }
+        if u < 0x0080 { return false }
+        if u == 0x00A0 || u == 0x1680 || (u >= 0x2000 && u <= 0x200B) || u == 0x202F || u == 0x205F || u == 0x3000 || u == 0xFEFF {
+            return true
+        }
+        return UnicodeScalar(u).map(isSpaceScalar) ?? false
     }
 
     private static func isSpaceScalar(_ scalar: UnicodeScalar) -> Bool {
@@ -2322,40 +2546,45 @@ public enum TextNormalizer {
     }
 
     private static func shouldJoinHyphenated(currentLine: String, nextLine: String) -> Bool {
-        let trimmedCur = currentLine.trimmingCharacters(in: .whitespaces)
-        let trimmedNext = nextLine.trimmingCharacters(in: .whitespaces)
-        guard trimmedCur.count >= 2,
-              let lastChar = trimmedCur.last,
-              lastChar == "-" || lastChar == "\u{00AD}",
-              let beforeHyphen = trimmedCur.dropLast().last,
-              beforeHyphen.isLetter,
-              let nextFirst = trimmedNext.first,
-              nextFirst.isLetter && nextFirst.isLowercase else {
+        let curUnits = Array(currentLine.utf16)
+        var curEnd = curUnits.count
+        while curEnd > 0 && isFastSpaceUnit(curUnits[curEnd - 1]) {
+            curEnd -= 1
+        }
+        guard curEnd >= 2 else { return false }
+        let lastU = curUnits[curEnd - 1]
+        guard lastU == 0x002D || lastU == 0x00AD else { return false } // '-' or soft hyphen
+        guard let beforeScalar = UnicodeScalar(curUnits[curEnd - 2]),
+              CharacterSet.letters.contains(beforeScalar) else {
             return false
         }
-        return true
+        let nextUnits = Array(nextLine.utf16)
+        var nextIdx = 0
+        while nextIdx < nextUnits.count && isFastSpaceUnit(nextUnits[nextIdx]) {
+            nextIdx += 1
+        }
+        guard nextIdx < nextUnits.count else { return false }
+        guard let nextFirst = UnicodeScalar(nextUnits[nextIdx]) else { return false }
+        let ch = Character(nextFirst)
+        return ch.isLetter && ch.isLowercase
     }
 
     private static func trimmedTrailingWhitespaceUTF16Length(in line: String) -> Int {
-        let ns = line as NSString
-        var idx = ns.length
-        while idx > 0 {
-            let scalarVal = ns.character(at: idx - 1)
-            if let scalar = UnicodeScalar(scalarVal), CharacterSet.whitespaces.contains(scalar) {
-                idx -= 1
-            } else {
-                break
+        var units = 0
+        var lastNonSpace = 0
+        for u in line.utf16 {
+            units += 1
+            if !isFastSpaceUnit(u) {
+                lastNonSpace = units
             }
         }
-        return idx
+        return lastNonSpace
     }
 
     private static func leadingWhitespaceUTF16Offset(in line: String) -> Int {
-        let ns = line as NSString
         var idx = 0
-        while idx < ns.length {
-            let scalarVal = ns.character(at: idx)
-            if let scalar = UnicodeScalar(scalarVal), CharacterSet.whitespaces.contains(scalar) {
+        for u in line.utf16 {
+            if isFastSpaceUnit(u) {
                 idx += 1
             } else {
                 break
@@ -2365,11 +2594,10 @@ public enum TextNormalizer {
     }
 
     private static func lastTokenStartUTF16Offset(in line: String, endOffset: Int) -> Int {
-        let ns = line as NSString
-        var idx = min(endOffset, ns.length)
+        let units = Array(line.utf16)
+        var idx = min(endOffset, units.count)
         while idx > 0 {
-            let scalarVal = ns.character(at: idx - 1)
-            if let scalar = UnicodeScalar(scalarVal), CharacterSet.whitespaces.contains(scalar) {
+            if isFastSpaceUnit(units[idx - 1]) {
                 break
             }
             idx -= 1
@@ -2378,11 +2606,10 @@ public enum TextNormalizer {
     }
 
     private static func firstTokenEndUTF16Offset(in line: String, startOffset: Int) -> Int {
-        let ns = line as NSString
+        let units = Array(line.utf16)
         var idx = max(0, startOffset)
-        while idx < ns.length {
-            let scalarVal = ns.character(at: idx)
-            if let scalar = UnicodeScalar(scalarVal), CharacterSet.whitespaces.contains(scalar) {
+        while idx < units.count {
+            if isFastSpaceUnit(units[idx]) {
                 break
             }
             idx += 1
@@ -2390,55 +2617,86 @@ public enum TextNormalizer {
         return idx
     }
 
-    private static func collapseInternalSpaces(in line: String, baseReadingLocation: Int) -> [(String, UTF16Range)] {
-        var result: [(String, UTF16Range)] = []
-        let ns = line as NSString
-        var i = 0
-        while i < ns.length {
-            let ch = ns.character(at: i)
-            let isSpace = UnicodeScalar(ch).map(isSpaceScalar) ?? false
-            let start = i
-            if isSpace {
-                while i < ns.length {
-                    let c = ns.character(at: i)
-                    let sp = UnicodeScalar(c).map(isSpaceScalar) ?? false
-                    if !sp { break }
-                    i += 1
-                }
-                result.append((" ", UTF16Range(location: baseReadingLocation + start, length: i - start)))
-            } else {
-                while i < ns.length {
-                    let c = ns.character(at: i)
-                    let sp = UnicodeScalar(c).map(isSpaceScalar) ?? false
-                    if sp { break }
-                    i += 1
-                }
-                let sub = ns.substring(with: NSRange(location: start, length: i - start))
-                result.append((sub, UTF16Range(location: baseReadingLocation + start, length: i - start)))
-            }
-        }
-        return result
-    }
-
     private static func appendCollapsed(
         rawText: String,
         readingStart: Int,
         normalizedText: inout String,
+        normalizedUTF16Count: inout Int,
         mappingEntries: inout [NormalizedMappingEntry]
     ) {
-        let chunks = collapseInternalSpaces(in: rawText, baseReadingLocation: readingStart)
-        for (chunkStr, readingRange) in chunks {
-            let normStart = normalizedText.utf16.count
-            normalizedText.append(chunkStr)
-            let normLen = normalizedText.utf16.count - normStart
-            let isCollapsed = normLen != readingRange.length
+        // 快速路径：若全为可见 ASCII 且无连续多空格/制表符，整段 O(1) 映射（无分词组拆分配与 NSString 桥接）
+        var prevWasSpace = false
+        var needsNormalize = false
+        var rawUTF16Len = 0
+        for b in rawText.utf8 {
+            if b >= 0x80 || b == 0x09 {
+                needsNormalize = true
+                break
+            }
+            rawUTF16Len += 1
+            if b == 0x20 {
+                if prevWasSpace {
+                    needsNormalize = true
+                    break
+                }
+                prevWasSpace = true
+            } else {
+                prevWasSpace = false
+            }
+        }
+
+        if !needsNormalize {
+            let normStart = normalizedUTF16Count
+            normalizedText.append(rawText)
+            normalizedUTF16Count += rawUTF16Len
             mappingEntries.append(
                 NormalizedMappingEntry(
-                    normalizedRange: UTF16Range(location: normStart, length: normLen),
-                    readingRange: readingRange,
-                    isHyphenJoin: isCollapsed
+                    normalizedRange: UTF16Range(location: normStart, length: rawUTF16Len),
+                    readingRange: UTF16Range(location: readingStart, length: rawUTF16Len),
+                    isHyphenJoin: false
                 )
             )
+            return
+        }
+
+        let units = Array(rawText.utf16)
+        let n = units.count
+        var i = 0
+        while i < n {
+            let isSpace = isFastSpaceUnit(units[i])
+            let start = i
+            if isSpace {
+                while i < n && isFastSpaceUnit(units[i]) {
+                    i += 1
+                }
+                let normStart = normalizedUTF16Count
+                normalizedText.append(" ")
+                normalizedUTF16Count += 1
+                let rLen = i - start
+                mappingEntries.append(
+                    NormalizedMappingEntry(
+                        normalizedRange: UTF16Range(location: normStart, length: 1),
+                        readingRange: UTF16Range(location: readingStart + start, length: rLen),
+                        isHyphenJoin: rLen != 1
+                    )
+                )
+            } else {
+                while i < n && !isFastSpaceUnit(units[i]) {
+                    i += 1
+                }
+                let rLen = i - start
+                let sub = utf16Substring(rawText, location: start, length: rLen)
+                let normStart = normalizedUTF16Count
+                normalizedText.append(sub)
+                normalizedUTF16Count += rLen
+                mappingEntries.append(
+                    NormalizedMappingEntry(
+                        normalizedRange: UTF16Range(location: normStart, length: rLen),
+                        readingRange: UTF16Range(location: readingStart + start, length: rLen),
+                        isHyphenJoin: false
+                    )
+                )
+            }
         }
     }
 }

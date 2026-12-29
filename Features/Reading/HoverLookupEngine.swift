@@ -87,7 +87,7 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
 
 // MARK: - L1 Synchronous Context Analyzers (NLTagger POS/Lemma + Topic Domain Profiler)
 
-/// L1 同步句法词性（POS）与词形缓存分析器：整句单次 `NLTagger` 解析并缓存，悬停同句相邻词 `< 0.01ms` 零开销复用。
+/// L1 同步句法词性（POS）与词形缓存分析器：整句单次轻量 `NLTagger` 解析 + 确定性英语句法线索并缓存，悬停 `< 0.5ms`。
 public enum SentenceMorphAnalyzer {
     public struct AnalyzedToken: Sendable {
         public let range: NSRange
@@ -101,8 +101,67 @@ public enum SentenceMorphAnalyzer {
         var entries: [String: [AnalyzedToken]] = [:]
     }
 
+    private final class TaggerBox: @unchecked Sendable {
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        var isPrewarmed = false
+    }
+
     private static let cacheLock = OSAllocatedUnfairLock<CacheBox>(initialState: CacheBox())
+    private static let taggerLock = OSAllocatedUnfairLock<TaggerBox>(initialState: TaggerBox())
     private static let maxCachedSentences = 48
+
+    private static let infinitivePreceders: Set<String> = [
+        "need", "needs", "needed", "want", "wants", "wanted", "try", "tries", "tried",
+        "decide", "decides", "decided", "expect", "expects", "expected", "plan", "plans", "planned",
+        "hope", "hopes", "hoped", "help", "helps", "helped", "like", "love", "hate",
+        "start", "starts", "started", "begin", "begins", "began", "continue", "attempt", "fail",
+        "manage", "learn", "remember", "forget", "used", "able", "ready", "going",
+        "have", "has", "had", "ought", "prefer", "wish", "agree", "refuse", "promise",
+        "offer", "prepare", "order", "ask", "tell", "allow", "get", "seem", "appear", "tend"
+    ]
+
+    private static let modalAuxiliaries: Set<String> = [
+        "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+        "do", "does", "did", "cannot", "can't", "won't", "wouldn't", "shouldn't",
+        "don't", "doesn't", "didn't", "let", "please"
+    ]
+
+    private static let objectDeterminersOrPronouns: Set<String> = [
+        "a", "an", "the", "my", "your", "his", "her", "their", "our", "its",
+        "this", "that", "these", "those", "some", "any", "me", "him", "us", "them", "it",
+        "more", "two", "several", "many"
+    ]
+
+    private static let nounDeterminers: Set<String> = [
+        "a", "an", "the", "this", "that", "these", "those", "my", "your", "his",
+        "her", "their", "our", "its", "some", "any", "no", "every", "each", "another"
+    ]
+
+    private static let subjectPronouns: Set<String> = [
+        "i", "you", "we", "they", "he", "she"
+    ]
+
+    private static let nounFollowingPrepositionsOrAux: Set<String> = [
+        "of", "about", "on", "in", "for", "with", "from", "to", "by", "at",
+        "is", "was", "are", "were", "has", "have", "can", "will", "would", "and", "or", "that", "which"
+    ]
+
+    /// 异步预热轻量 `NLTagger(.lexicalClass)`，彻底避免首次悬停触发苹果 NLP 词法模型冷加载延迟。
+    public static func prewarmIfNeeded() {
+        taggerLock.withLock { box in
+            guard !box.isPrewarmed else { return }
+            let sample = "We need to book a flight ticket before Friday."
+            box.tagger.string = sample
+            box.tagger.setLanguage(.english, range: sample.startIndex..<sample.endIndex)
+            box.tagger.enumerateTags(
+                in: sample.startIndex..<sample.endIndex,
+                unit: .word,
+                scheme: .lexicalClass,
+                options: [.omitWhitespace, .omitPunctuation, .omitOther]
+            ) { _, _ in true }
+            box.isPrewarmed = true
+        }
+    }
 
     public static func analyzeSentence(_ rawSentence: String) -> [AnalyzedToken] {
         let trimmed = rawSentence.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -113,33 +172,39 @@ public enum SentenceMorphAnalyzer {
             return hit
         }
 
-        let tagger = NLTagger(tagSchemes: [.lexicalClass, .lemma])
-        tagger.string = capped
-        var tokens: [AnalyzedToken] = []
-        tokens.reserveCapacity(24)
-
+        let isEnglish = (ContextTranslationEngine.detectLanguageCode(for: capped) == "en")
         let fullRange = capped.startIndex..<capped.endIndex
-        if ContextTranslationEngine.detectLanguageCode(for: capped) == "en" {
-            tagger.setLanguage(.english, range: fullRange)
+
+        let rawTagged: [(range: NSRange, lowerWord: String, posTag: NLTag?)] = taggerLock.withLock { box in
+            box.tagger.string = capped
+            if isEnglish {
+                box.tagger.setLanguage(.english, range: fullRange)
+            }
+            box.isPrewarmed = true
+            var collected: [(NSRange, String, NLTag?)] = []
+            collected.reserveCapacity(24)
+            box.tagger.enumerateTags(
+                in: fullRange,
+                unit: .word,
+                scheme: .lexicalClass,
+                options: [.omitWhitespace, .omitPunctuation, .omitOther]
+            ) { posTag, tokenRange in
+                let nsRange = NSRange(tokenRange, in: capped)
+                let rawToken = String(capped[tokenRange])
+                collected.append((nsRange, rawToken.lowercased(), posTag))
+                return true
+            }
+            return collected
         }
-        tagger.enumerateTags(
-            in: fullRange,
-            unit: .word,
-            scheme: .lexicalClass,
-            options: [.omitWhitespace, .omitPunctuation, .omitOther]
-        ) { posTag, tokenRange in
-            let nsRange = NSRange(tokenRange, in: capped)
-            let rawToken = String(capped[tokenRange])
-            let lower = rawToken.lowercased()
-            let (lemmaTag, _) = tagger.tag(at: tokenRange.lowerBound, unit: .word, scheme: .lemma)
-            let lemmaClean = lemmaTag?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            tokens.append(AnalyzedToken(
-                range: nsRange,
-                lowerWord: lower,
-                posTag: posTag,
-                lemma: (lemmaClean?.isEmpty == false) ? lemmaClean : nil
-            ))
-            return true
+
+        let tokens: [AnalyzedToken] = rawTagged.enumerated().map { idx, item in
+            let heuristic = inferDeterministicPOS(in: rawTagged, index: idx, sentence: capped)
+            return AnalyzedToken(
+                range: item.range,
+                lowerWord: item.lowerWord,
+                posTag: heuristic ?? item.posTag,
+                lemma: nil
+            )
         }
 
         let analyzedTokens = tokens
@@ -159,8 +224,131 @@ public enum SentenceMorphAnalyzer {
     public static func preferredPOS(for rawWord: String, inSentence sentence: String) -> NLTag? {
         let lower = rawWord.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return nil }
+        // 快速确定性规则短路：目标词在句中位置明确时无需触及或等待通用分析
+        if let fastPOS = fastDeterministicPOS(forLowerWord: lower, inSentence: sentence) {
+            return fastPOS
+        }
         let analyzed = analyzeSentence(sentence)
         return analyzed.first(where: { $0.lowerWord == lower })?.posTag
+    }
+
+    private static func hasClauseBoundary(in nsSentence: NSString, between left: NSRange, and right: NSRange) -> Bool {
+        let gapLoc = NSMaxRange(left)
+        let gapLen = right.location - gapLoc
+        guard gapLen > 0, gapLoc >= 0, gapLoc + gapLen <= nsSentence.length else { return false }
+        let gap = nsSentence.substring(with: NSRange(location: gapLoc, length: gapLen))
+        return gap.contains(".") || gap.contains(",") || gap.contains(";")
+            || gap.contains(":") || gap.contains("?") || gap.contains("!")
+    }
+
+    private static func inferDeterministicPOS(
+        in items: [(range: NSRange, lowerWord: String, posTag: NLTag?)],
+        index: Int,
+        sentence: String
+    ) -> NLTag? {
+        let nsSentence = sentence as NSString
+        let cur = items[index].lowerWord
+        guard cur.count >= 2,
+              !nounDeterminers.contains(cur),
+              !modalAuxiliaries.contains(cur),
+              !subjectPronouns.contains(cur),
+              cur != "to" else {
+            return nil
+        }
+
+        let prev: String? = (index >= 1 && !hasClauseBoundary(in: nsSentence, between: items[index - 1].range, and: items[index].range))
+            ? items[index - 1].lowerWord : nil
+        let prev2: String? = (prev != nil && index >= 2 && !hasClauseBoundary(in: nsSentence, between: items[index - 2].range, and: items[index - 1].range))
+            ? items[index - 2].lowerWord : nil
+        let next: String? = (index + 1 < items.count && !hasClauseBoundary(in: nsSentence, between: items[index].range, and: items[index + 1].range))
+            ? items[index + 1].lowerWord : nil
+
+        if prev == "to" {
+            if let prev2, infinitivePreceders.contains(prev2) {
+                return .verb
+            }
+            if let next, objectDeterminersOrPronouns.contains(next) {
+                return .verb
+            }
+        }
+        if let prev, modalAuxiliaries.contains(prev) {
+            return .verb
+        }
+        if let prev, subjectPronouns.contains(prev), let next, objectDeterminersOrPronouns.contains(next) {
+            return .verb
+        }
+        if let prev, nounDeterminers.contains(prev) {
+            return .noun
+        }
+        if let prev2, nounDeterminers.contains(prev2), prev != nil {
+            if next == nil || nounFollowingPrepositionsOrAux.contains(next ?? "") {
+                return .noun
+            }
+        }
+        return nil
+    }
+
+    private static func fastDeterministicPOS(forLowerWord lowerTarget: String, inSentence sentence: String) -> NLTag? {
+        let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !nounDeterminers.contains(lowerTarget),
+              !modalAuxiliaries.contains(lowerTarget),
+              !subjectPronouns.contains(lowerTarget),
+              lowerTarget != "to" else {
+            return nil
+        }
+        if let cached = cacheLock.withLock({ $0.entries[trimmed] }),
+           let found = cached.first(where: { $0.lowerWord == lowerTarget })?.posTag {
+            return found
+        }
+        let words = extractLowerWordsWithBoundary(from: trimmed)
+        for idx in 0..<words.count where words[idx].word == lowerTarget {
+            let prev = (!words[idx].hasLeftBoundary && idx >= 1) ? words[idx - 1].word : nil
+            let prev2 = (prev != nil && !words[idx - 1].hasLeftBoundary && idx >= 2) ? words[idx - 2].word : nil
+            let next = (idx + 1 < words.count && !words[idx + 1].hasLeftBoundary) ? words[idx + 1].word : nil
+
+            if prev == "to" {
+                if let prev2, infinitivePreceders.contains(prev2) { return .verb }
+                if let next, objectDeterminersOrPronouns.contains(next) { return .verb }
+            }
+            if let prev, modalAuxiliaries.contains(prev) { return .verb }
+            if let prev, subjectPronouns.contains(prev), let next, objectDeterminersOrPronouns.contains(next) {
+                return .verb
+            }
+            if let prev, nounDeterminers.contains(prev) { return .noun }
+            if let prev2, nounDeterminers.contains(prev2), prev != nil,
+               next == nil || nounFollowingPrepositionsOrAux.contains(next ?? "") {
+                return .noun
+            }
+        }
+        return nil
+    }
+
+    private static func extractLowerWordsWithBoundary(from text: String) -> [(word: String, hasLeftBoundary: Bool)] {
+        var out: [(String, Bool)] = []
+        out.reserveCapacity(24)
+        var current = ""
+        var sawBoundary = false
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) || v == 0x27 || v == 0x2019 {
+                let lowerV = (0x41...0x5A).contains(v) ? (v | 0x20) : v
+                current.append(Character(UnicodeScalar(lowerV)!))
+            } else {
+                if !current.isEmpty {
+                    out.append((current, sawBoundary))
+                    current.removeAll(keepingCapacity: true)
+                    sawBoundary = false
+                }
+                if v == 0x2E || v == 0x2C || v == 0x3B || v == 0x3A || v == 0x3F || v == 0x21 {
+                    sawBoundary = true
+                }
+            }
+        }
+        if !current.isEmpty {
+            out.append((current, sawBoundary))
+        }
+        return out
     }
 }
 
@@ -675,17 +863,9 @@ public enum HoverLookupEngine {
             return nil
         }
 
-        // 1. 优先命中内存 < 12MB 前缀/通配符自动机（同时支持连续搭配与 `take * into account`）
+        // 1. 优先命中内存 < 12MB 前缀/通配符自动机（同时支持连续搭配与 `take * into account`；词形还原直接由 `probePhrase` 内部高速 `lemma_map` 补全，零 NLTagger 开销）
         let lowerTokens = wordRanges.map { $0.token.lowercased() }
-        let sentenceAnalyzed = SentenceMorphAnalyzer.analyzeSentence(wordSelection.contextSentence)
-        let lemmaByWord: [String: String] = Dictionary(
-            sentenceAnalyzed.compactMap { item -> (String, String)? in
-                guard let lem = item.lemma else { return nil }
-                return (item.lowerWord, lem)
-            },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let lemmas: [String?] = lowerTokens.map { lemmaByWord[$0] }
+        let lemmas: [String?] = []
 
         var canBridgeToNext = [Bool](repeating: false, count: wordRanges.count)
         for k in 0..<max(0, wordRanges.count - 1) {

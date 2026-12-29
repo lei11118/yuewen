@@ -175,7 +175,7 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         let bodyRegion0 = try XCTUnwrap(tree0.regions.first { $0.kind == .body })
         let leftCol0 = bodyRegion0.columns[0]
         let leftBlockTexts = leftCol0.blocks.map { block in
-            block.runIndices.map { layer0.originalRuns[$0].text }.joined(separator: " ")
+            block.readingRange.substring(in: layer0.readingText)
         }
         XCTAssertGreaterThanOrEqual(leftCol0.blocks.count, 4, "左栏应拆出标题 + 3 个段落块，实际=\(leftBlockTexts)")
         XCTAssertTrue(leftBlockTexts.contains { $0.contains("Column dividers prevent") && !$0.contains("Moreover") })
@@ -211,7 +211,7 @@ final class M2LayoutAndSelectionTests: XCTestCase {
 
         let upperRiverRegion = try XCTUnwrap(bodyRegions1.first { $0.columns.count == 2 && $0.columns[0].blocks.count >= 2 })
         let riverRightTexts = upperRiverRegion.columns[1].blocks.map { block in
-            block.runIndices.map { layer1.originalRuns[$0].text }.joined(separator: " ")
+            block.readingRange.substring(in: layer1.readingText)
         }
         XCTAssertGreaterThanOrEqual(riverRightTexts.count, 3, "右栏应凭字体字号跳变切出独立标题块与正文块，实际=\(riverRightTexts)")
         XCTAssertTrue(riverRightTexts.contains { $0.contains("3. Font Jump Subheading") && !$0.contains("Following paragraph") })
@@ -418,6 +418,25 @@ final class M2LayoutAndSelectionTests: XCTestCase {
             let targetWordAtSameYOrBelow: String
             let forbiddenSubstrings: [String]
             let requiredSubstrings: [String]
+            let startMaxY: CGFloat?
+
+            init(
+                name: String,
+                layer: PageTextLayer,
+                startWord: String,
+                targetWordAtSameYOrBelow: String,
+                forbiddenSubstrings: [String],
+                requiredSubstrings: [String],
+                startMaxY: CGFloat? = nil
+            ) {
+                self.name = name
+                self.layer = layer
+                self.startWord = startWord
+                self.targetWordAtSameYOrBelow = targetWordAtSameYOrBelow
+                self.forbiddenSubstrings = forbiddenSubstrings
+                self.requiredSubstrings = requiredSubstrings
+                self.startMaxY = startMaxY
+            }
         }
 
         let probes: [MisSelectionProbe] = [
@@ -491,7 +510,8 @@ final class M2LayoutAndSelectionTests: XCTestCase {
                 startWord: "Local",
                 targetWordAtSameYOrBelow: "slicing",
                 forbiddenSubstrings: ["Right", "continues", "undisturbed", "slicing", "coordinate"],
-                requiredSubstrings: ["Local", "footnote"]
+                requiredSubstrings: ["Local", "footnote"],
+                startMaxY: 260.0
             ),
             // 9. Page 1 闭合路径表格左列单元格拖向右列单元格
             MisSelectionProbe(
@@ -506,7 +526,11 @@ final class M2LayoutAndSelectionTests: XCTestCase {
 
         var misSelections = 0
         for probe in probes {
-            let startRun = try XCTUnwrap(probe.layer.originalRuns.first { $0.text == probe.startWord }, "Missing \(probe.startWord)")
+            let startRun = try XCTUnwrap(probe.layer.originalRuns.first { run in
+                guard run.text == probe.startWord else { return false }
+                if let maxY = probe.startMaxY, run.bounds.cgRect.midY > maxY { return false }
+                return true
+            }, "Missing \(probe.startWord)")
             let endRun = try XCTUnwrap(probe.layer.originalRuns.first { $0.text == probe.targetWordAtSameYOrBelow }, "Missing \(probe.targetWordAtSameYOrBelow)")
             let startPt = PDFPagePoint(x: startRun.bounds.cgRect.midX, y: startRun.bounds.cgRect.midY)
             let endPt = PDFPagePoint(x: endRun.bounds.cgRect.midX, y: endRun.bounds.cgRect.midY)
