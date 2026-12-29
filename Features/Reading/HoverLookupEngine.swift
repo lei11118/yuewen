@@ -761,6 +761,13 @@ public enum HoverLookupEngine {
         guard !rect.isNull else { return nil }
         let preferredPOS = SentenceMorphAnalyzer.preferredPOS(for: hoveredToken, inSentence: contextSentence)
         let discontinuousSummary = phraseMatch?.summary
+        let preloadedMatch = dictionaryService.lookup(
+            wordOrPhrase: hoveredToken,
+            pack: dictionaryPack,
+            preferredPOS: preferredPOS,
+            topicDomainWeights: topicWeights,
+            matchedPhrase: discontinuousSummary
+        )
         let dual = dualMeanings(
             for: hoveredToken,
             contextSentence: contextSentence,
@@ -771,6 +778,7 @@ public enum HoverLookupEngine {
             preferredPOS: preferredPOS,
             topicDomainWeights: topicWeights,
             matchedPhrase: discontinuousSummary,
+            preloadedMatch: preloadedMatch,
             dictionaryService: dictionaryService
         )
         let details = buildStructuredDetails(
@@ -782,7 +790,8 @@ public enum HoverLookupEngine {
             dictionaryService: dictionaryService,
             preferredPOS: preferredPOS,
             topicDomainWeights: topicWeights,
-            matchedPhrase: discontinuousSummary
+            matchedPhrase: discontinuousSummary,
+            preloadedMatch: preloadedMatch
         )
         return HoverLookupResult(
             kind: .singleWord,
@@ -1090,6 +1099,7 @@ public enum HoverLookupEngine {
         preferredPOS: NLTag? = nil,
         topicDomainWeights: [String: Double]? = nil,
         matchedPhrase: MatchedPhraseSummary? = nil,
+        preloadedMatch: DictionaryEntryMatch? = nil,
         dictionaryService: DictionaryDatabaseService = .shared
     ) -> GlossProfile {
         let clean = rawWordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1116,7 +1126,7 @@ public enum HoverLookupEngine {
         )
 
         // 2. 离线 50 万+ 统一词库检索（支持 POS + 主题权重重排）
-        if let dbMatch = dictionaryService.lookup(
+        if let dbMatch = preloadedMatch ?? dictionaryService.lookup(
             wordOrPhrase: clean,
             pack: dictionaryPack,
             preferredPOS: resolvedPOS,
@@ -1258,7 +1268,8 @@ public enum HoverLookupEngine {
         dictionaryService: DictionaryDatabaseService,
         preferredPOS: NLTag? = nil,
         topicDomainWeights: [String: Double]? = nil,
-        matchedPhrase: MatchedPhraseSummary? = nil
+        matchedPhrase: MatchedPhraseSummary? = nil,
+        preloadedMatch: DictionaryEntryMatch? = nil
     ) -> StructuredDictionaryDetails {
         let cleanHead = headword.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedPOS = preferredPOS ?? SentenceMorphAnalyzer.preferredPOS(for: cleanHead, inSentence: contextSentence)
@@ -1267,7 +1278,7 @@ public enum HoverLookupEngine {
             pack: dictionaryPack
         )
 
-        let dbMatch = dictionaryService.lookup(
+        let dbMatch = preloadedMatch ?? dictionaryService.lookup(
             wordOrPhrase: cleanHead,
             pack: dictionaryPack,
             preferredPOS: resolvedPOS,
@@ -1345,17 +1356,6 @@ public enum HoverLookupEngine {
         if !cleanContext.isEmpty && cleanContext.caseInsensitiveCompare(cleanHead) != .orderedSame {
             if let st = sentenceTranslation?.trimmingCharacters(in: .whitespacesAndNewlines), !st.isEmpty {
                 examplePairs.append(DictionaryExamplePair(source: cleanContext, translation: st))
-            } else if cleanContext.count <= 160 {
-                let offline = ContextualWordAligner.translateOfflineContextually(
-                    text: cleanContext,
-                    contextText: cleanContext,
-                    pack: dictionaryPack,
-                    dictionaryService: dictionaryService
-                )
-                let hasCJK = offline.translation.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
-                if offline.coverage >= 0.72 && hasCJK && offline.translation.caseInsensitiveCompare(cleanContext) != .orderedSame {
-                    examplePairs.append(DictionaryExamplePair(source: cleanContext, translation: offline.translation))
-                }
             }
         }
         if examplePairs.count < 2, let dbExamples = dbDetails?.examplePairs {

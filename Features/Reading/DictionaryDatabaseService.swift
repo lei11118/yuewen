@@ -1779,6 +1779,11 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
             if cachedPhraseCount == 0 {
                 cachedPhraseCount = phraseAutomaton.phraseCount
             }
+
+            // 温和预触达 mmap B-tree 索引页与核心高频数据页（零缓存污染，保障冷查 P95 <= 5ms）
+            _ = queryCountLocked(db: db, sql: "SELECT COUNT(*) FROM entries WHERE headword != '';")
+            _ = queryCountLocked(db: db, sql: "SELECT COUNT(*) FROM lemma_map WHERE form != '';")
+            _ = queryCountLocked(db: db, sql: "SELECT SUM(LENGTH(payload)) FROM entries WHERE freq_rank BETWEEN 1 AND 30000;")
         } else {
             cachedEntryCount = queryCountLocked(db: db, sql: "SELECT COUNT(*) FROM entries;")
             cachedLemmaCount = queryCountLocked(db: db, sql: "SELECT COUNT(*) FROM lemmas;")
@@ -2332,11 +2337,14 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
     }
 
     private func resolveValidatedLemmaLocked(for key: String, direct: UnifiedDictRow?) -> (lemma: String, row: UnifiedDictRow)? {
-        let rawLemma = queryLemmaHeadwordLocked(form: key)
+        let rawLemma: String? = isV2Schema
+            ? queryV2LemmaMetaLocked(form: key)?.headword
+            : queryLemmaHeadwordLocked(form: key)
         var candidateLemma = (rawLemma != key) ? rawLemma : nil
         var candidateRow = candidateLemma.flatMap { queryEntryRowLocked(key: $0) }
 
-        if candidateRow == nil || candidateRow?.hasAcademicCore != true {
+        if (candidateRow == nil || candidateRow?.hasAcademicCore != true),
+           !(direct?.hasAcademicCore == true && (direct?.freqRank ?? 0) > 0) {
             var altCandidates: [String] = []
             if key.hasSuffix("ing"), key.count > 5 {
                 let base = String(key.dropLast(3))
@@ -2858,6 +2866,9 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
                 results.append(col)
                 if results.count >= 3 { return results }
             }
+        }
+        if isV2Schema && !results.isEmpty {
+            return results
         }
         for col in queryCollocationsLocked(bases: bases) {
             if seen.insert(col.lowercased()).inserted {

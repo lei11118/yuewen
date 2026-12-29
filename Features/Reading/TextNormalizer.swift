@@ -55,7 +55,7 @@ public enum TextNormalizer {
         let lines = plan.regions.flatMap { region in
             region.columns.flatMap { col in
                 col.blocks.flatMap { block in
-                    block.lines.map { $0.fragments.map(\.frag) }
+                    block.lines.map { line in line.fragments.map { fragments[$0.fragIndex] } }
                 }
             }
         }
@@ -384,7 +384,7 @@ public enum TextNormalizer {
                         let mainMidY = lPlan.mainMidY
 
                         for fInfo in lPlan.fragments {
-                            let frag = fInfo.frag
+                            let frag = fragments[fInfo.fragIndex]
                             let cleanedFrag = trimmedNewlinesIfNeeded(frag.text)
                             guard !cleanedFrag.isEmpty else { continue }
 
@@ -424,12 +424,18 @@ public enum TextNormalizer {
                                 )
                             )
 
-                            let mathReasons = evaluateMathReasons(
-                                for: fInfo,
-                                cleanedText: cleanedFrag,
-                                lineMainFontSize: mainFS,
-                                lineMainMidY: mainMidY
-                            )
+                            let mathReasons: [MathSpanReason]
+                            if !fInfo.isMathOrSpecial && (fInfo.fontSize > mainFS * 0.82 || mainFS <= 4.0) {
+                                mathReasons = []
+                            } else {
+                                mathReasons = evaluateMathReasons(
+                                    for: fInfo,
+                                    style: frag.style,
+                                    cleanedText: cleanedFrag,
+                                    lineMainFontSize: mainFS,
+                                    lineMainMidY: mainMidY
+                                )
+                            }
                             let isMath = !mathReasons.isEmpty
                             let runIndexInLine = lineRunIndices.count
                             lineRunIndices.append(globalRunIdx)
@@ -472,26 +478,28 @@ public enum TextNormalizer {
                         var eIdx = 0
                         while eIdx < emittedLineFrags.count {
                             let item = emittedLineFrags[eIdx]
+                            let itemFrag = fragments[item.fragInfo.fragIndex]
+                            let itemFontName = item.fragInfo.fontID >= 0 ? plan.fontNames[item.fragInfo.fontID] : nil
                             if !item.mathReasons.isEmpty {
                                 let spanID = "\(blockID)_l\(lIdx)_s\(spanIdx)"
                                 let mathID = "\(blockID)_l\(lIdx)_m\(spanIdx)"
                                 let mSpan = MathSpan(
                                     id: mathID,
                                     text: item.cleanedText,
-                                    bounds: item.fragInfo.frag.bounds,
+                                    bounds: itemFrag.bounds,
                                     readingRange: item.readingRange,
                                     reasons: item.mathReasons,
-                                    fontName: item.fragInfo.frag.style?.fontName,
-                                    baselineOffset: item.fragInfo.frag.style?.textRise ?? (item.fragInfo.midY - mainMidY),
+                                    fontName: itemFontName,
+                                    baselineOffset: itemFrag.style?.textRise ?? (item.fragInfo.midY - mainMidY),
                                     runIndices: [item.globalRunIdx]
                                 )
                                 lineSpans.append(LayoutSpan(
                                     id: spanID,
                                     text: item.cleanedText,
-                                    bounds: item.fragInfo.frag.bounds,
+                                    bounds: itemFrag.bounds,
                                     readingRange: item.readingRange,
                                     runIndices: [item.globalRunIdx],
-                                    fontName: item.fragInfo.frag.style?.fontName,
+                                    fontName: itemFontName,
                                     fontSize: item.fragInfo.fontSize,
                                     isMath: true,
                                     mathSpan: mSpan
@@ -501,25 +509,28 @@ public enum TextNormalizer {
                             } else {
                                 // 合并连续常规非数学文本片段为同一 LayoutSpan
                                 var mergedText = item.cleanedText
-                                var mergedRect = item.fragInfo.frag.bounds.cgRect
-                                var mergedRunIndices = [item.globalRunIdx]
+                                mergedText.reserveCapacity(64)
+                                var mergedRect = itemFrag.bounds.cgRect
+                                var mergedRunIndices = [Int]()
+                                mergedRunIndices.reserveCapacity(emittedLineFrags.count - eIdx)
+                                mergedRunIndices.append(item.globalRunIdx)
                                 let startLoc = item.readingRange.location
                                 var endLoc = item.readingRange.upperBound
-                                let fontName = item.fragInfo.frag.style?.fontName
+                                let fontID = item.fragInfo.fontID
                                 let fontSize = item.fragInfo.fontSize
 
                                 var j = eIdx + 1
                                 while j < emittedLineFrags.count {
                                     let nextItem = emittedLineFrags[j]
                                     guard nextItem.mathReasons.isEmpty else { break }
-                                    let sameStyle = (nextItem.fragInfo.frag.style?.fontName == fontName)
+                                    let sameStyle = (nextItem.fragInfo.fontID == fontID)
                                         && abs(nextItem.fragInfo.fontSize - fontSize) <= 0.8
                                     guard sameStyle else { break }
                                     if nextItem.readingRange.location > endLoc {
                                         mergedText.append(" ")
                                     }
                                     mergedText.append(nextItem.cleanedText)
-                                    mergedRect = mergedRect.union(nextItem.fragInfo.frag.bounds.cgRect)
+                                    mergedRect = mergedRect.union(fragments[nextItem.fragInfo.fragIndex].bounds.cgRect)
                                     mergedRunIndices.append(nextItem.globalRunIdx)
                                     endLoc = nextItem.readingRange.upperBound
                                     j += 1
@@ -531,7 +542,7 @@ public enum TextNormalizer {
                                     bounds: PDFPageRect(mergedRect),
                                     readingRange: UTF16Range(location: startLoc, length: max(0, endLoc - startLoc)),
                                     runIndices: mergedRunIndices,
-                                    fontName: fontName,
+                                    fontName: itemFontName,
                                     fontSize: fontSize,
                                     isMath: false,
                                     mathSpan: nil
@@ -589,7 +600,7 @@ public enum TextNormalizer {
                         readingRange: blockRange,
                         runIndices: blockRunIndices,
                         dominantFontSize: bPlan.dominantFontSize,
-                        dominantFontName: bPlan.dominantFontName
+                        dominantFontName: bPlan.dominantFontID >= 0 ? plan.fontNames[bPlan.dominantFontID] : nil
                     ))
                 }
 
@@ -785,8 +796,9 @@ public enum TextNormalizer {
 
     // MARK: - 2D Layout Planning Engine
 
+    /// 零 ARC 引用开销的 POD 几何索引结构（消除排序、分桶、行聚类中的 String/Style retain/release 开销）。
     private struct FragInfo {
-        let frag: RawTextFragment
+        let fragIndex: Int
         let minX: CGFloat
         let maxX: CGFloat
         let minY: CGFloat
@@ -796,9 +808,12 @@ public enum TextNormalizer {
         let width: CGFloat
         let height: CGFloat
         let fontSize: CGFloat
+        let textRise: CGFloat
+        let fontID: Int
         let charCount: Int
         let isBold: Bool
         let isMathOrSpecial: Bool
+        let startsWithFootnoteMarker: Bool
     }
 
     private struct CohesiveSpan {
@@ -816,7 +831,7 @@ public enum TextNormalizer {
         let dominantFontSize: CGFloat
         let mainFontSize: CGFloat
         let mainMidY: CGFloat
-        let dominantFontName: String?
+        let dominantFontID: Int
         let isWholeLineBold: Bool
         let charCount: Int
         var spans: [CohesiveSpan] = []
@@ -826,7 +841,7 @@ public enum TextNormalizer {
         let kind: LayoutBlockKind
         let lines: [PhysicalLine]
         let dominantFontSize: CGFloat
-        let dominantFontName: String?
+        let dominantFontID: Int
     }
 
     private struct ColumnPlan {
@@ -845,6 +860,7 @@ public enum TextNormalizer {
 
     private struct LayoutPlan {
         let regions: [RegionPlan]
+        let fontNames: [String]
         let bodyFontSize: CGFloat
         let regularLeading: CGFloat
         let maxBodyColumnCount: Int
@@ -858,19 +874,51 @@ public enum TextNormalizer {
         pageHeight: CGFloat
     ) -> LayoutPlan {
         _ = pageIndex
+        var fontNames: [String] = []
+        fontNames.reserveCapacity(8)
         var allInfos: [FragInfo] = []
         allInfos.reserveCapacity(fragments.count)
-        for frag in fragments {
+        for (fragIdx, frag) in fragments.enumerated() {
             guard hasNonWhitespaceContent(frag.text) else { continue }
             let r = frag.bounds.cgRect
-            let fs = (frag.style?.fontSize ?? 0) > 0.5 ? frag.style!.fontSize : max(5.0, min(42.0, r.height))
-            let isSpecial = (frag.style?.isMathFont ?? false)
-                || (frag.style?.isType3Font ?? false)
-                || (frag.style?.hasMissingCMap ?? false)
-                || abs(frag.style?.textRise ?? 0) > 0.5
+            let style = frag.style
+            let fs = (style?.fontSize ?? 0) > 0.5 ? style!.fontSize : max(5.0, min(42.0, r.height))
+            let rise = style?.textRise ?? 0
+            let isSpecial = (style?.isMathFont ?? false)
+                || (style?.isType3Font ?? false)
+                || (style?.hasMissingCMap ?? false)
+                || abs(rise) > 0.5
                 || containsMathOperatorSymbol(frag.text)
+            let resolvedFontID: Int
+            if let fn = style?.fontName, !fn.isEmpty {
+                if let existingIdx = fontNames.firstIndex(of: fn) {
+                    resolvedFontID = existingIdx
+                } else {
+                    resolvedFontID = fontNames.count
+                    fontNames.append(fn)
+                }
+            } else {
+                resolvedFontID = -1
+            }
+            let firstByte = frag.text.utf8.first
+            let startsFn: Bool
+            if let b = firstByte {
+                startsFn = (b >= 0x30 && b <= 0x39) || b == 0x2A || b == 0x5B || frag.text.first == "†"
+            } else {
+                startsFn = false
+            }
+            var asciiLen = 0
+            var allASCII = true
+            for b in frag.text.utf8 {
+                if b >= 0x80 {
+                    allASCII = false
+                    break
+                }
+                asciiLen += 1
+            }
+            let charCountFast = allASCII ? asciiLen : frag.text.count
             allInfos.append(FragInfo(
-                frag: frag,
+                fragIndex: fragIdx,
                 minX: r.minX,
                 maxX: r.maxX,
                 minY: r.minY,
@@ -880,14 +928,17 @@ public enum TextNormalizer {
                 width: r.width,
                 height: r.height,
                 fontSize: fs,
-                charCount: frag.text.count,
-                isBold: frag.style?.isBold ?? false,
-                isMathOrSpecial: isSpecial
+                textRise: rise,
+                fontID: resolvedFontID,
+                charCount: charCountFast,
+                isBold: style?.isBold ?? false,
+                isMathOrSpecial: isSpecial,
+                startsWithFootnoteMarker: startsFn
             ))
         }
 
         guard !allInfos.isEmpty else {
-            return LayoutPlan(regions: [], bodyFontSize: 11.0, regularLeading: 14.0, maxBodyColumnCount: 1)
+            return LayoutPlan(regions: [], fontNames: fontNames, bodyFontSize: 11.0, regularLeading: 14.0, maxBodyColumnCount: 1)
         }
 
         // 1. 分离极窄竖向旋转边距标签，防止破坏主版心 X 投影
@@ -905,10 +956,11 @@ public enum TextNormalizer {
         }
         guard !mainInfos.isEmpty else {
             let vertLines = clusterPhysicalLines(verticalMarginLabels, verticalBarriers: [], wordSpanGapThreshold: 12.0)
-            let b = BlockPlan(kind: .marginalia, lines: vertLines, dominantFontSize: 10.0, dominantFontName: nil)
+            let b = BlockPlan(kind: .marginalia, lines: vertLines, dominantFontSize: 10.0, dominantFontID: -1)
             let c = ColumnPlan(blocks: [b], minX: 0, maxX: pageWidth, minY: 0, maxY: pageHeight)
             return LayoutPlan(
                 regions: [RegionPlan(kind: .marginalia, columns: [c], graphicBarriers: [])],
+                fontNames: fontNames,
                 bodyFontSize: 10.0,
                 regularLeading: 13.0,
                 maxBodyColumnCount: 1
@@ -937,12 +989,18 @@ public enum TextNormalizer {
             ))
         }
 
-        // 4. 物理视觉行聚类（含垂直分式堆叠保护 + 上下标并入同行）
-        let rawLines = clusterPhysicalLines(mainInfos, verticalBarriers: allVerticalCheckEdges, wordSpanGapThreshold: max(9.5, bodyFontSize * 1.15))
+        // 4. 物理视觉行聚类（含垂直分式堆叠保护 + 上下标并入同行；首次暂不构 span，待词距自适应后单次构建）
+        var physicalLines = clusterPhysicalLines(
+            mainInfos,
+            verticalBarriers: allVerticalCheckEdges,
+            wordSpanGapThreshold: max(9.5, bodyFontSize * 1.15),
+            buildSpans: false
+        )
 
         // 计算同页正常词距与自适应 span 合并阈值
         var intraWordGaps: [CGFloat] = []
-        for line in rawLines where line.fragments.count >= 2 {
+        intraWordGaps.reserveCapacity(mainInfos.count)
+        for line in physicalLines where line.fragments.count >= 2 {
             for idx in 1..<line.fragments.count {
                 let prev = line.fragments[idx - 1]
                 let curr = line.fragments[idx]
@@ -964,10 +1022,13 @@ public enum TextNormalizer {
             return max(9.5, min(13.5, bodyFontSize * 1.15))
         }()
 
-        let physicalLines = rawLines.map { line -> PhysicalLine in
-            var copy = line
-            copy.spans = mergeCohesiveSpans(in: line.fragments, maxWordGap: wordSpanGapThreshold, verticalBarriers: allVerticalCheckEdges, y: line.midY)
-            return copy
+        for idx in physicalLines.indices {
+            physicalLines[idx].spans = mergeCohesiveSpans(
+                in: physicalLines[idx].fragments,
+                maxWordGap: wordSpanGapThreshold,
+                verticalBarriers: allVerticalCheckEdges,
+                y: physicalLines[idx].midY
+            )
         }
 
         // 5. 计算常规行距 regularLeading
@@ -993,6 +1054,7 @@ public enum TextNormalizer {
         let multiSpanLines = physicalLines.filter { $0.spans.count >= 2 }
         let globalSplits = detectColumnSplits(
             in: multiSpanLines.isEmpty ? physicalLines : multiSpanLines,
+            sourceFragments: fragments,
             minX: contentMinX,
             maxX: contentMaxX,
             bodyFontSize: bodyFontSize,
@@ -1151,7 +1213,7 @@ public enum TextNormalizer {
                     kind: bKind,
                     lines: [bannerLine],
                     dominantFontSize: bannerLine.dominantFontSize,
-                    dominantFontName: bannerLine.dominantFontName
+                    dominantFontID: bannerLine.dominantFontID
                 )
                 let col = ColumnPlan(blocks: [block], minX: bannerLine.minX, maxX: bannerLine.maxX, minY: bannerLine.minY, maxY: bannerLine.maxY)
                 regions.append(RegionPlan(kind: rKind, columns: [col], graphicBarriers: []))
@@ -1171,6 +1233,7 @@ public enum TextNormalizer {
 
                 let bandSplits = detectColumnSplits(
                     in: bandLines,
+                    sourceFragments: fragments,
                     minX: bandMinX,
                     maxX: bandMaxX,
                     bodyFontSize: bodyFontSize,
@@ -1366,7 +1429,7 @@ public enum TextNormalizer {
 
         if !verticalMarginLabels.isEmpty {
             let vLines = clusterPhysicalLines(verticalMarginLabels, verticalBarriers: [], wordSpanGapThreshold: 12.0)
-            let vBlock = BlockPlan(kind: .marginalia, lines: vLines, dominantFontSize: bodyFontSize, dominantFontName: nil)
+            let vBlock = BlockPlan(kind: .marginalia, lines: vLines, dominantFontSize: bodyFontSize, dominantFontID: -1)
             let vCol = ColumnPlan(
                 blocks: [vBlock],
                 minX: verticalMarginLabels.map(\.minX).min() ?? 0,
@@ -1379,6 +1442,7 @@ public enum TextNormalizer {
 
         return LayoutPlan(
             regions: regions,
+            fontNames: fontNames,
             bodyFontSize: bodyFontSize,
             regularLeading: regularLeading,
             maxBodyColumnCount: max(1, maxBodyColumnCount)
@@ -1389,6 +1453,7 @@ public enum TextNormalizer {
 
     private static func detectColumnSplits(
         in lines: [PhysicalLine],
+        sourceFragments: [RawTextFragment],
         minX: CGFloat,
         maxX: CGFloat,
         bodyFontSize: CGFloat,
@@ -1519,6 +1584,7 @@ public enum TextNormalizer {
                   splitX: rightmost,
                   isRightSide: true,
                   lines: lines,
+                  sourceFragments: sourceFragments,
                   spanWidth: spanWidth,
                   pageWidth: pageWidth,
                   maxWordGap: wordSpanGapThreshold,
@@ -1531,6 +1597,7 @@ public enum TextNormalizer {
                   splitX: leftmost,
                   isRightSide: false,
                   lines: lines,
+                  sourceFragments: sourceFragments,
                   spanWidth: spanWidth,
                   pageWidth: pageWidth,
                   maxWordGap: wordSpanGapThreshold,
@@ -1900,7 +1967,7 @@ public enum TextNormalizer {
                                 kind: .tableCell,
                                 lines: curCellLines,
                                 dominantFontSize: curCellLines[0].dominantFontSize,
-                                dominantFontName: curCellLines[0].dominantFontName
+                                dominantFontID: curCellLines[0].dominantFontID
                             ))
                             curCellLines.removeAll(keepingCapacity: true)
                         }
@@ -1913,7 +1980,7 @@ public enum TextNormalizer {
                     kind: .tableCell,
                     lines: curCellLines,
                     dominantFontSize: curCellLines[0].dominantFontSize,
-                    dominantFontName: curCellLines[0].dominantFontName
+                    dominantFontID: curCellLines[0].dominantFontID
                 ))
             }
         }
@@ -2036,29 +2103,34 @@ public enum TextNormalizer {
         footnoteRuleY: CGFloat?,
         forceKind: LayoutBlockKind?
     ) -> BlockPlan {
-        let domFS = lines.map(\.dominantFontSize).sorted()[lines.count / 2]
-        let domFont = lines.first?.dominantFontName
+        let domFS: CGFloat
+        if lines.count == 1 {
+            domFS = lines[0].dominantFontSize
+        } else {
+            domFS = lines.map(\.dominantFontSize).sorted()[lines.count / 2]
+        }
+        let domFontID = lines[0].dominantFontID
         if let forceKind {
-            return BlockPlan(kind: forceKind, lines: lines, dominantFontSize: domFS, dominantFontName: domFont)
+            return BlockPlan(kind: forceKind, lines: lines, dominantFontSize: domFS, dominantFontID: domFontID)
         }
 
-        let maxY = lines.map(\.maxY).max() ?? 0
-        let firstText = lines.first?.fragments.first?.frag.text ?? ""
-        let startsWithFootnoteMarker = firstText.first.map { $0.isNumber || $0 == "*" || $0 == "†" || $0 == "[" } ?? false
+        var maxY: CGFloat = 0
+        for l in lines where l.maxY > maxY { maxY = l.maxY }
+        let startsWithFootnoteMarker = lines.first?.fragments.first?.startsWithFootnoteMarker ?? false
 
         if maxY < pageHeight * 0.10 && lines.count == 1 && domFS <= bodyFontSize * 0.95 && !startsWithFootnoteMarker {
-            return BlockPlan(kind: .footer, lines: lines, dominantFontSize: domFS, dominantFontName: domFont)
+            return BlockPlan(kind: .footer, lines: lines, dominantFontSize: domFS, dominantFontID: domFontID)
         }
         if let ruleY = footnoteRuleY, maxY <= ruleY + 2.0 {
-            return BlockPlan(kind: .footnote, lines: lines, dominantFontSize: domFS, dominantFontName: domFont)
+            return BlockPlan(kind: .footnote, lines: lines, dominantFontSize: domFS, dominantFontID: domFontID)
         }
         if maxY < pageHeight * 0.22 && domFS <= bodyFontSize * 0.88 && startsWithFootnoteMarker {
-            return BlockPlan(kind: .footnote, lines: lines, dominantFontSize: domFS, dominantFontName: domFont)
+            return BlockPlan(kind: .footnote, lines: lines, dominantFontSize: domFS, dominantFontID: domFontID)
         }
         if domFS >= bodyFontSize * 1.15 || (lines.count <= 2 && lines.allSatisfy(\.isWholeLineBold)) {
-            return BlockPlan(kind: .heading, lines: lines, dominantFontSize: domFS, dominantFontName: domFont)
+            return BlockPlan(kind: .heading, lines: lines, dominantFontSize: domFS, dominantFontID: domFontID)
         }
-        return BlockPlan(kind: .paragraph, lines: lines, dominantFontSize: domFS, dominantFontName: domFont)
+        return BlockPlan(kind: .paragraph, lines: lines, dominantFontSize: domFS, dominantFontID: domFontID)
     }
 
     // MARK: - Line Clustering, Math Evaluation & Helper Utilities
@@ -2066,14 +2138,25 @@ public enum TextNormalizer {
     private static func clusterPhysicalLines(
         _ fragments: [FragInfo],
         verticalBarriers: [LayoutGraphicBarrier],
-        wordSpanGapThreshold: CGFloat
+        wordSpanGapThreshold: CGFloat,
+        buildSpans: Bool = true
     ) -> [PhysicalLine] {
         guard !fragments.isEmpty else { return [] }
-        let sortedByY = fragments.sorted { $0.midY > $1.midY }
+        var isAlreadyDescY = true
+        for i in 1..<fragments.count {
+            if fragments[i].midY > fragments[i - 1].midY {
+                isAlreadyDescY = false
+                break
+            }
+        }
+        let sortedByY = isAlreadyDescY ? fragments : fragments.sorted { $0.midY > $1.midY }
 
         var rawLines: [[FragInfo]] = []
+        rawLines.reserveCapacity(max(8, fragments.count / 6))
         var lineMidSums: [CGFloat] = []
+        lineMidSums.reserveCapacity(max(8, fragments.count / 6))
         var lineMaxHeights: [CGFloat] = []
+        lineMaxHeights.reserveCapacity(max(8, fragments.count / 6))
 
         for frag in sortedByY {
             if let lastIdx = rawLines.indices.last {
@@ -2081,22 +2164,30 @@ public enum TextNormalizer {
                 let avgMidY = lineMidSums[lastIdx] / CGFloat(lastLine.count)
                 let maxLineH = lineMaxHeights[lastIdx]
                 let minH = min(lastLine[0].height, frag.height)
-                let isScriptSize = frag.fontSize <= maxLineH * 0.80 || abs(frag.frag.style?.textRise ?? 0) > 0.5
+                let isScriptSize = frag.fontSize <= maxLineH * 0.80 || abs(frag.textRise) > 0.5
                 let tolerance = isScriptSize
                     ? max(6.0, min(16.0, maxLineH * 0.65))
                     : max(5.0, min(14.0, minH * 0.65))
+                let dyAvg = abs(frag.midY - avgMidY)
 
-                if abs(frag.midY - avgMidY) <= tolerance {
-                    let hasStackedVerticalConflict = lastLine.contains { existing in
-                        let pairMinH = min(existing.height, frag.height)
-                        guard pairMinH <= 18.0 else { return false }
-                        let pairMinW = min(existing.width, frag.width)
-                        let hOverlap = max(0.0, min(existing.maxX, frag.maxX) - max(existing.minX, frag.minX))
-                        guard pairMinW > 0, hOverlap > max(1.0, pairMinW * 0.30) else { return false }
-                        let vOverlap = max(0.0, min(existing.maxY, frag.maxY) - max(existing.minY, frag.minY))
-                        let vOverlapRatio = pairMinH > 0 ? (vOverlap / pairMinH) : 0.0
-                        let midYDiff = abs(frag.midY - existing.midY)
-                        return vOverlapRatio <= 0.30 && midYDiff > max(2.5, pairMinH * 0.42)
+                if dyAvg <= tolerance {
+                    let checkStacked = dyAvg > max(2.2, minH * 0.35)
+                    var hasStackedVerticalConflict = false
+                    if checkStacked {
+                        for existing in lastLine {
+                            let pairMinH = min(existing.height, frag.height)
+                            guard pairMinH <= 18.0 else { continue }
+                            let pairMinW = min(existing.width, frag.width)
+                            let hOverlap = max(0.0, min(existing.maxX, frag.maxX) - max(existing.minX, frag.minX))
+                            guard pairMinW > 0, hOverlap > max(1.0, pairMinW * 0.30) else { continue }
+                            let vOverlap = max(0.0, min(existing.maxY, frag.maxY) - max(existing.minY, frag.minY))
+                            let vOverlapRatio = pairMinH > 0 ? (vOverlap / pairMinH) : 0.0
+                            let midYDiff = abs(frag.midY - existing.midY)
+                            if vOverlapRatio <= 0.30 && midYDiff > max(2.5, pairMinH * 0.42) {
+                                hasStackedVerticalConflict = true
+                                break
+                            }
+                        }
                     }
                     if !hasStackedVerticalConflict {
                         rawLines[lastIdx].append(frag)
@@ -2111,8 +2202,12 @@ public enum TextNormalizer {
             lineMaxHeights.append(frag.height)
         }
 
-        return rawLines.map { line in
-            let sortedX = line.sorted { $0.minX < $1.minX }
+        var result: [PhysicalLine] = []
+        result.reserveCapacity(rawLines.count)
+        let hasVBarriers = !verticalBarriers.isEmpty
+
+        for line in rawLines {
+            let sortedX = line.count > 1 ? line.sorted { $0.minX < $1.minX } : line
             var minX = CGFloat.greatestFiniteMagnitude
             var maxX = -CGFloat.greatestFiniteMagnitude
             var minY = CGFloat.greatestFiniteMagnitude
@@ -2121,13 +2216,13 @@ public enum TextNormalizer {
             var boldChars = 0
             var midYSum: CGFloat = 0
             var maxFS: CGFloat = 0
-
             var maxAllFS: CGFloat = 0
+
             for f in sortedX {
-                minX = min(minX, f.minX)
-                maxX = max(maxX, f.maxX)
-                minY = min(minY, f.minY)
-                maxY = max(maxY, f.maxY)
+                if f.minX < minX { minX = f.minX }
+                if f.maxX > maxX { maxX = f.maxX }
+                if f.minY < minY { minY = f.minY }
+                if f.maxY > maxY { maxY = f.maxY }
                 midYSum += f.midY
                 totalChars += f.charCount
                 if f.isBold { boldChars += f.charCount }
@@ -2140,34 +2235,36 @@ public enum TextNormalizer {
             var mainMidSum: CGFloat = 0
             var mainFSSum: CGFloat = 0
             var mainCharWeight = 0
-            var primaryFontName: String?
+            var primaryFontID = -1
             var primaryFontWeight = 0
-            var fontWeightMap: [String: Int]? = nil
+            var fontWeightMap: [Int: Int]? = nil
+            let fsCutoff = maxFS * 0.78
 
             for f in sortedX {
-                let rise = abs(f.frag.style?.textRise ?? 0)
-                if rise <= 0.5 && f.fontSize >= maxFS * 0.78 {
+                if abs(f.textRise) <= 0.5 && f.fontSize >= fsCutoff {
                     mainMidSum += f.midY * CGFloat(f.charCount)
                     mainFSSum += f.fontSize * CGFloat(f.charCount)
                     mainCharWeight += f.charCount
                 }
-                if let fn = f.frag.style?.fontName, !fn.isEmpty {
-                    if primaryFontName == nil {
-                        primaryFontName = fn
+                let fid = f.fontID
+                if fid >= 0 {
+                    if primaryFontID < 0 {
+                        primaryFontID = fid
                         primaryFontWeight = f.charCount
-                    } else if fn == primaryFontName {
+                    } else if fid == primaryFontID {
                         primaryFontWeight += f.charCount
                     } else {
                         if fontWeightMap == nil {
-                            fontWeightMap = [primaryFontName!: primaryFontWeight]
+                            fontWeightMap = [primaryFontID: primaryFontWeight]
                         }
-                        fontWeightMap![fn, default: 0] += f.charCount
+                        fontWeightMap![fid, default: 0] += f.charCount
                     }
                 }
             }
-            let mainMidY = mainCharWeight > 0 ? (mainMidSum / CGFloat(mainCharWeight)) : (midYSum / CGFloat(sortedX.count))
+            let avgLineMidY = midYSum / CGFloat(sortedX.count)
+            let mainMidY = mainCharWeight > 0 ? (mainMidSum / CGFloat(mainCharWeight)) : avgLineMidY
             let mainFS = mainCharWeight > 0 ? (mainFSSum / CGFloat(mainCharWeight)) : maxFS
-            let domFontName = fontWeightMap?.max(by: { $0.value < $1.value })?.key ?? primaryFontName
+            let domFontID = fontWeightMap?.max(by: { $0.value < $1.value })?.key ?? primaryFontID
             let isWholeBold = totalChars > 0 && Double(boldChars) / Double(totalChars) >= 0.85
 
             var pl = PhysicalLine(
@@ -2176,17 +2273,25 @@ public enum TextNormalizer {
                 maxX: maxX,
                 minY: minY,
                 maxY: maxY,
-                midY: midYSum / CGFloat(sortedX.count),
+                midY: avgLineMidY,
                 dominantFontSize: mainFS,
                 mainFontSize: mainFS,
                 mainMidY: mainMidY,
-                dominantFontName: domFontName,
+                dominantFontID: domFontID,
                 isWholeLineBold: isWholeBold,
                 charCount: totalChars
             )
-            pl.spans = mergeCohesiveSpans(in: sortedX, maxWordGap: wordSpanGapThreshold, verticalBarriers: verticalBarriers, y: pl.midY)
-            return pl
+            if buildSpans {
+                pl.spans = mergeCohesiveSpans(
+                    in: sortedX,
+                    maxWordGap: wordSpanGapThreshold,
+                    verticalBarriers: hasVBarriers ? verticalBarriers : [],
+                    y: avgLineMidY
+                )
+            }
+            result.append(pl)
         }
+        return result
     }
 
     private static func mergeCohesiveSpans(
@@ -2197,15 +2302,16 @@ public enum TextNormalizer {
     ) -> [CohesiveSpan] {
         guard let first = line.first else { return [] }
         var spans: [CohesiveSpan] = []
+        spans.reserveCapacity(4)
         var curMinX = first.minX
         var curMaxX = first.maxX
+        let hasBarriers = !verticalBarriers.isEmpty
 
         for frag in line.dropFirst() {
             let fx = frag.minX
             let fMax = frag.maxX
             let gap = fx - curMaxX
-            let hitsBarrier = gap > 0.5 && crossesVerticalBarrier(minX: curMaxX, maxX: fx, y: y, barriers: verticalBarriers)
-            if gap <= maxWordGap && !hitsBarrier {
+            if gap <= maxWordGap && !(hasBarriers && gap > 0.5 && crossesVerticalBarrier(minX: curMaxX, maxX: fx, y: y, barriers: verticalBarriers)) {
                 curMinX = min(curMinX, fx)
                 curMaxX = max(curMaxX, fMax)
             } else {
@@ -2282,12 +2388,13 @@ public enum TextNormalizer {
 
     private static func evaluateMathReasons(
         for info: FragInfo,
+        style: TextFragmentStyleMetadata?,
         cleanedText: String,
         lineMainFontSize: CGFloat,
         lineMainMidY: CGFloat
     ) -> [MathSpanReason] {
         var reasons: [MathSpanReason] = []
-        if let style = info.frag.style {
+        if let style {
             if style.isMathFont { reasons.append(.mathFont) }
             if style.isType3Font { reasons.append(.type3Font) }
             if style.hasMissingCMap { reasons.append(.missingCMap) }
@@ -2373,6 +2480,7 @@ public enum TextNormalizer {
         splitX: CGFloat,
         isRightSide: Bool,
         lines: [PhysicalLine],
+        sourceFragments: [RawTextFragment],
         spanWidth: CGFloat,
         pageWidth: CGFloat,
         maxWordGap: CGFloat,
@@ -2406,7 +2514,7 @@ public enum TextNormalizer {
 
             let spans = mergeCohesiveSpans(in: entry.side, maxWordGap: maxWordGap, verticalBarriers: verticalBarriers, y: entry.midY)
             guard spans.count == 1 else { return false }
-            let compact = entry.side.map { $0.frag.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined()
+            let compact = entry.side.map { sourceFragments[$0.fragIndex].text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined()
             guard compact.count <= 18 else { return false }
             if isShortMarginOrEquationLabel(compact) {
                 matchedCount += 1
@@ -2465,6 +2573,30 @@ public enum TextNormalizer {
 
     /// 判定相邻字符是否属于天然紧贴的标点/撇号边界（避免给 `position.`、`(Figure 5.20).`、`we’re` 插入多余空格）。
     public static func isGluedPunctuationPair(prev: String, next: String) -> Bool {
+        let prevUTF8 = prev.utf8
+        let nextUTF8 = next.utf8
+        if let b1 = prevUTF8.last, b1 < 0x80, let b2 = nextUTF8.first, b2 < 0x80 {
+            switch b1 {
+            case 0x28, 0x5B, 0x7B: // ( [ {
+                return true
+            case 0x27: // '
+                if (b2 >= 0x41 && b2 <= 0x5A) || (b2 >= 0x61 && b2 <= 0x7A) { return true }
+            case 0x2D: // -
+                if prevUTF8.index(after: prevUTF8.startIndex) != prevUTF8.endIndex
+                    && ((b2 >= 0x41 && b2 <= 0x5A) || (b2 >= 0x61 && b2 <= 0x7A)) {
+                    return true
+                }
+            default:
+                break
+            }
+            switch b2 {
+            case 0x2E, 0x2C, 0x3B, 0x3A, 0x21, 0x3F, 0x29, 0x5D, 0x7D: // . , ; : ! ? ) ] }
+                return true
+            default:
+                return (b1 == 0x2E && b2 >= 0x30 && b2 <= 0x39)
+            }
+        }
+
         guard let lastCh = prev.last, let firstCh = next.first else { return false }
         if gluedOpeningSet.contains(lastCh) || gluedClosingSet.contains(firstCh) {
             return true
@@ -2494,7 +2626,9 @@ public enum TextNormalizer {
 
     @inline(__always)
     private static func trimmedNewlinesIfNeeded(_ text: String) -> String {
-        for b in text.utf8 where b == 0x0A || b == 0x0D {
+        let bytes = text.utf8
+        guard let first = bytes.first, let last = bytes.last else { return text }
+        if first == 0x0A || first == 0x0D || last == 0x0A || last == 0x0D {
             return text.trimmingCharacters(in: .newlines)
         }
         return text
