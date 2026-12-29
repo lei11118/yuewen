@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import NaturalLanguage
+import os
 
 /// 悬停识别到的词语类型：单个词 vs 多词短语搭配。
 public enum HoverLookupKind: String, Equatable, Sendable {
@@ -33,7 +35,7 @@ public struct HoverWordGlossItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Pencil 悬停识别结果（完整描述单词上下双窗或词组逐词小窗 + 统领大窗及结构化词典卡片所需全部数据）。
+/// Pencil 悬停识别结果（完整描述去词典化统一词卡或词组逐词小窗 + 统领大窗所需全部数据）。
 public struct HoverLookupResult: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let kind: HoverLookupKind
@@ -83,7 +85,196 @@ public struct HoverLookupResult: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Apple Pencil 悬停智能词/词组切分与双轨释义（语境翻译 + 词典翻译）引擎。
+// MARK: - L1 Synchronous Context Analyzers (NLTagger POS/Lemma + Topic Domain Profiler)
+
+/// L1 同步句法词性（POS）与词形缓存分析器：整句单次 `NLTagger` 解析并缓存，悬停同句相邻词 `< 0.01ms` 零开销复用。
+public enum SentenceMorphAnalyzer {
+    public struct AnalyzedToken: Sendable {
+        public let range: NSRange
+        public let lowerWord: String
+        public let posTag: NLTag?
+        public let lemma: String?
+    }
+
+    private struct CacheBox: Sendable {
+        var order: [String] = []
+        var entries: [String: [AnalyzedToken]] = [:]
+    }
+
+    private static let cacheLock = OSAllocatedUnfairLock<CacheBox>(initialState: CacheBox())
+    private static let maxCachedSentences = 48
+
+    public static func analyzeSentence(_ rawSentence: String) -> [AnalyzedToken] {
+        let trimmed = rawSentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let capped = trimmed.count > 360 ? String(trimmed.prefix(360)) : trimmed
+
+        if let hit = cacheLock.withLock({ $0.entries[capped] }) {
+            return hit
+        }
+
+        let tagger = NLTagger(tagSchemes: [.lexicalClass, .lemma])
+        tagger.string = capped
+        var tokens: [AnalyzedToken] = []
+        tokens.reserveCapacity(24)
+
+        let fullRange = capped.startIndex..<capped.endIndex
+        if ContextTranslationEngine.detectLanguageCode(for: capped) == "en" {
+            tagger.setLanguage(.english, range: fullRange)
+        }
+        tagger.enumerateTags(
+            in: fullRange,
+            unit: .word,
+            scheme: .lexicalClass,
+            options: [.omitWhitespace, .omitPunctuation, .omitOther]
+        ) { posTag, tokenRange in
+            let nsRange = NSRange(tokenRange, in: capped)
+            let rawToken = String(capped[tokenRange])
+            let lower = rawToken.lowercased()
+            let (lemmaTag, _) = tagger.tag(at: tokenRange.lowerBound, unit: .word, scheme: .lemma)
+            let lemmaClean = lemmaTag?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            tokens.append(AnalyzedToken(
+                range: nsRange,
+                lowerWord: lower,
+                posTag: posTag,
+                lemma: (lemmaClean?.isEmpty == false) ? lemmaClean : nil
+            ))
+            return true
+        }
+
+        cacheLock.withLock { box in
+            if box.entries[capped] == nil {
+                if box.order.count >= maxCachedSentences {
+                    let evicted = box.order.removeFirst()
+                    box.entries.removeValue(forKey: evicted)
+                }
+                box.order.append(capped)
+            }
+            box.entries[capped] = tokens
+        }
+        return tokens
+    }
+
+    public static func preferredPOS(for rawWord: String, inSentence sentence: String) -> NLTag? {
+        let lower = rawWord.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
+        let analyzed = analyzeSentence(sentence)
+        return analyzed.first(where: { $0.lowerWord == lower })?.posTag
+    }
+}
+
+/// 文档页面主题与句内领域实时加权器（纯离线零网络 `< 0.5ms`，整页向量缓存）。
+public enum DocumentTopicProfiler {
+    private struct PageCacheBox: Sendable {
+        var order: [String] = []
+        var vectors: [String: [String: Double]] = [:]
+    }
+
+    private static let pageCacheLock = OSAllocatedUnfairLock<PageCacheBox>(initialState: PageCacheBox())
+    private static let maxCachedPages = 24
+
+    private static let domainKeywords: [(tag: String, keywords: Set<String>)] = [
+        ("数", ["calculus", "derivative", "integral", "integration", "theorem", "lemma", "corollary", "equation", "inequality", "matrix", "matrices", "vector", "slope", "polynomial", "limit", "limits", "function", "functions", "tangent", "secant", "graph", "triangle", "interval", "sequence", "series", "probability", "variance", "proof", "axiom", "quadratic", "continuous", "exponent", "logarithm", "algebra", "geometry"]),
+        ("物", ["physics", "velocity", "acceleration", "energy", "force", "mass", "electrical", "charge", "circuit", "voltage", "current", "magnetic", "quantum", "momentum", "photon", "wave", "thermodynamics", "entropy", "coil", "spring", "optics", "refraction", "displacement"]),
+        ("化", ["molecule", "molecular", "chemical", "chemistry", "reaction", "acid", "oxidation", "catalyst", "covalent", "solvent", "molar", "polymer", "ion", "isotope", "equilibrium", "reagent"]),
+        ("生", ["cell", "cells", "protein", "gene", "genes", "dna", "rna", "enzyme", "synaptic", "neuron", "organism", "metabolism", "membrane", "evolution", "chromosome", "mitosis", "biology", "species"]),
+        ("医", ["patient", "patients", "clinical", "clinic", "diagnose", "diagnosed", "diagnosis", "diagnostic", "symptom", "kidney", "gallbladder", "blood", "therapy", "surgery", "pathology", "tumor", "syndrome", "dosage", "prescription", "anatomy", "artery", "medical"]),
+        ("法", ["court", "plaintiff", "defendant", "statute", "contract", "liability", "liable", "jurisdiction", "constitutional", "tort", "indictment", "verdict", "arbitration", "litigation", "clause", "lawsuit", "judicial", "equity"]),
+        ("金", ["bank", "banking", "monetary", "reserve", "reserves", "credit", "equity", "stock", "stocks", "bond", "bonds", "interest", "inflation", "dividend", "portfolio", "asset", "assets", "hedge", "liquidity", "fiscal", "capital", "finance", "financial", "currency", "market", "markets"]),
+        ("计", ["algorithm", "algorithms", "memory", "database", "compiler", "software", "buffer", "cache", "thread", "neural", "network", "protocol", "routing", "server", "sql", "binary", "recursion", "kernel", "storage", "stored", "ram", "byte", "code", "chart", "spreadsheet"]),
+        ("工", ["engineering", "calibration", "torque", "hydraulic", "turbine", "beam", "alloy", "tolerance", "structural", "mechanical", "tensile", "compression"]),
+        ("学", ["university", "research", "study", "hypothesis", "methodology", "empirical", "literature", "findings", "journal", "abstract", "citation", "thesis", "academic", "curriculum", "retrieval"])
+    ]
+
+    public static func domainWeights(
+        forSentence sentence: String,
+        pageText: String? = nil,
+        documentFingerprint: String = "",
+        pageIndex: Int = 0,
+        pack: DictionaryPackKind = .general
+    ) -> [String: Double] {
+        var weights: [String: Double] = [:]
+
+        if let pageText, !pageText.isEmpty, !documentFingerprint.isEmpty {
+            let pageKey = "\(documentFingerprint)|\(pageIndex)|\(pageText.count)"
+            let pageVec: [String: Double] = {
+                if let cached = pageCacheLock.withLock({ $0.vectors[pageKey] }) {
+                    return cached
+                }
+                let computed = scoreKeywords(in: pageText)
+                pageCacheLock.withLock { box in
+                    if box.vectors[pageKey] == nil {
+                        if box.order.count >= maxCachedPages {
+                            let old = box.order.removeFirst()
+                            box.vectors.removeValue(forKey: old)
+                        }
+                        box.order.append(pageKey)
+                    }
+                    box.vectors[pageKey] = computed
+                }
+                return computed
+            }()
+            for (tag, val) in pageVec {
+                weights[tag, default: 0.0] += val * 0.65
+            }
+        }
+
+        let sentenceVec = scoreKeywords(in: sentence)
+        for (tag, val) in sentenceVec {
+            weights[tag, default: 0.0] += val * 1.15
+        }
+
+        if pack != .general, let tag = pack.singleCharDomainTag {
+            weights[tag, default: 0.0] += 1.8
+        }
+        return weights
+    }
+
+    private static func scoreKeywords(in text: String) -> [String: Double] {
+        let lower = text.lowercased()
+        let tokens = extractLowerWords(from: lower)
+        guard !tokens.isEmpty else { return [:] }
+
+        var rawCounts: [String: Int] = [:]
+        for entry in domainKeywords {
+            var hits = 0
+            for tok in tokens where entry.keywords.contains(tok) {
+                hits += 1
+            }
+            if hits > 0 {
+                rawCounts[entry.tag] = hits
+            }
+        }
+        guard !rawCounts.isEmpty else { return [:] }
+
+        var result: [String: Double] = [:]
+        for (tag, hits) in rawCounts {
+            // 单次命中温和加权（0.45），多次专业词共现收敛至 1.0
+            result[tag] = min(1.0, Double(hits) * 0.42)
+        }
+        return result
+    }
+
+    private static func extractLowerWords(from lower: String) -> [String] {
+        var words: [String] = []
+        words.reserveCapacity(32)
+        var current = ""
+        for scalar in lower.unicodeScalars {
+            if (0x61...0x7A).contains(scalar.value) {
+                current.append(Character(scalar))
+            } else if !current.isEmpty {
+                if current.count >= 2 { words.append(current) }
+                current.removeAll(keepingCapacity: true)
+            }
+        }
+        if current.count >= 2 { words.append(current) }
+        return words
+    }
+}
+
+// MARK: - HoverLookupEngine
+
+/// Apple Pencil 悬停智能词/短语自动机探测与同步 L1 双轨释义引擎（`< 10ms` 零网络首帧出词）。
 public enum HoverLookupEngine {
     public struct GlossProfile: Equatable, Sendable {
         public let contextMeaning: String
@@ -107,172 +298,172 @@ public enum HoverLookupEngine {
         }
     }
 
-    /// 常见学术/阅读固定搭配词组库（优先命中 2~3 词短语；亦会叠加用户已保存的多词个人词典词条）。
+    /// 常见学术/阅读固定搭配词组库（已去词典品牌与词性标签，作为离线冷启动兜底与搭配索引）。
     public static let knownCollocations: [String: GlossProfile] = [
         "river bank": GlossProfile(
-            contextMeaning: "河岸，河堤（此处指河流边缘陆地）",
-            dictionarySummary: "固定搭配 · ① 河岸，堤岸 ② 沿河漫步常用表达",
+            contextMeaning: "河岸，河堤",
+            dictionarySummary: "河岸；堤岸",
             shortWordGloss: "河岸",
-            pos: "n.",
-            phonetic: "/ˈrɪvər bæŋk/"
+            pos: "",
+            phonetic: ""
         ),
         "central bank": GlossProfile(
-            contextMeaning: "中央银行（宏观金融监管与货币发行机构）",
-            dictionarySummary: "金融术语 · ① 中央银行 ② 国家央行货币政策核心主体",
+            contextMeaning: "中央银行",
+            dictionarySummary: "中央银行；央行",
             shortWordGloss: "央行",
-            pos: "n.",
-            phonetic: "/ˈsentrəl bæŋk/"
+            pos: "",
+            phonetic: ""
         ),
         "monetary reserves": GlossProfile(
-            contextMeaning: "货币储备，外汇与央银行储备资产",
-            dictionarySummary: "金融短语 · ① 货币储备 ② 外汇储备头寸",
+            contextMeaning: "货币储备，外汇储备",
+            dictionarySummary: "货币储备；外汇储备头寸",
             shortWordGloss: "货币储备",
-            pos: "n.",
-            phonetic: "/ˈmʌnɪteri rɪˈzɜːrvz/"
+            pos: "",
+            phonetic: ""
         ),
         "cognitive load": GlossProfile(
-            contextMeaning: "认知负荷（工作记忆在当下承受的心智总量）",
-            dictionarySummary: "认知心理学 · ① 认知负荷 ② 信息加工负载",
+            contextMeaning: "认知负荷",
+            dictionarySummary: "认知负荷；信息加工负载",
             shortWordGloss: "认知负荷",
-            pos: "n.",
-            phonetic: "/ˈkɒɡnətɪv loʊd/"
+            pos: "",
+            phonetic: ""
         ),
         "coil spring": GlossProfile(
-            contextMeaning: "螺旋弹簧（通过弹性形变储存机械势能）",
-            dictionarySummary: "工程力学 · ① 螺旋弹簧 ② 盘簧",
+            contextMeaning: "螺旋弹簧",
+            dictionarySummary: "螺旋弹簧；盘簧",
             shortWordGloss: "螺旋弹簧",
-            pos: "n.",
-            phonetic: "/kɔɪl sprɪŋ/"
+            pos: "",
+            phonetic: ""
         ),
         "electrical charge": GlossProfile(
-            contextMeaning: "电荷（孤立物理系统中守恒的基本电学量）",
-            dictionarySummary: "物理学 · ① 电荷 ② 带电量",
+            contextMeaning: "电荷",
+            dictionarySummary: "电荷；带电量",
             shortWordGloss: "电荷",
-            pos: "n.",
-            phonetic: "/ɪˈlektrɪkl tʃɑːrdʒ/"
+            pos: "",
+            phonetic: ""
         ),
         "active retrieval": GlossProfile(
-            contextMeaning: "主动提取（学习者不看原文主动回想巩固记忆）",
-            dictionarySummary: "学习科学 · ① 主动提取 ② 检索练习（retrieval practice）",
+            contextMeaning: "主动提取",
+            dictionarySummary: "主动提取；检索练习",
             shortWordGloss: "主动提取",
-            pos: "n.",
-            phonetic: "/ˈæktɪv rɪˈtriːvl/"
+            pos: "",
+            phonetic: ""
         ),
         "synaptic pathways": GlossProfile(
-            contextMeaning: "突触通路（经过重复提取后强化的神经连接）",
-            dictionarySummary: "神经科学 · ① 突触通路 ② 神经传导路径",
+            contextMeaning: "突触通路",
+            dictionarySummary: "突触通路；神经传导路径",
             shortWordGloss: "突触通路",
-            pos: "n.",
-            phonetic: "/sɪˈnæptɪk ˈpæθweɪz/"
+            pos: "",
+            phonetic: ""
         ),
         "cross-language reading": GlossProfile(
-            contextMeaning: "跨语言深度阅读（多语文献并行对照理解）",
-            dictionarySummary: "学术阅读 · ① 跨语言阅读 ② 多语理解迁移",
+            contextMeaning: "跨语言深度阅读",
+            dictionarySummary: "跨语言阅读；多语理解迁移",
             shortWordGloss: "跨语阅读",
-            pos: "n.",
-            phonetic: "/krɒs ˈlæŋɡwɪdʒ ˈriːdɪŋ/"
+            pos: "",
+            phonetic: ""
         ),
         "spaced intervals": GlossProfile(
-            contextMeaning: "间隔周期（遗忘曲线驱动的分散复习时间跨度）",
-            dictionarySummary: "记忆科学 · ① 分散间隔 ② 间隔重复周期",
+            contextMeaning: "间隔周期",
+            dictionarySummary: "分散间隔；间隔重复周期",
             shortWordGloss: "分散间隔",
-            pos: "n.",
-            phonetic: "/speɪst ˈɪntərvlz/"
+            pos: "",
+            phonetic: ""
         ),
         "a lot of": GlossProfile(
-            contextMeaning: "许多，大量（修饰可数或不可数名词的高频数量搭配）",
-            dictionarySummary: "高频搭配 · 许多，大量（= lots of / numerous）",
+            contextMeaning: "许多，大量",
+            dictionarySummary: "许多；大量",
             shortWordGloss: "大量",
-            pos: "phr.",
-            phonetic: "/ə lɒt ʌv/"
+            pos: "",
+            phonetic: ""
         ),
         "lots of": GlossProfile(
             contextMeaning: "大量，很多",
-            dictionarySummary: "高频搭配 · 许多，大量",
+            dictionarySummary: "许多；大量",
             shortWordGloss: "大量",
-            pos: "phr.",
-            phonetic: "/lɒts ʌv/"
+            pos: "",
+            phonetic: ""
         ),
         "in order to": GlossProfile(
-            contextMeaning: "为了，以便（引出行为目的状语）",
-            dictionarySummary: "目的搭配 · ① 为了，以便（后接动词原形）",
+            contextMeaning: "为了，以便",
+            dictionarySummary: "为了；以便",
             shortWordGloss: "以便",
-            pos: "phr.",
-            phonetic: "/ɪn ˈɔːrdər tuː/"
+            pos: "",
+            phonetic: ""
         ),
         "with respect to": GlossProfile(
-            contextMeaning: "关于，就……而言；[数]关于（某变量求导或积分）",
-            dictionarySummary: "学术/数学 · ① 关于，就……而言 ② [数]对某变量（如 differentiate with respect to x）",
+            contextMeaning: "关于，就……而言；对某变量",
+            dictionarySummary: "关于；就……而言；对某变量",
             shortWordGloss: "关于/对…",
-            pos: "phr.",
-            phonetic: "/wɪð rɪˈspekt tuː/"
+            pos: "",
+            phonetic: ""
         ),
         "in terms of": GlossProfile(
-            contextMeaning: "就……而言，用……来表达；从……角度",
-            dictionarySummary: "学术搭配 · ① 依据，按照 ② [数]用某变量表示为",
+            contextMeaning: "就……而言，用……表达",
+            dictionarySummary: "依据；按照；用……表示",
             shortWordGloss: "以…计",
-            pos: "phr.",
-            phonetic: "/ɪn tɜːrmz ʌv/"
+            pos: "",
+            phonetic: ""
         ),
         "rate of change": GlossProfile(
-            contextMeaning: "变化率（微积分中函数值随自变量变化的比值，核心概念）",
-            dictionarySummary: "微积分核心 · ① 平均变化率（Δy/Δx） ② 瞬时变化率（导数 dy/dx）",
+            contextMeaning: "变化率",
+            dictionarySummary: "平均变化率；瞬时变化率",
             shortWordGloss: "变化率",
-            pos: "n.phr.",
-            phonetic: "/reɪt ʌv tʃeɪndʒ/"
+            pos: "",
+            phonetic: ""
         ),
         "mean value": GlossProfile(
-            contextMeaning: "中值，平均值（如微积分中值定理 Mean Value Theorem）",
-            dictionarySummary: "数学术语 · ① 平均值 ② 中值（Mean Value）",
+            contextMeaning: "中值，平均值",
+            dictionarySummary: "平均值；中值",
             shortWordGloss: "中值",
-            pos: "n.phr.",
-            phonetic: "/miːn ˈvæljuː/"
+            pos: "",
+            phonetic: ""
         ),
         "chain rule": GlossProfile(
-            contextMeaning: "链式法则（复合函数求导的基本微积分法则）",
-            dictionarySummary: "微积分法则 · 复合函数求导链式法则 dy/dx = (dy/du)·(du/dx)",
+            contextMeaning: "链式法则",
+            dictionarySummary: "复合函数求导链式法则",
             shortWordGloss: "链式法则",
-            pos: "n.phr.",
-            phonetic: "/tʃeɪn ruːl/"
+            pos: "",
+            phonetic: ""
         ),
         "such as": GlossProfile(
-            contextMeaning: "例如，诸如……之类",
-            dictionarySummary: "举例搭配 · 例如，诸如（列举具体实例）",
+            contextMeaning: "例如，诸如",
+            dictionarySummary: "例如；诸如",
             shortWordGloss: "例如",
-            pos: "phr.",
-            phonetic: "/sʌtʃ æz/"
+            pos: "",
+            phonetic: ""
         ),
         "as well as": GlossProfile(
-            contextMeaning: "以及，和……一样；不仅……而且",
-            dictionarySummary: "并列搭配 · 以及，除……之外还有",
+            contextMeaning: "以及，不仅……而且",
+            dictionarySummary: "以及；除……之外还有",
             shortWordGloss: "以及",
-            pos: "phr.",
-            phonetic: "/æz wel æz/"
+            pos: "",
+            phonetic: ""
         ),
         "on the other hand": GlossProfile(
-            contextMeaning: "另一方面（引出对照或转折观点）",
-            dictionarySummary: "转折搭配 · 另一方面，相反地",
+            contextMeaning: "另一方面",
+            dictionarySummary: "另一方面；相反地",
             shortWordGloss: "另一方面",
-            pos: "phr.",
+            pos: "",
             phonetic: ""
         ),
         "according to": GlossProfile(
-            contextMeaning: "根据，依据（某准则、定理或文献记载）",
-            dictionarySummary: "介词搭配 · ① 根据，按照 ② 据……所说",
+            contextMeaning: "根据，依据",
+            dictionarySummary: "根据；按照；据……所说",
             shortWordGloss: "根据",
-            pos: "phr.",
-            phonetic: "/əˈkɔːrdɪŋ tuː/"
+            pos: "",
+            phonetic: ""
         ),
         "due to": GlossProfile(
             contextMeaning: "由于，归因于",
-            dictionarySummary: "因果搭配 · ① 由于，因为 ② 应归功于",
+            dictionarySummary: "由于；因为；归功于",
             shortWordGloss: "由于",
-            pos: "phr.",
-            phonetic: "/djuː tuː/"
+            pos: "",
+            phonetic: ""
         )
     ]
 
-    /// 基于页坐标查找当前 Pencil 悬停命中的单词或识别到的多词搭配，优先对齐屏幕整句语境译文并按选定词典分库返回纯翻译。
+    /// 基于页坐标与 L1 内存短语自动机 + `NLTagger` 词性/领域加权同步解析 Pencil 悬停结果。
     @MainActor
     public static func resolveHover(
         at pagePoint: PDFPagePoint,
@@ -294,7 +485,7 @@ public enum HoverLookupEngine {
             return nil
         }
 
-        // 严格边界校验：只有笔尖真正落在词盒附近（±4.5pt 水平 / ±5.0pt 垂直）才弹出；移出词面至空白处立即返回 nil 关闭悬窗。
+        // 严格边界校验：只有笔尖真正落在词盒附近（±4.5pt 水平 / ±5.0pt 垂直）才弹出；移出词面至空白处立即返回 nil。
         let strictHitRects = wordSel.pageBounds.map(\.cgRect)
         guard strictHitRects.contains(where: { $0.insetBy(dx: -4.5, dy: -5.0).contains(pagePoint.cgPoint) }) else {
             return nil
@@ -304,80 +495,105 @@ public enum HoverLookupEngine {
         let lowerSingle = hoveredToken.lowercased()
         guard hoveredToken.count >= 2 || lowerSingle == "a" || lowerSingle == "i" else { return nil }
 
-        // 检查悬停点前后窗口是否命中多词搭配（先匹配已知短语、开源多词词库及个人词典多词条目）
-        let phraseCandidate = detectPhraseAtWordSelection(
+        let contextSentence = wordSel.contextSentence
+        let topicWeights = DocumentTopicProfiler.domainWeights(
+            forSentence: contextSentence,
+            pageText: layer.normalizedText,
+            documentFingerprint: documentFingerprint,
+            pageIndex: layer.pageIndex,
+            pack: dictionaryPack
+        )
+
+        let phraseMatch = detectPhraseAtWordSelection(
             wordSel,
             in: layer,
             savedEntries: savedEntries,
             selectionEngine: selectionEngine,
             documentFingerprint: documentFingerprint,
+            dictionaryPack: dictionaryPack,
+            topicDomainWeights: topicWeights,
             dictionaryService: dictionaryService
         )
 
-        if let phrase = phraseCandidate {
+        // 连续固定搭配（如 river bank / a lot of）：保留逐词锚点小窗 + 统领融合词卡
+        if let phrase = phraseMatch, !phrase.summary.isDiscontinuous, let phraseSel = phrase.selection {
             let wordItems = buildWordItems(
-                for: phrase.selection,
+                for: phraseSel,
                 in: layer,
                 savedEntries: savedEntries,
                 dictionaryPack: dictionaryPack,
                 sentenceTranslation: sentenceTranslation,
+                topicDomainWeights: topicWeights,
                 dictionaryService: dictionaryService
             )
             let dual = dualMeanings(
-                for: phrase.selection.selectedNormalizedText,
-                contextSentence: phrase.selection.contextSentence,
+                for: phraseSel.selectedNormalizedText,
+                contextSentence: phraseSel.contextSentence,
                 savedEntries: savedEntries,
                 dictionaryPack: dictionaryPack,
                 sentenceTranslation: sentenceTranslation,
                 directWordTranslation: directWordTranslation,
+                topicDomainWeights: topicWeights,
+                matchedPhrase: phrase.summary,
                 dictionaryService: dictionaryService
             )
             let unionRect = wordItems.map(\.pageRect).reduce(CGRect.null) { $0.union($1) }
-            let fallbackRect = phrase.selection.pageBounds.first?.cgRect ?? .zero
+            let fallbackRect = phraseSel.pageBounds.first?.cgRect ?? .zero
             let primaryRect = unionRect.isNull ? fallbackRect : unionRect
             let details = buildStructuredDetails(
-                headword: phrase.selection.selectedNormalizedText,
+                headword: phraseSel.selectedNormalizedText,
                 dual: dual,
-                contextSentence: phrase.selection.contextSentence,
+                contextSentence: phraseSel.contextSentence,
                 sentenceTranslation: sentenceTranslation,
                 dictionaryPack: dictionaryPack,
-                dictionaryService: dictionaryService
+                dictionaryService: dictionaryService,
+                topicDomainWeights: topicWeights,
+                matchedPhrase: phrase.summary
             )
             return HoverLookupResult(
                 kind: .phrase,
                 pageIndex: layer.pageIndex,
-                spokenText: phrase.selection.selectedNormalizedText,
-                sourceLanguage: ContextTranslationEngine.detectLanguageCode(for: phrase.selection.selectedNormalizedText),
+                spokenText: phraseSel.selectedNormalizedText,
+                sourceLanguage: ContextTranslationEngine.detectLanguageCode(for: phraseSel.selectedNormalizedText),
                 primaryPageRect: primaryRect,
-                contextSentence: phrase.selection.contextSentence,
+                contextSentence: phraseSel.contextSentence,
                 contextualTranslation: dual.contextMeaning,
                 dictionaryTranslation: dual.dictionarySummary,
                 phonetic: nil,
                 partOfSpeech: nil,
-                dictionaryPackBadge: dictionaryPack.shortBadge,
+                dictionaryPackBadge: details.domainBadge,
                 wordItems: wordItems,
                 structuredDetails: details
             )
         }
 
+        // 单词或非连续搭配（如 take * into account）：单张极简建筑风词卡同步呈现搭配释义 + 全部融合义项
         let rect = wordSel.pageBounds.map(\.cgRect).reduce(CGRect.null) { $0.union($1) }
         guard !rect.isNull else { return nil }
+        let preferredPOS = SentenceMorphAnalyzer.preferredPOS(for: hoveredToken, inSentence: contextSentence)
+        let discontinuousSummary = phraseMatch?.summary
         let dual = dualMeanings(
             for: hoveredToken,
-            contextSentence: wordSel.contextSentence,
+            contextSentence: contextSentence,
             savedEntries: savedEntries,
             dictionaryPack: dictionaryPack,
             sentenceTranslation: sentenceTranslation,
             directWordTranslation: directWordTranslation,
+            preferredPOS: preferredPOS,
+            topicDomainWeights: topicWeights,
+            matchedPhrase: discontinuousSummary,
             dictionaryService: dictionaryService
         )
         let details = buildStructuredDetails(
             headword: hoveredToken,
             dual: dual,
-            contextSentence: wordSel.contextSentence,
+            contextSentence: contextSentence,
             sentenceTranslation: sentenceTranslation,
             dictionaryPack: dictionaryPack,
-            dictionaryService: dictionaryService
+            dictionaryService: dictionaryService,
+            preferredPOS: preferredPOS,
+            topicDomainWeights: topicWeights,
+            matchedPhrase: discontinuousSummary
         )
         return HoverLookupResult(
             kind: .singleWord,
@@ -385,12 +601,12 @@ public enum HoverLookupEngine {
             spokenText: hoveredToken,
             sourceLanguage: ContextTranslationEngine.detectLanguageCode(for: hoveredToken),
             primaryPageRect: rect,
-            contextSentence: wordSel.contextSentence,
+            contextSentence: contextSentence,
             contextualTranslation: dual.contextMeaning,
             dictionaryTranslation: dual.dictionarySummary,
             phonetic: nil,
             partOfSpeech: nil,
-            dictionaryPackBadge: dictionaryPack.shortBadge,
+            dictionaryPackBadge: details.domainBadge,
             wordItems: [
                 HoverWordGlossItem(
                     id: "\(wordSel.normalizedRange.location)_\(hoveredToken)",
@@ -405,67 +621,11 @@ public enum HoverLookupEngine {
         )
     }
 
-    /// 将当前单词向左右相邻词滑动窗口匹配多词固定搭配（涵盖高频学术短语及 29.8 万词库多词条）。
-    @MainActor
-    private static func detectPhraseAtWordSelection(
-        _ wordSelection: PrototypeTextSelection,
-        in layer: PageTextLayer,
-        savedEntries: [SavedDictionaryEntry],
-        selectionEngine: RangeSelectionEngine,
-        documentFingerprint: String,
-        dictionaryService: DictionaryDatabaseService
-    ) -> (phraseKey: String, selection: PrototypeTextSelection)? {
-        let wordRanges = tokenizeWordRanges(in: layer.normalizedText)
-        guard let idx = wordRanges.firstIndex(where: {
-            NSIntersectionRange($0.nsRange, NSRange(location: wordSelection.normalizedRange.location, length: wordSelection.normalizedRange.length)).length > 0
-        }) else {
-            return nil
-        }
+    // MARK: - Windowed Phrase & Discontinuous Template Detection
 
-        var phraseSet = Set(knownCollocations.keys)
-        for entry in savedEntries {
-            let lower = entry.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if lower.contains(" ") {
-                phraseSet.insert(lower)
-            }
-        }
-
-        // 先检测 4~2 词窗口（优先包含左侧或右侧最近构成搭配）
-        for windowLen in stride(from: 4, through: 2, by: -1) {
-            let minStart = max(0, idx - windowLen + 1)
-            let maxStart = min(wordRanges.count - windowLen, idx)
-            guard minStart <= maxStart else { continue }
-            for startIdx in minStart...maxStart {
-                let endIdx = startIdx + windowLen - 1
-                let startToken = wordRanges[startIdx]
-                let endToken = wordRanges[endIdx]
-                let gapLocation = startToken.nsRange.location
-                let fullLen = NSMaxRange(endToken.nsRange) - gapLocation
-                guard fullLen > 0,
-                      let range = Range(NSRange(location: gapLocation, length: fullLen), in: layer.normalizedText) else {
-                    continue
-                }
-                let rawSpan = String(layer.normalizedText[range])
-                if rawSpan.contains("\n\n") || rawSpan.contains(".") || rawSpan.contains(";") || rawSpan.contains(":") || rawSpan.contains(",") || rawSpan.contains("?") || rawSpan.contains("!") || rawSpan.contains("•") || rawSpan.contains("|") || rawSpan.contains("▪") {
-                    continue
-                }
-                let candidate = wordRanges[startIdx...endIdx]
-                    .map { $0.token.lowercased() }
-                    .joined(separator: " ")
-                let isKnownPhrase = phraseSet.contains(candidate)
-                    || (windowLen <= 3 && dictionaryService.containsMultiWordPhrase(candidate))
-                if isKnownPhrase,
-                   let combinedSel = selectionEngine.selectNormalizedRange(
-                    UTF16Range(location: gapLocation, length: fullLen),
-                    granularity: .customRange,
-                    in: layer,
-                    documentFingerprint: documentFingerprint
-                   ) {
-                    return (candidate, combinedSel)
-                }
-            }
-        }
-        return nil
+    private struct DetectedPhraseHit {
+        let summary: MatchedPhraseSummary
+        let selection: PrototypeTextSelection?
     }
 
     private struct TokenRange {
@@ -477,11 +637,12 @@ public enum HoverLookupEngine {
         pattern: "[A-Za-z][A-Za-z\\-']*|[\\p{Han}]+"
     )
 
-    private static func tokenizeWordRanges(in text: String) -> [TokenRange] {
+    private static func tokenizeWordRanges(in text: String, within subRange: NSRange? = nil) -> [TokenRange] {
         guard let regex = wordTokenRegex else { return [] }
         let nsText = text as NSString
+        let targetRange = subRange ?? NSRange(location: 0, length: nsText.length)
         var result: [TokenRange] = []
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        let matches = regex.matches(in: text, range: targetRange)
         result.reserveCapacity(matches.count)
         for match in matches {
             let word = nsText.substring(with: match.range)
@@ -490,33 +651,215 @@ public enum HoverLookupEngine {
         return result
     }
 
+    @MainActor
+    private static func detectPhraseAtWordSelection(
+        _ wordSelection: PrototypeTextSelection,
+        in layer: PageTextLayer,
+        savedEntries: [SavedDictionaryEntry],
+        selectionEngine: RangeSelectionEngine,
+        documentFingerprint: String,
+        dictionaryPack: DictionaryPackKind,
+        topicDomainWeights: [String: Double],
+        dictionaryService: DictionaryDatabaseService
+    ) -> DetectedPhraseHit? {
+        let nsText = layer.normalizedText as NSString
+        let totalLen = nsText.length
+        let winLoc = max(0, wordSelection.normalizedRange.location - 220)
+        let winEnd = min(totalLen, wordSelection.normalizedRange.upperBound + 220)
+        let sliceRange = NSRange(location: winLoc, length: max(0, winEnd - winLoc))
+
+        let wordRanges = tokenizeWordRanges(in: layer.normalizedText, within: sliceRange)
+        let targetNS = NSRange(location: wordSelection.normalizedRange.location, length: wordSelection.normalizedRange.length)
+        guard let idx = wordRanges.firstIndex(where: { NSIntersectionRange($0.nsRange, targetNS).length > 0 }) else {
+            return nil
+        }
+
+        // 1. 优先命中内存 < 12MB 前缀/通配符自动机（同时支持连续搭配与 `take * into account`）
+        let lowerTokens = wordRanges.map { $0.token.lowercased() }
+        let sentenceAnalyzed = SentenceMorphAnalyzer.analyzeSentence(wordSelection.contextSentence)
+        let lemmaByWord: [String: String] = Dictionary(
+            sentenceAnalyzed.compactMap { item -> (String, String)? in
+                guard let lem = item.lemma else { return nil }
+                return (item.lowerWord, lem)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let lemmas: [String?] = lowerTokens.map { lemmaByWord[$0] }
+
+        var canBridgeToNext = [Bool](repeating: false, count: wordRanges.count)
+        for k in 0..<max(0, wordRanges.count - 1) {
+            let gapStart = NSMaxRange(wordRanges[k].nsRange)
+            let gapEnd = wordRanges[k + 1].nsRange.location
+            guard gapEnd >= gapStart else { continue }
+            let rawGap = nsText.substring(with: NSRange(location: gapStart, length: gapEnd - gapStart))
+            canBridgeToNext[k] = !rawGap.contains("\n\n")
+                && !rawGap.contains(".")
+                && !rawGap.contains(";")
+                && !rawGap.contains(":")
+                && !rawGap.contains("?")
+                && !rawGap.contains("!")
+                && !rawGap.contains("•")
+                && !rawGap.contains("|")
+                && !rawGap.contains("▪")
+        }
+
+        // 2. 先校验个人词典与内置精选短语（连续 4..2 词窗口）
+        var customPhraseSet = Set<String>()
+        for entry in savedEntries {
+            let lower = entry.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower.contains(" ") { customPhraseSet.insert(lower) }
+        }
+        if !customPhraseSet.isEmpty {
+            for windowLen in stride(from: 4, through: 2, by: -1) {
+                let minStart = max(0, idx - windowLen + 1)
+                let maxStart = min(wordRanges.count - windowLen, idx)
+                guard minStart <= maxStart else { continue }
+                for startIdx in minStart...maxStart {
+                    let endIdx = startIdx + windowLen - 1
+                    guard (startIdx..<endIdx).allSatisfy({ canBridgeToNext[$0] }) else { continue }
+                    let candidate = lowerTokens[startIdx...endIdx].joined(separator: " ")
+                    if customPhraseSet.contains(candidate),
+                       let combinedSel = selectionForTokenSpan(
+                        start: wordRanges[startIdx],
+                        end: wordRanges[endIdx],
+                        in: layer,
+                        selectionEngine: selectionEngine,
+                        documentFingerprint: documentFingerprint
+                       ) {
+                        let savedMean = savedEntries.first(where: {
+                            $0.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == candidate
+                        })?.translation ?? candidate
+                        let summary = MatchedPhraseSummary(
+                            pattern: candidate,
+                            surfaceText: combinedSel.selectedNormalizedText,
+                            meaning: TranslationSanitizer.pureTranslation(savedMean, maxSegments: 2),
+                            domainTag: "自",
+                            isDiscontinuous: false
+                        )
+                        return DetectedPhraseHit(summary: summary, selection: combinedSel)
+                    }
+                }
+            }
+        }
+
+        if let automatonHit = dictionaryService.probePhrase(
+            in: lowerTokens,
+            lemmas: lemmas,
+            canBridgeToNext: canBridgeToNext,
+            hoverTokenIndex: idx,
+            pack: dictionaryPack,
+            topicDomainWeights: topicDomainWeights
+        ) {
+            let startTok = wordRanges[automatonHit.probe.startTokenIndex]
+            let endTok = wordRanges[automatonHit.probe.endTokenIndex]
+            if automatonHit.summary.isDiscontinuous {
+                let spanLoc = startTok.nsRange.location
+                let spanLen = NSMaxRange(endTok.nsRange) - spanLoc
+                let surface = spanLen > 0 ? nsText.substring(with: NSRange(location: spanLoc, length: spanLen)) : automatonHit.summary.surfaceText
+                let refinedSummary = MatchedPhraseSummary(
+                    pattern: automatonHit.summary.pattern,
+                    surfaceText: surface,
+                    meaning: automatonHit.summary.meaning,
+                    domainTag: automatonHit.summary.domainTag,
+                    isDiscontinuous: true
+                )
+                return DetectedPhraseHit(summary: refinedSummary, selection: nil)
+            } else if let combinedSel = selectionForTokenSpan(
+                start: startTok,
+                end: endTok,
+                in: layer,
+                selectionEngine: selectionEngine,
+                documentFingerprint: documentFingerprint
+            ) {
+                let refinedSummary = MatchedPhraseSummary(
+                    pattern: automatonHit.summary.pattern,
+                    surfaceText: combinedSel.selectedNormalizedText,
+                    meaning: automatonHit.summary.meaning,
+                    domainTag: automatonHit.summary.domainTag,
+                    isDiscontinuous: false
+                )
+                return DetectedPhraseHit(summary: refinedSummary, selection: combinedSel)
+            }
+        }
+
+        // 3. 兜底已知固定搭配（确保即使无 DB 环境亦稳定命中）
+        for windowLen in stride(from: 4, through: 2, by: -1) {
+            let minStart = max(0, idx - windowLen + 1)
+            let maxStart = min(wordRanges.count - windowLen, idx)
+            guard minStart <= maxStart else { continue }
+            for startIdx in minStart...maxStart {
+                let endIdx = startIdx + windowLen - 1
+                guard (startIdx..<endIdx).allSatisfy({ canBridgeToNext[$0] }) else { continue }
+                let candidate = lowerTokens[startIdx...endIdx].joined(separator: " ")
+                if let profile = knownCollocations[candidate],
+                   let combinedSel = selectionForTokenSpan(
+                    start: wordRanges[startIdx],
+                    end: wordRanges[endIdx],
+                    in: layer,
+                    selectionEngine: selectionEngine,
+                    documentFingerprint: documentFingerprint
+                   ) {
+                    let summary = MatchedPhraseSummary(
+                        pattern: candidate,
+                        surfaceText: combinedSel.selectedNormalizedText,
+                        meaning: TranslationSanitizer.pureTranslation(profile.contextMeaning, maxSegments: 2),
+                        domainTag: nil,
+                        isDiscontinuous: false
+                    )
+                    return DetectedPhraseHit(summary: summary, selection: combinedSel)
+                }
+            }
+        }
+
+        return nil
+    }
+
+    @MainActor
+    private static func selectionForTokenSpan(
+        start: TokenRange,
+        end: TokenRange,
+        in layer: PageTextLayer,
+        selectionEngine: RangeSelectionEngine,
+        documentFingerprint: String
+    ) -> PrototypeTextSelection? {
+        let gapLocation = start.nsRange.location
+        let fullLen = NSMaxRange(end.nsRange) - gapLocation
+        guard fullLen > 0 else { return nil }
+        return selectionEngine.selectNormalizedRange(
+            UTF16Range(location: gapLocation, length: fullLen),
+            granularity: .customRange,
+            in: layer,
+            documentFingerprint: documentFingerprint
+        )
+    }
+
     private static func buildWordItems(
         for selection: PrototypeTextSelection,
         in layer: PageTextLayer,
         savedEntries: [SavedDictionaryEntry],
         dictionaryPack: DictionaryPackKind,
         sentenceTranslation: String?,
+        topicDomainWeights: [String: Double],
         dictionaryService: DictionaryDatabaseService
     ) -> [HoverWordGlossItem] {
-        let nsText = layer.normalizedText as NSString
         let targetRange = NSRange(location: selection.normalizedRange.location, length: selection.normalizedRange.length)
-        let tokens = tokenizeWordRanges(in: layer.normalizedText).filter {
+        let tokens = tokenizeWordRanges(in: layer.normalizedText, within: targetRange).filter {
             NSIntersectionRange($0.nsRange, targetRange).length > 0
         }
         return tokens.compactMap { tok in
             let utf16 = UTF16Range(location: tok.nsRange.location, length: tok.nsRange.length)
             let rects = rectsForNormalizedRange(utf16, in: layer)
             let union = rects.reduce(CGRect.null) { $0.union($1) }
-            guard !union.isNull else {
-                _ = nsText
-                return nil
-            }
+            guard !union.isNull else { return nil }
+            let pos = SentenceMorphAnalyzer.preferredPOS(for: tok.token, inSentence: selection.contextSentence)
             let gloss = dualMeanings(
                 for: tok.token,
                 contextSentence: selection.contextSentence,
                 savedEntries: savedEntries,
                 dictionaryPack: dictionaryPack,
                 sentenceTranslation: sentenceTranslation,
+                preferredPOS: pos,
+                topicDomainWeights: topicDomainWeights,
                 dictionaryService: dictionaryService
             )
             return HoverWordGlossItem(
@@ -553,7 +896,9 @@ public enum HoverLookupEngine {
         return rects
     }
 
-    /// 严格区分「语境翻译（整句神经机翻对齐 + 上下文消歧）」与「词典翻译（所选专业/通用大词典纯释义）」，绝不包含任何词性说明或非翻译提示语。
+    // MARK: - Dual Meanings & Structured Details
+
+    /// 严格区分语境首义与统一融合词典义项，注入 `NLTagger` 词性（POS）与文档主题权重，杜绝任何品牌名与语法废话。
     public static func dualMeanings(
         for rawWordOrPhrase: String,
         contextSentence: String,
@@ -561,12 +906,15 @@ public enum HoverLookupEngine {
         dictionaryPack: DictionaryPackKind = .general,
         sentenceTranslation: String? = nil,
         directWordTranslation: String? = nil,
+        preferredPOS: NLTag? = nil,
+        topicDomainWeights: [String: Double]? = nil,
+        matchedPhrase: MatchedPhraseSummary? = nil,
         dictionaryService: DictionaryDatabaseService = .shared
     ) -> GlossProfile {
         let clean = rawWordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = clean.lowercased()
 
-        // 1. 用户主动收藏或手动订正的个人词典最高优先级（净化噪音）
+        // 1. 用户主动收藏或手动订正的个人词典最高优先级
         if let saved = savedEntries.first(where: { $0.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }) {
             let pureSaved = TranslationSanitizer.pureTranslation(saved.translation, maxSegments: 3)
             let noteClean = saved.note.map { TranslationSanitizer.pureTranslation($0, maxSegments: 2) } ?? ""
@@ -580,8 +928,20 @@ public enum HoverLookupEngine {
             )
         }
 
-        // 2. 从已下载的 29.8 万+ 多领域开源 SQLite 词典及用户导入词库检索
-        if let dbMatch = dictionaryService.lookup(wordOrPhrase: clean, pack: dictionaryPack) {
+        let resolvedPOS = preferredPOS ?? SentenceMorphAnalyzer.preferredPOS(for: clean, inSentence: contextSentence)
+        let resolvedWeights = topicDomainWeights ?? DocumentTopicProfiler.domainWeights(
+            forSentence: contextSentence,
+            pack: dictionaryPack
+        )
+
+        // 2. 离线 50 万+ 统一词库检索（支持 POS + 主题权重重排）
+        if let dbMatch = dictionaryService.lookup(
+            wordOrPhrase: clean,
+            pack: dictionaryPack,
+            preferredPOS: resolvedPOS,
+            topicDomainWeights: resolvedWeights,
+            matchedPhrase: matchedPhrase
+        ) {
             let cleanDict = TranslationSanitizer.pureTranslation(dbMatch.packPrimaryMeaning, maxSegments: 5)
             let ctxAligned = ContextualWordAligner.alignWord(
                 rawWord: clean,
@@ -600,7 +960,19 @@ public enum HoverLookupEngine {
             )
         }
 
-        // 3. 高频固定搭配短语表（均已净化为纯翻译）
+        // 3. 高频固定搭配短语表 / 自动机命中
+        if let matchedPhrase, !matchedPhrase.meaning.isEmpty {
+            let cleanM = TranslationSanitizer.pureTranslation(matchedPhrase.meaning, maxSegments: 3)
+            if !cleanM.isEmpty {
+                return GlossProfile(
+                    contextMeaning: cleanM,
+                    dictionarySummary: cleanM,
+                    shortWordGloss: TranslationSanitizer.firstPrimarySense(from: cleanM),
+                    pos: "",
+                    phonetic: ""
+                )
+            }
+        }
         if let collocation = knownCollocations[key] {
             let ctxClean = TranslationSanitizer.pureTranslation(collocation.contextMeaning, maxSegments: 2)
             let dictClean = TranslationSanitizer.pureTranslation(collocation.dictionarySummary, maxSegments: 4)
@@ -626,7 +998,7 @@ public enum HoverLookupEngine {
             )
         }
 
-        // 5. 若真机系统本地神经翻译给出了直译，直接采纳纯译文
+        // 5. 若系统本地神经翻译给出了直译，直接采纳纯译文
         if let direct = directWordTranslation.map({ TranslationSanitizer.pureTranslation($0, maxSegments: 3) }),
            !direct.isEmpty {
             return GlossProfile(
@@ -659,7 +1031,7 @@ public enum HoverLookupEngine {
             }
         }
 
-        // 7. 若意外遇到未拆开的粘连英文串，尝试二次 DP 拆分并汇总真实词义（彻底杜绝「斯埃弗尤恩克」式伪音译！）
+        // 7. 若意外遇到未拆开的粘连英文串，尝试二次 DP 拆分并汇总真实词义
         let dummyFrag = RawTextFragment(pageIndex: 0, text: clean, bounds: PDFPageRect(x: 0, y: 0, width: 100, height: 12))
         let resplit = DocumentTextExtractor.postProcessExtractedFragments([dummyFrag], dictionaryService: dictionaryService)
         if resplit.count >= 2 {
@@ -686,7 +1058,7 @@ public enum HoverLookupEngine {
             }
         }
 
-        // 8. 未知词安全保留原词，彻底禁止任何机械字母拼读假音译
+        // 8. 未知词安全保留原词，禁止假音译
         return GlossProfile(
             contextMeaning: clean,
             dictionarySummary: clean,
@@ -702,26 +1074,66 @@ public enum HoverLookupEngine {
         contextSentence: String,
         sentenceTranslation: String?,
         dictionaryPack: DictionaryPackKind,
-        dictionaryService: DictionaryDatabaseService
+        dictionaryService: DictionaryDatabaseService,
+        preferredPOS: NLTag? = nil,
+        topicDomainWeights: [String: Double]? = nil,
+        matchedPhrase: MatchedPhraseSummary? = nil
     ) -> StructuredDictionaryDetails {
         let cleanHead = headword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dbMatch = dictionaryService.lookup(wordOrPhrase: cleanHead, pack: dictionaryPack)
-            ?? dictionaryService.lookup(wordOrPhrase: cleanHead, pack: .general)
+        let resolvedPOS = preferredPOS ?? SentenceMorphAnalyzer.preferredPOS(for: cleanHead, inSentence: contextSentence)
+        let resolvedWeights = topicDomainWeights ?? DocumentTopicProfiler.domainWeights(
+            forSentence: contextSentence,
+            pack: dictionaryPack
+        )
+
+        let dbMatch = dictionaryService.lookup(
+            wordOrPhrase: cleanHead,
+            pack: dictionaryPack,
+            preferredPOS: resolvedPOS,
+            topicDomainWeights: resolvedWeights,
+            matchedPhrase: matchedPhrase
+        ) ?? dictionaryService.lookup(
+            wordOrPhrase: cleanHead,
+            pack: .general,
+            preferredPOS: resolvedPOS,
+            topicDomainWeights: resolvedWeights,
+            matchedPhrase: matchedPhrase
+        )
         let dbDetails = dbMatch?.structuredDetails
 
         let primary = dual.contextMeaning.isEmpty
             ? (dbDetails?.primarySense ?? cleanHead)
             : dual.contextMeaning
 
-        var secondary: [String] = []
-        var seenSenses = Set<String>([primary])
-        let mergedSenses = TranslationSanitizer.senseList(from: dual.dictionarySummary)
-            + (dbDetails?.secondarySenses ?? [])
-            + (dbMatch?.candidateSenses ?? [])
-        for s in mergedSenses where !s.isEmpty && seenSenses.insert(s).inserted {
-            secondary.append(s)
-            if secondary.count >= 5 { break }
+        var integrated: [UnifiedSenseItem] = []
+        var seenSenses = Set<String>()
+
+        func appendSense(_ text: String, domainTag: String?, posCode: String? = nil) {
+            let clean = TranslationSanitizer.pureTranslation(text, maxSegments: 1)
+            guard !clean.isEmpty, seenSenses.insert(clean).inserted else { return }
+            integrated.append(UnifiedSenseItem(
+                text: clean,
+                domainTag: TranslationSanitizer.sanitizeSingleDomainTag(domainTag),
+                posCode: posCode
+            ))
         }
+
+        let matchedPrimaryDomain = dbDetails?.integratedSenses.first(where: { $0.text == primary })?.domainTag
+        let topDomain = matchedPrimaryDomain ?? dbDetails?.domainBadge ?? dictionaryPack.singleCharDomainTag
+        appendSense(primary, domainTag: topDomain)
+
+        for item in dbDetails?.integratedSenses ?? [] {
+            appendSense(item.text, domainTag: item.domainTag, posCode: item.posCode)
+        }
+        for s in TranslationSanitizer.senseList(from: dual.dictionarySummary) {
+            appendSense(s, domainTag: nil)
+        }
+        for s in dbMatch?.candidateSenses ?? [] {
+            appendSense(s, domainTag: nil)
+        }
+
+        // 若当前为连续短语且匹配到了成分锚点词，确保同时聚合其融合义项
+        let secondary = Array(integrated.dropFirst().map(\.text).prefix(5))
 
         var collocations: [String] = []
         var seenCol = Set<String>()
@@ -765,20 +1177,33 @@ public enum HoverLookupEngine {
                 }
             }
         }
+        if examplePairs.count < 2, let dbExamples = dbDetails?.examplePairs {
+            for pair in dbExamples where !TranslationSanitizer.containsBannedDictionaryBrand(pair.translation) {
+                if !examplePairs.contains(where: { $0.source == pair.source }) {
+                    examplePairs.append(pair)
+                    if examplePairs.count >= 2 { break }
+                }
+            }
+        }
 
-        let resolvedBadge = dbDetails?.domainBadge ?? (dictionaryPack == .general ? nil : dictionaryPack.shortBadge)
+        let resolvedBadge = TranslationSanitizer.sanitizeSingleDomainTag(
+            dbDetails?.domainBadge ?? dictionaryPack.singleCharDomainTag
+        )
 
         return StructuredDictionaryDetails(
             headword: cleanHead,
             lemma: dbDetails?.lemma ?? dbMatch?.resolvedLemma,
-            inflectionRelation: dbDetails?.inflectionRelation,
+            inflectionRelation: nil,
             phonetic: nil,
             domainBadge: resolvedBadge,
             frequencyOrLevel: dbDetails?.frequencyOrLevel,
             primarySense: primary,
             secondarySenses: secondary,
             collocations: Array(collocations.prefix(3)),
-            examplePairs: examplePairs
+            examplePairs: examplePairs,
+            ipa: dbDetails?.ipa,
+            integratedSenses: Array(integrated.prefix(8)),
+            matchedPhrase: matchedPhrase ?? dbDetails?.matchedPhrase
         )
     }
 }

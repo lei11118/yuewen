@@ -1,10 +1,9 @@
 import SwiftUI
 
-/// 跃文 R2/R5 · Apple Pencil 悬停释义双色索引卡浮窗组：
-/// - 延续「深墨绿 `#112F23` × 暖杏纸 `#FCF4E6` × 橙棕 `#E67E37`」双色词汇索引卡美学；
-/// - 单词模式：正上方双叠自适应索引卡（语境释义卡 + 结构化词典索引卡），支持按需展开「搭配与例句」及一键「摘录收藏」；
-/// - 词组模式：逐词上方紧凑词汇卡 + 统领语境与搭配总览卡；
-/// - 克制留白、信息多而不杂，无数据时绝不留空盒子。
+/// 跃文 M2 · 去词典化极简建筑风统一词卡浮窗：
+/// - 彻底剔除词典品牌来源（牛津/柯林斯/朗文/韦氏）、多词库 Tab 噪声与词性废话；
+/// - 单词/非连续短语动词模式：收敛为单张极简建筑索引卡，同时呈现匹配短语释义（如 `take … into account`）与全部融合义项，最多附单字领域微标（`医`/`法`/`数`/`金`/`俚`/`口`）；
+/// - 连续词组模式：逐词上方轻锚点 + 单张统领融合词卡，并完整保留既有 UI 测试无障碍标识符。
 public struct HoverTranslationPopupsView: View {
     public let lookup: HoverLookupResult
     public let primaryScreenRect: CGRect
@@ -44,6 +43,22 @@ public struct HoverTranslationPopupsView: View {
         return !details.collocations.isEmpty || !details.examplePairs.isEmpty
     }
 
+    private var singleCardDomainTag: String? {
+        TranslationSanitizer.sanitizeSingleDomainTag(details?.domainBadge ?? lookup.dictionaryPackBadge)
+    }
+
+    private var integratedSenseItems: [UnifiedSenseItem] {
+        if let details {
+            let items = details.effectiveIntegratedSenses
+            if !items.isEmpty {
+                return Array(items.prefix(6))
+            }
+        }
+        return TranslationSanitizer.senseList(from: lookup.dictionaryTranslation)
+            .prefix(6)
+            .map { UnifiedSenseItem(text: $0) }
+    }
+
     public var body: some View {
         GeometryReader { geo in
             let safeW = geo.size.width
@@ -63,44 +78,51 @@ public struct HoverTranslationPopupsView: View {
         .accessibilityIdentifier("hover.popupContainer")
     }
 
-    // MARK: - 单词上下双窗（双色词汇索引卡）
+    // MARK: - 单张极简建筑风统一词卡
 
     @ViewBuilder
     private func singleWordLayout(safeW: CGFloat, safeH: CGFloat) -> some View {
-        let metaLineText = [
-            details?.headword,
-            details?.inflectionRelation ?? details?.lemma,
-            details?.domainBadge,
-            details?.frequencyOrLevel
-        ]
-        .compactMap { $0 }
-        .joined(separator: " ")
-        let baseContextWidth = max(
-            adaptiveWidth(for: lookup.contextualTranslation + " " + (details?.headword ?? ""), minW: 268, maxW: 360),
-            adaptiveWidth(for: metaLineText, minW: 268, maxW: 360)
-        )
-        let baseDictWidth = adaptiveWidth(for: lookup.dictionaryTranslation, minW: 268, maxW: 360)
-        let expandedTargetWidth: CGFloat = isExtrasExpanded ? 360 : max(baseContextWidth, baseDictWidth)
-        let availableSafeWidth = max(268, safeW - 24)
-        let stackWidth = min(availableSafeWidth, max(268, expandedTargetWidth))
+        let headText = details?.headword ?? lookup.spokenText
+        let primaryText = primaryContextualSense
+        let sensesText = integratedSenseItems.map(\.text).joined(separator: " ")
+        let phraseText = details?.matchedPhrase.map { "\($0.pattern) \($0.meaning)" } ?? ""
+        let headerWidth = adaptiveWidth(for: headText + "    " + (details?.ipa ?? ""), minW: 282, maxW: 368)
+        let contentWidth = adaptiveWidth(for: primaryText + " " + sensesText + " " + phraseText, minW: 282, maxW: 368)
+        let expandedTargetWidth: CGFloat = isExtrasExpanded ? 368 : max(headerWidth, contentWidth)
+        let availableSafeWidth = max(282, safeW - 24)
+        let cardWidth = min(availableSafeWidth, max(282, expandedTargetWidth))
 
         let leftX = alignedAnchorLeft(
             targetRect: primaryScreenRect,
-            boxWidth: stackWidth,
+            boxWidth: cardWidth,
             safeWidth: safeW
         )
-        let canPlaceAbove = primaryScreenRect.minY > (isExtrasExpanded ? 248 : 168)
+        let canPlaceAbove = primaryScreenRect.minY > (isExtrasExpanded ? 268 : 190)
 
-        VStack(alignment: .leading, spacing: 6) {
-            contextPopupCard(maxWidth: stackWidth)
+        VStack(alignment: .leading, spacing: 7) {
+            unifiedContextHeaderAndPrimary(maxWidth: cardWidth)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.contextPopup")
 
-            dictionaryPopupCard(maxWidth: stackWidth)
+            SwissRule(axis: .horizontal, weight: 0.7, color: YuewenTheme.Colors.hairlineBorder)
+
+            unifiedIntegratedSensesBlock(maxWidth: cardWidth)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hover.dictionaryPopup")
         }
-        .frame(width: stackWidth, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(width: cardWidth, alignment: .leading)
+        .background(
+            YuewenIndexCardSurface(
+                cornerRadius: YuewenMath.fib8,
+                accentTint: YuewenAtelierTokens.vermilionAmber
+            )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onOpenSelectionDetail()
+        }
         .frame(
             height: canPlaceAbove ? max(92, primaryScreenRect.minY - 8) : max(92, safeH - primaryScreenRect.maxY - 8),
             alignment: canPlaceAbove ? .bottomLeading : .topLeading
@@ -112,7 +134,7 @@ public struct HoverTranslationPopupsView: View {
         ))
     }
 
-    // MARK: - 词组多窗协同（逐词小窗 + 统领语境大窗）
+    // MARK: - 词组多窗协同（逐词锚点小窗 + 统领融合词卡）
 
     @ViewBuilder
     private func phraseLayout(safeW: CGFloat, safeH: CGFloat) -> some View {
@@ -130,7 +152,12 @@ public struct HoverTranslationPopupsView: View {
         let miniRowMidY = canPlaceAbove ? (minTopY - 30) : min(safeH - 156, maxBotY + 30)
         let miniSpanLeft = resolvedMiniPopups.map { $0.centerX - $0.width * 0.5 }.min() ?? spanAnchor.minX
         let miniSpanRight = resolvedMiniPopups.map { $0.centerX + $0.width * 0.5 }.max() ?? spanAnchor.maxX
-        let miniUnionRect = CGRect(x: miniSpanLeft, y: minTopY, width: max(80, miniSpanRight - miniSpanLeft), height: max(12, spanAnchor.height))
+        let miniUnionRect = CGRect(
+            x: miniSpanLeft,
+            y: minTopY,
+            width: max(80, miniSpanRight - miniSpanLeft),
+            height: max(12, spanAnchor.height)
+        )
 
         let minLargeW = max(308, min(344, miniUnionRect.width + 24))
         let maxLargeW = max(minLargeW, min(416, safeW - 28))
@@ -177,38 +204,24 @@ public struct HoverTranslationPopupsView: View {
                         .font(YuewenFonts.displaySerif(size: 14.5, bold: true))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.88)
-                        .layoutPriority(1)
+                        .minimumScaleFactor(0.86)
+                        .layoutPriority(0)
+                    if let tag = singleCardDomainTag {
+                        domainMiniBadge(tag)
+                    }
                     Spacer(minLength: 4)
                     saveDictionaryPill
                     speakButtonPill
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text("语境释义")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        if let badge = details?.domainBadge ?? lookup.dictionaryPackBadge, !badge.isEmpty {
-                            microTagPill(badge, tint: YuewenTheme.Colors.botanicalEmerald)
-                        }
-                        if let level = details?.frequencyOrLevel, !level.isEmpty {
-                            microTagPill(level, tint: YuewenAtelierTokens.vermilionAmber)
-                        }
-                    }
-                    Text(TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3))
-                        .font(YuewenFonts.humanistUI(size: 14, weight: .semibold))
-                        .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(primaryContextualSense)
+                    .font(YuewenFonts.humanistUI(size: 14.5, weight: .semibold))
+                    .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                if let details, !details.secondarySenses.isEmpty {
-                    Text("词典 · \(details.secondarySenses.prefix(2).joined(separator: "；"))")
-                        .font(.caption)
-                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                        .lineLimit(2)
+                if !integratedSenseItems.isEmpty {
+                    SwissRule(axis: .horizontal, weight: 0.65, color: YuewenTheme.Colors.hairlineBorder)
+                    integratedSenseRows(items: integratedSenseItems)
                 }
 
                 if hasExpandableExtras {
@@ -241,125 +254,120 @@ public struct HoverTranslationPopupsView: View {
         ))
     }
 
-    // MARK: - 单词双色索引卡卡片
+    // MARK: - 统一词卡内部结构区块
 
-    @ViewBuilder
-    private func contextPopupCard(maxWidth: CGFloat) -> some View {
-        let primaryText = details?.primarySense.isEmpty == false
+    private var primaryContextualSense: String {
+        let candidate = details?.primarySense.isEmpty == false
             ? (details?.primarySense ?? "")
             : TranslationSanitizer.pureTranslation(lookup.contextualTranslation, maxSegments: 3)
-        let domainBadge = details?.domainBadge?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let levelBadge = details?.frequencyOrLevel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasDomain = (domainBadge?.isEmpty == false)
-        let hasLevel = (levelBadge?.isEmpty == false)
+        let cleaned = TranslationSanitizer.pureTranslation(candidate, maxSegments: 3)
+        return cleaned.isEmpty ? lookup.spokenText : cleaned
+    }
+
+    @ViewBuilder
+    private func unifiedContextHeaderAndPrimary(maxWidth _: CGFloat) -> some View {
+        let headword = details?.headword ?? lookup.spokenText
+        let ipaText = details?.ipa?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Text("语境释义")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+            HStack(alignment: .center, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(headword)
+                        .font(YuewenFonts.displaySerif(size: 15, bold: true))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+
+                    if let ipa = ipaText, !ipa.isEmpty {
+                        Text(ipa)
+                            .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+
+                    if let lemma = details?.lemma,
+                       !lemma.isEmpty,
+                       lemma.caseInsensitiveCompare(headword) != .orderedSame {
+                        Text("← \(lemma)")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                            .lineLimit(1)
+                    }
+
+                    if let tag = singleCardDomainTag {
+                        domainMiniBadge(tag)
+                    }
+                }
+                .layoutPriority(0)
 
                 Spacer(minLength: 4)
-                saveDictionaryPill
-                speakButtonPill
-            }
 
-            if let details {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(details.headword)
-                            .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        if let inflection = details.inflectionRelation, !inflection.isEmpty {
-                            Text(inflection)
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        } else if let lemma = details.lemma, !lemma.isEmpty, lemma.caseInsensitiveCompare(details.headword) != .orderedSame {
-                            Text("← \(lemma)")
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                    }
-                    .layoutPriority(1)
-
-                    if hasDomain || hasLevel {
-                        Spacer(minLength: 4)
-                        HStack(spacing: 4) {
-                            if let domain = domainBadge, !domain.isEmpty {
-                                microTagPill(domain, tint: YuewenTheme.Colors.botanicalEmerald)
-                            }
-                            if let level = levelBadge, !level.isEmpty {
-                                microTagPill(level, tint: YuewenAtelierTokens.vermilionAmber)
-                            }
-                        }
-                    }
-                }
-            } else if hasDomain || hasLevel {
                 HStack(spacing: 4) {
-                    if let domain = domainBadge, !domain.isEmpty {
-                        microTagPill(domain, tint: YuewenTheme.Colors.botanicalEmerald)
-                    }
-                    if let level = levelBadge, !level.isEmpty {
-                        microTagPill(level, tint: YuewenAtelierTokens.vermilionAmber)
-                    }
+                    saveDictionaryPill
+                    speakButtonPill
                 }
+                .layoutPriority(2)
             }
 
-            Text(primaryText)
+            if let phrase = details?.matchedPhrase, !phrase.meaning.isEmpty {
+                matchedPhraseBanner(phrase)
+            }
+
+            Text(primaryContextualSense)
                 .font(YuewenFonts.humanistUI(size: 14.5, weight: .semibold))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(width: maxWidth, alignment: .leading)
-        .background(
-            YuewenIndexCardSurface(
-                cornerRadius: YuewenMath.fib8,
-                accentTint: YuewenAtelierTokens.vermilionAmber
-            )
-        )
-        .onTapGesture {
-            onOpenSelectionDetail()
-        }
     }
 
     @ViewBuilder
-    private func dictionaryPopupCard(maxWidth: CGFloat) -> some View {
-        let secondaryList = Array((details?.secondarySenses ?? []).prefix(2))
-        let fallbackDictText = TranslationSanitizer.pureTranslation(lookup.dictionaryTranslation, maxSegments: 4)
-        let sensesDisplay: String = {
-            if !secondaryList.isEmpty {
-                return secondaryList.enumerated()
-                    .map { idx, text in "\(idx == 0 ? "①" : "②") \(text)" }
-                    .joined(separator: "  ")
+    private func matchedPhraseBanner(_ phrase: MatchedPhraseSummary) -> some View {
+        let displayPattern = phrase.pattern.replacingOccurrences(of: "*", with: "…")
+        let cleanMeaning = TranslationSanitizer.pureTranslation(phrase.meaning, maxSegments: 2)
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(displayPattern)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                .lineLimit(1)
+
+            if let dTag = TranslationSanitizer.sanitizeSingleDomainTag(phrase.domainTag) {
+                domainMiniBadge(dTag)
             }
-            return fallbackDictText
-        }()
 
+            Text(cleanMeaning)
+                .font(YuewenFonts.humanistUI(size: 12.5, weight: .semibold))
+                .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(YuewenAtelierTokens.vermilionAmber.opacity(0.09)))
+        .overlay(shape.strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.28), lineWidth: 0.6))
+    }
+
+    @ViewBuilder
+    private func unifiedIntegratedSensesBlock(maxWidth _: CGFloat) -> some View {
+        let items = integratedSenseItems
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text("词典索引")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                if let badge = lookup.dictionaryPackBadge, !badge.isEmpty {
-                    microTagPill(badge, tint: YuewenTheme.Colors.botanicalEmerald)
+            if !items.isEmpty {
+                integratedSenseRows(items: items)
+            } else {
+                let fallback = TranslationSanitizer.pureTranslation(lookup.dictionaryTranslation, maxSegments: 4)
+                if !fallback.isEmpty {
+                    Text(fallback)
+                        .font(YuewenFonts.humanistUI(size: 12.5, weight: .medium))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            }
 
-                Spacer(minLength: 4)
-
-                if hasExpandableExtras {
+            if hasExpandableExtras {
+                HStack {
+                    Spacer(minLength: 0)
                     Button {
                         withAnimation(YuewenMotion.snappyTap) {
                             isExtrasExpanded.toggle()
@@ -382,30 +390,45 @@ public struct HoverTranslationPopupsView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("hover.expandExtrasBtn")
                 }
-            }
 
-            if !sensesDisplay.isEmpty {
-                Text(sensesDisplay)
-                    .font(YuewenFonts.humanistUI(size: 12.5, weight: .medium))
-                    .foregroundStyle(YuewenTheme.Colors.primaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if isExtrasExpanded && hasExpandableExtras {
-                extrasExpandedBody
+                if isExtrasExpanded {
+                    extrasExpandedBody
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(width: maxWidth, alignment: .leading)
-        .background(
-            YuewenIndexCardSurface(
-                cornerRadius: YuewenMath.fib8,
-                accentTint: YuewenTheme.Colors.botanicalEmerald
-            )
-        )
-        .onTapGesture {
-            onOpenSelectionDetail()
+    }
+
+    @ViewBuilder
+    private func integratedSenseRows(items: [UnifiedSenseItem]) -> some View {
+        let indexed = Array(items.prefix(5).enumerated())
+        VStack(alignment: .leading, spacing: 3.5) {
+            ForEach(indexed, id: \.offset) { idx, item in
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(circledNumeral(idx + 1))
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(idx == 0 ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.secondaryText)
+
+                    if let tag = TranslationSanitizer.sanitizeSingleDomainTag(item.domainTag) {
+                        domainMiniBadge(tag)
+                    }
+
+                    Text(TranslationSanitizer.pureTranslation(item.text, maxSegments: 2))
+                        .font(YuewenFonts.humanistUI(size: 12.5, weight: idx == 0 ? .medium : .regular))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText.opacity(idx == 0 ? 0.95 : 0.84))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func circledNumeral(_ index: Int) -> String {
+        switch index {
+        case 1: return "①"
+        case 2: return "②"
+        case 3: return "③"
+        case 4: return "④"
+        case 5: return "⑤"
+        default: return "·"
         }
     }
 
@@ -477,17 +500,20 @@ public struct HoverTranslationPopupsView: View {
         }
     }
 
-    private func microTagPill(_ text: String, tint: Color) -> some View {
-        let shape = YuewenAtelierTokens.chamferShape(topLeading: 0, topTrailing: 4, bottomTrailing: 0, bottomLeading: 2.5)
-        return Text(text)
-            .font(.system(size: 9.5, weight: .semibold))
+    /// 极简单字领域微标（仅允许 `医`/`法`/`数`/`金`/`俚`/`口` 等单字徽标）。
+    private func domainMiniBadge(_ tag: String) -> some View {
+        let singleChar = String(tag.prefix(1))
+        let tint = YuewenTheme.Colors.botanicalEmerald
+        let shape = YuewenAtelierTokens.chamferShape(topLeading: 0, topTrailing: 3.5, bottomTrailing: 0, bottomLeading: 2)
+        return Text(singleChar)
+            .font(.system(size: 9.5, weight: .bold))
             .foregroundStyle(tint)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 5.5)
-            .padding(.vertical, 1.5)
-            .background(shape.fill(tint.opacity(0.12)))
-            .overlay(shape.strokeBorder(tint.opacity(0.32), lineWidth: 0.6))
+            .padding(.horizontal, 4.5)
+            .padding(.vertical, 1)
+            .background(shape.fill(tint.opacity(0.14)))
+            .overlay(shape.strokeBorder(tint.opacity(0.36), lineWidth: 0.6))
     }
 
     private var saveDictionaryPill: some View {
@@ -511,7 +537,7 @@ public struct HoverTranslationPopupsView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(didBookmarkCurrent ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.botanicalEmerald)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6.5)
             .padding(.vertical, 4)
             .background(
                 shape
@@ -533,13 +559,13 @@ public struct HoverTranslationPopupsView: View {
             HStack(spacing: 3) {
                 Image(systemName: isSpeakingSame ? "speaker.wave.3.fill" : "speaker.wave.2")
                     .font(.caption2.weight(.semibold))
-                Text("轻捏朗读")
+                Text("朗读")
                     .font(.caption2.weight(.medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isSpeakingSame ? YuewenTheme.Colors.deskBackground : YuewenTheme.Colors.sunflowerGold)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 4)
             .background(
                 shape

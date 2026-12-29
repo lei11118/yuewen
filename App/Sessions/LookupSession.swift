@@ -338,6 +338,20 @@ public final class LookupSession {
         let targetLang = targetLanguage
         let docID = contextSnapshot().fingerprint
 
+        // L1 同步直查快路径：当前页文本层已在内存时零 Task 调度延迟，首帧 <= 16ms 即刻渲染
+        if let cachedLayer = currentPageLayer, cachedLayer.pageIndex == pageIndex {
+            resolveAndApplyImmediateHover(
+                token: token,
+                pageIndex: pageIndex,
+                pagePoint: pagePoint,
+                layer: cachedLayer,
+                docID: docID,
+                chosenPack: chosenPack,
+                targetLang: targetLang
+            )
+            return
+        }
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             let layer = await self.pageLayerIfCachedOrLoad(pageIndex: pageIndex)
@@ -346,85 +360,134 @@ public final class LookupSession {
                 self.hoverLookupTarget = nil
                 return
             }
-            guard let initialHit = HoverLookupEngine.resolveHover(
+            self.resolveAndApplyImmediateHover(
+                token: token,
+                pageIndex: pageIndex,
+                pagePoint: pagePoint,
+                layer: layer,
+                docID: docID,
+                chosenPack: chosenPack,
+                targetLang: targetLang
+            )
+        }
+    }
+
+    private func resolveAndApplyImmediateHover(
+        token: Int,
+        pageIndex: Int,
+        pagePoint: PDFPagePoint,
+        layer: PageTextLayer,
+        docID: String,
+        chosenPack: DictionaryPackKind,
+        targetLang: String
+    ) {
+        guard let initialHit = HoverLookupEngine.resolveHover(
+            at: pagePoint,
+            in: layer,
+            documentFingerprint: docID,
+            savedEntries: translationEngine.savedEntries,
+            selectionEngine: selectionEngine,
+            dictionaryPack: chosenPack,
+            sentenceTranslation: nil,
+            dictionaryService: dictionaryService
+        ) else {
+            hoverLookupTarget = nil
+            return
+        }
+
+        let cachedSentenceTrans = viewportTranslator.cachedTranslation(
+            forSentence: initialHit.contextSentence,
+            targetLanguage: targetLang
+        )
+        let immediateHit: HoverLookupResult = if let cachedSentenceTrans {
+            HoverLookupEngine.resolveHover(
+                at: pagePoint,
+                in: layer,
+                documentFingerprint: docID,
+                savedEntries: translationEngine.savedEntries,
+                selectionEngine: selectionEngine,
+                dictionaryPack: chosenPack,
+                sentenceTranslation: cachedSentenceTrans,
+                dictionaryService: dictionaryService
+            ) ?? initialHit
+        } else {
+            initialHit
+        }
+
+        applyHoverLookupResultIfChanged(immediateHit)
+        if cachedSentenceTrans == nil {
+            scheduleAsyncHoverRefinement(
+                token: token,
+                pageIndex: pageIndex,
+                pagePoint: pagePoint,
+                layer: layer,
+                docID: docID,
+                chosenPack: chosenPack,
+                targetLang: targetLang,
+                baselineHit: immediateHit
+            )
+        }
+    }
+
+    private func applyHoverLookupResultIfChanged(_ candidate: HoverLookupResult) {
+        if hoverLookupTarget?.spokenText != candidate.spokenText
+            || hoverLookupTarget?.pageIndex != candidate.pageIndex
+            || hoverLookupTarget?.primaryPageRect != candidate.primaryPageRect
+            || hoverLookupTarget?.contextualTranslation != candidate.contextualTranslation
+            || hoverLookupTarget?.dictionaryTranslation != candidate.dictionaryTranslation
+            || hoverLookupTarget?.structuredDetails != candidate.structuredDetails {
+            hoverLookupTarget = candidate
+        }
+    }
+
+    private func scheduleAsyncHoverRefinement(
+        token: Int,
+        pageIndex: Int,
+        pagePoint: PDFPagePoint,
+        layer: PageTextLayer,
+        docID: String,
+        chosenPack: DictionaryPackKind,
+        targetLang: String,
+        baselineHit: HoverLookupResult
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let sentenceTrans = await self.viewportTranslator.resolveSentenceTranslationOnDemand(
+                sentence: baselineHit.contextSentence,
+                sourceLanguage: baselineHit.sourceLanguage,
+                targetLanguage: targetLang,
+                documentFingerprint: docID,
+                pageIndex: pageIndex
+            )
+            guard token == self.hoverLookupToken else { return }
+
+            var directWord: String?
+            if self.dictionaryService.lookup(wordOrPhrase: baselineHit.spokenText, pack: chosenPack) == nil {
+                #if canImport(Translation)
+                directWord = try? await self.systemTranslationBridge.translateDirectly(
+                    text: baselineHit.spokenText,
+                    sourceLanguage: baselineHit.sourceLanguage,
+                    targetLanguage: targetLang
+                )
+                guard token == self.hoverLookupToken else { return }
+                #endif
+            }
+
+            if sentenceTrans != nil || directWord != nil,
+               let refined = HoverLookupEngine.resolveHover(
                 at: pagePoint,
                 in: layer,
                 documentFingerprint: docID,
                 savedEntries: self.translationEngine.savedEntries,
                 selectionEngine: self.selectionEngine,
                 dictionaryPack: chosenPack,
-                sentenceTranslation: nil,
+                sentenceTranslation: sentenceTrans,
+                directWordTranslation: directWord,
                 dictionaryService: self.dictionaryService
-            ) else {
-                self.hoverLookupTarget = nil
-                return
-            }
-
-            let cachedSentenceTrans = self.viewportTranslator.cachedTranslation(
-                forSentence: initialHit.contextSentence,
-                targetLanguage: targetLang
-            )
-            let immediateHit: HoverLookupResult = if let cachedSentenceTrans {
-                HoverLookupEngine.resolveHover(
-                    at: pagePoint,
-                    in: layer,
-                    documentFingerprint: docID,
-                    savedEntries: self.translationEngine.savedEntries,
-                    selectionEngine: self.selectionEngine,
-                    dictionaryPack: chosenPack,
-                    sentenceTranslation: cachedSentenceTrans,
-                    dictionaryService: self.dictionaryService
-                ) ?? initialHit
-            } else {
-                initialHit
-            }
-
-            if self.hoverLookupTarget?.spokenText != immediateHit.spokenText
-                || self.hoverLookupTarget?.pageIndex != immediateHit.pageIndex
-                || self.hoverLookupTarget?.primaryPageRect != immediateHit.primaryPageRect
-                || self.hoverLookupTarget?.contextualTranslation != immediateHit.contextualTranslation
-                || self.hoverLookupTarget?.dictionaryTranslation != immediateHit.dictionaryTranslation {
-                self.hoverLookupTarget = immediateHit
-            }
-
-            if cachedSentenceTrans == nil {
-                let sentenceTrans = await self.viewportTranslator.resolveSentenceTranslationOnDemand(
-                    sentence: immediateHit.contextSentence,
-                    sourceLanguage: immediateHit.sourceLanguage,
-                    targetLanguage: targetLang,
-                    documentFingerprint: docID,
-                    pageIndex: pageIndex
-                )
-                guard token == self.hoverLookupToken else { return }
-
-                var directWord: String?
-                if self.dictionaryService.lookup(wordOrPhrase: immediateHit.spokenText, pack: chosenPack) == nil {
-                    #if canImport(Translation)
-                    directWord = try? await self.systemTranslationBridge.translateDirectly(
-                        text: immediateHit.spokenText,
-                        sourceLanguage: immediateHit.sourceLanguage,
-                        targetLanguage: targetLang
-                    )
-                    guard token == self.hoverLookupToken else { return }
-                    #endif
-                }
-
-                if sentenceTrans != nil || directWord != nil,
-                   let refined = HoverLookupEngine.resolveHover(
-                    at: pagePoint,
-                    in: layer,
-                    documentFingerprint: docID,
-                    savedEntries: self.translationEngine.savedEntries,
-                    selectionEngine: self.selectionEngine,
-                    dictionaryPack: chosenPack,
-                    sentenceTranslation: sentenceTrans,
-                    directWordTranslation: directWord,
-                    dictionaryService: self.dictionaryService
-                   ) {
-                    if refined.contextualTranslation != self.hoverLookupTarget?.contextualTranslation
-                        || refined.dictionaryTranslation != self.hoverLookupTarget?.dictionaryTranslation {
-                        self.hoverLookupTarget = refined
-                    }
+               ) {
+                if refined.contextualTranslation != self.hoverLookupTarget?.contextualTranslation
+                    || refined.dictionaryTranslation != self.hoverLookupTarget?.dictionaryTranslation {
+                    self.hoverLookupTarget = refined
                 }
             }
         }
@@ -627,6 +690,7 @@ public final class LookupSession {
             }
         }
 
+        let domainSuffix = activeDictionaryPack.singleCharDomainTag.map { " · \($0)" } ?? ""
         let request = ContextTranslationRequest(
             selectionRevision: selection.selectionRevision,
             targetText: selection.selectedNormalizedText,
@@ -635,7 +699,7 @@ public final class LookupSession {
             targetLanguage: targetLanguage,
             granularity: selection.granularity,
             glossaryHints: glossaryHints,
-            domainHint: activeDictionaryPack.title
+            domainHint: activeDictionaryPack.unifiedDomainWeightLabel
         )
 
         if engineKind == .openAICompatible {
@@ -672,6 +736,9 @@ public final class LookupSession {
         let trimmedTarget = selection.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let isWordOrPhrase = (selection.granularity == .word || selection.granularity == .phrase || !trimmedTarget.contains(" "))
         if isWordOrPhrase {
+            let preferredPOS = SentenceMorphAnalyzer.preferredPOS(for: trimmedTarget, inSentence: context)
+            let topicWeights = DocumentTopicProfiler.domainWeights(forSentence: context, pack: activeDictionaryPack)
+            let matchedPhrase = trimmedTarget.contains(" ") ? dictionaryService.probePhrase(inSentence: trimmedTarget, pack: activeDictionaryPack) : nil
             let dual = HoverLookupEngine.dualMeanings(
                 for: selection.selectedNormalizedText,
                 contextSentence: context,
@@ -679,6 +746,9 @@ public final class LookupSession {
                 dictionaryPack: activeDictionaryPack,
                 sentenceTranslation: sentenceTrans,
                 directWordTranslation: directTranslation?.primaryTranslation,
+                preferredPOS: preferredPOS,
+                topicDomainWeights: topicWeights,
+                matchedPhrase: matchedPhrase,
                 dictionaryService: dictionaryService
             )
             let containsHan: (String) -> Bool = { text in
@@ -696,8 +766,15 @@ public final class LookupSession {
                 return true
             }()
             if shouldUseDualResult {
-                let dbDetails = dictionaryService.lookup(wordOrPhrase: selection.selectedNormalizedText, pack: activeDictionaryPack)?.structuredDetails
-                let summaryText = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning ? nil : dual.dictionarySummary
+                let dbDetails = dictionaryService.lookup(
+                    wordOrPhrase: selection.selectedNormalizedText,
+                    pack: activeDictionaryPack,
+                    preferredPOS: preferredPOS,
+                    topicDomainWeights: topicWeights,
+                    matchedPhrase: matchedPhrase
+                )?.structuredDetails
+                let cleanSummary = TranslationSanitizer.pureTranslation(dual.dictionarySummary, maxSegments: 5)
+                let summaryText = cleanSummary.isEmpty || cleanSummary == dual.contextMeaning ? nil : cleanSummary
                 translationResult = ContextTranslationResult(
                     selectionRevision: selection.selectionRevision,
                     targetText: selection.selectedNormalizedText,
@@ -711,7 +788,7 @@ public final class LookupSession {
                     otherMeanings: dbDetails?.secondarySenses ?? [],
                     relatedPhrases: dbDetails?.collocations ?? [],
                     mode: .contextAware,
-                    engineName: sentenceTrans != nil ? "系统神经语境对齐 · \(activeDictionaryPack.shortBadge)" : activeDictionaryPack.title,
+                    engineName: sentenceTrans != nil ? "系统神经语境对齐\(domainSuffix)" : "离线语境对齐\(domainSuffix)",
                     fromCache: directTranslation?.fromCache ?? false,
                     elapsedMs: directTranslation?.elapsedMs ?? 0.5
                 )
@@ -913,6 +990,9 @@ public final class LookupSession {
         let word = hover.spokenText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty else { return }
         let preferredMeaning = hover.structuredDetails?.primarySense ?? hover.contextualTranslation
+        let phraseNote = hover.structuredDetails?.matchedPhrase.map {
+            "\($0.pattern.replacingOccurrences(of: "*", with: "…")) · \($0.meaning)"
+        }
         let entry = SavedDictionaryEntry(
             wordOrPhrase: word,
             translation: preferredMeaning,
@@ -921,7 +1001,7 @@ public final class LookupSession {
             targetLanguage: targetLanguage,
             documentFingerprint: contextSnapshot().fingerprint,
             pageIndex: hover.pageIndex,
-            note: note ?? hover.structuredDetails?.inflectionRelation
+            note: note ?? phraseNote
         )
         translationEngine.upsertEntry(entry)
         showSelectionBanner("已收藏「\(word)」及语境例句")

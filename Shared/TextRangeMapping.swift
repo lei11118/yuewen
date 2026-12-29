@@ -81,6 +81,425 @@ public struct UTF16Range: Hashable, Codable, Sendable {
     }
 }
 
+/// 从 PDF 内容流或 OCR 观测继承的字体、公式与版面元数据（纯值类型，严格 `Sendable`）。
+public struct TextFragmentStyleMetadata: Hashable, Codable, Sendable {
+    public let fontName: String
+    public let fontSize: CGFloat
+    public let textRise: CGFloat
+    public let isType3Font: Bool
+    public let isMathFont: Bool
+    public let hasMissingCMap: Bool
+    public let isBold: Bool
+    public let isItalic: Bool
+    public let ocrObservationBounds: PDFPageRect?
+
+    public init(
+        fontName: String = "",
+        fontSize: CGFloat = 0,
+        textRise: CGFloat = 0,
+        isType3Font: Bool = false,
+        isMathFont: Bool = false,
+        hasMissingCMap: Bool = false,
+        isBold: Bool = false,
+        isItalic: Bool = false,
+        ocrObservationBounds: PDFPageRect? = nil
+    ) {
+        self.fontName = fontName
+        self.fontSize = fontSize
+        self.textRise = textRise
+        self.isType3Font = isType3Font
+        self.isMathFont = isMathFont
+        self.hasMissingCMap = hasMissingCMap
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.ocrObservationBounds = ocrObservationBounds
+    }
+}
+
+/// 从 PDF 矢量路径流或扫描页图像规则线提取的页面级图形隔断（用于精确分割多栏、脚注线、表框与侧边栏）。
+public enum LayoutGraphicBarrierKind: String, Hashable, Codable, Sendable {
+    case verticalDivider = "vertical_divider"
+    case horizontalRule = "horizontal_rule"
+    case tableBorder = "table_border"
+    case boxBorder = "box_border"
+}
+
+public struct LayoutGraphicBarrier: Hashable, Codable, Sendable {
+    public let kind: LayoutGraphicBarrierKind
+    public let bounds: PDFPageRect
+    public let isStroked: Bool
+    public let isFilled: Bool
+    public let lineWidth: CGFloat
+
+    public init(
+        kind: LayoutGraphicBarrierKind,
+        bounds: PDFPageRect,
+        isStroked: Bool = true,
+        isFilled: Bool = false,
+        lineWidth: CGFloat = 1.0
+    ) {
+        self.kind = kind
+        self.bounds = bounds
+        self.isStroked = isStroked
+        self.isFilled = isFilled
+        self.lineWidth = max(0.25, lineWidth)
+    }
+}
+
+// MARK: - 2D Layout Tree Contracts (LayoutRegion -> LayoutColumn -> LayoutBlock -> LayoutLine -> LayoutSpan / MathSpan)
+
+public enum MathSpanReason: String, Hashable, Codable, Sendable {
+    case mathFont = "math_font"
+    case type3Font = "type3_font"
+    case missingCMap = "missing_cmap"
+    case superscript = "superscript"
+    case subscriptOffset = "subscript"
+    case mathSymbol = "math_symbol"
+}
+
+public struct MathSpan: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let text: String
+    public let bounds: PDFPageRect
+    public let readingRange: UTF16Range
+    public let reasons: [MathSpanReason]
+    public let fontName: String?
+    public let baselineOffset: CGFloat
+    public let runIndices: [Int]
+
+    public init(
+        id: String,
+        text: String,
+        bounds: PDFPageRect,
+        readingRange: UTF16Range,
+        reasons: [MathSpanReason],
+        fontName: String? = nil,
+        baselineOffset: CGFloat = 0,
+        runIndices: [Int] = []
+    ) {
+        self.id = id
+        self.text = text
+        self.bounds = bounds
+        self.readingRange = readingRange
+        self.reasons = reasons
+        self.fontName = fontName
+        self.baselineOffset = baselineOffset
+        self.runIndices = runIndices
+    }
+}
+
+public struct LayoutSpan: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let text: String
+    public let bounds: PDFPageRect
+    public let readingRange: UTF16Range
+    public let runIndices: [Int]
+    public let fontName: String?
+    public let fontSize: CGFloat
+    public let isMath: Bool
+    public let mathSpan: MathSpan?
+
+    public init(
+        id: String,
+        text: String,
+        bounds: PDFPageRect,
+        readingRange: UTF16Range,
+        runIndices: [Int],
+        fontName: String? = nil,
+        fontSize: CGFloat = 10.0,
+        isMath: Bool = false,
+        mathSpan: MathSpan? = nil
+    ) {
+        self.id = id
+        self.text = text
+        self.bounds = bounds
+        self.readingRange = readingRange
+        self.runIndices = runIndices
+        self.fontName = fontName
+        self.fontSize = fontSize
+        self.isMath = isMath || (mathSpan != nil)
+        self.mathSpan = mathSpan
+    }
+}
+
+public struct LayoutLine: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let blockLineIndex: Int
+    public let pageLineIndex: Int
+    public let bounds: PDFPageRect
+    public let readingRange: UTF16Range
+    public let runIndices: [Int]
+    public let spans: [LayoutSpan]
+    public let dominantFontSize: CGFloat
+    public let baselineY: CGFloat
+
+    public var mathSpans: [MathSpan] {
+        spans.compactMap(\.mathSpan)
+    }
+
+    public init(
+        id: String,
+        blockLineIndex: Int,
+        pageLineIndex: Int,
+        bounds: PDFPageRect,
+        readingRange: UTF16Range,
+        runIndices: [Int],
+        spans: [LayoutSpan],
+        dominantFontSize: CGFloat,
+        baselineY: CGFloat
+    ) {
+        self.id = id
+        self.blockLineIndex = blockLineIndex
+        self.pageLineIndex = pageLineIndex
+        self.bounds = bounds
+        self.readingRange = readingRange
+        self.runIndices = runIndices
+        self.spans = spans
+        self.dominantFontSize = dominantFontSize
+        self.baselineY = baselineY
+    }
+}
+
+public enum LayoutBlockKind: String, Hashable, Codable, Sendable {
+    case heading
+    case paragraph
+    case footnote
+    case marginalia
+    case header
+    case footer
+    case tableCell = "table_cell"
+    case formula
+    case caption
+    case ocrBlock = "ocr_block"
+
+    public var isBodyProseCompatible: Bool {
+        switch self {
+        case .heading, .paragraph, .formula, .caption, .ocrBlock:
+            return true
+        case .footnote, .marginalia, .header, .footer, .tableCell:
+            return false
+        }
+    }
+}
+
+public struct LayoutBlock: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let kind: LayoutBlockKind
+    public let bounds: PDFPageRect
+    public let lines: [LayoutLine]
+    public let readingRange: UTF16Range
+    public let runIndices: [Int]
+    public let dominantFontSize: CGFloat
+    public let dominantFontName: String?
+
+    public init(
+        id: String,
+        kind: LayoutBlockKind,
+        bounds: PDFPageRect,
+        lines: [LayoutLine],
+        readingRange: UTF16Range,
+        runIndices: [Int],
+        dominantFontSize: CGFloat,
+        dominantFontName: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.bounds = bounds
+        self.lines = lines
+        self.readingRange = readingRange
+        self.runIndices = runIndices
+        self.dominantFontSize = dominantFontSize
+        self.dominantFontName = dominantFontName
+    }
+}
+
+public struct LayoutColumn: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let columnIndex: Int
+    public let bounds: PDFPageRect
+    public let blocks: [LayoutBlock]
+
+    public init(
+        id: String,
+        columnIndex: Int,
+        bounds: PDFPageRect,
+        blocks: [LayoutBlock]
+    ) {
+        self.id = id
+        self.columnIndex = columnIndex
+        self.bounds = bounds
+        self.blocks = blocks
+    }
+}
+
+public enum LayoutRegionKind: String, Hashable, Codable, Sendable {
+    case header
+    case banner
+    case body
+    case table
+    case marginalia
+    case footnote
+    case footer
+}
+
+public struct LayoutRegion: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let kind: LayoutRegionKind
+    public let bounds: PDFPageRect
+    public let columns: [LayoutColumn]
+    public let graphicBarriers: [LayoutGraphicBarrier]
+
+    public init(
+        id: String,
+        kind: LayoutRegionKind,
+        bounds: PDFPageRect,
+        columns: [LayoutColumn],
+        graphicBarriers: [LayoutGraphicBarrier] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.bounds = bounds
+        self.columns = columns
+        self.graphicBarriers = graphicBarriers
+    }
+}
+
+/// 每个 `OriginalTextRun` 在 2D Layout Tree 中的 O(1) 反向坐标索引，用于 120Hz 块内拖拽选区零遍历定位。
+public struct LayoutRunLocation: Hashable, Codable, Sendable {
+    public let globalRunIndex: Int
+    public let regionIndex: Int
+    public let columnIndex: Int
+    public let blockIndexInColumn: Int
+    public let lineIndexInBlock: Int
+    public let runIndexInLine: Int
+    public let blockID: String
+    public let blockKind: LayoutBlockKind
+    public let regionKind: LayoutRegionKind
+    public let isMathSpan: Bool
+
+    public init(
+        globalRunIndex: Int,
+        regionIndex: Int,
+        columnIndex: Int,
+        blockIndexInColumn: Int,
+        lineIndexInBlock: Int,
+        runIndexInLine: Int,
+        blockID: String,
+        blockKind: LayoutBlockKind,
+        regionKind: LayoutRegionKind,
+        isMathSpan: Bool
+    ) {
+        self.globalRunIndex = globalRunIndex
+        self.regionIndex = regionIndex
+        self.columnIndex = columnIndex
+        self.blockIndexInColumn = blockIndexInColumn
+        self.lineIndexInBlock = lineIndexInBlock
+        self.runIndexInLine = runIndexInLine
+        self.blockID = blockID
+        self.blockKind = blockKind
+        self.regionKind = regionKind
+        self.isMathSpan = isMathSpan
+    }
+}
+
+public struct PageLayoutTree: Hashable, Codable, Sendable {
+    public let pageIndex: Int
+    public let pageWidth: CGFloat
+    public let pageHeight: CGFloat
+    public let regions: [LayoutRegion]
+    public let graphicBarriers: [LayoutGraphicBarrier]
+    public let bodyFontSize: CGFloat
+    public let regularLeading: CGFloat
+    public let buildDurationMs: Double
+    public let runLocations: [LayoutRunLocation]
+
+    private let blockPathByID: [String: BlockPath]
+
+    private struct BlockPath: Hashable, Codable, Sendable {
+        let regionIndex: Int
+        let columnIndex: Int
+        let blockIndex: Int
+    }
+
+    public init(
+        pageIndex: Int,
+        pageWidth: CGFloat,
+        pageHeight: CGFloat,
+        regions: [LayoutRegion],
+        graphicBarriers: [LayoutGraphicBarrier],
+        bodyFontSize: CGFloat,
+        regularLeading: CGFloat,
+        buildDurationMs: Double,
+        runLocations: [LayoutRunLocation]
+    ) {
+        self.pageIndex = pageIndex
+        self.pageWidth = pageWidth
+        self.pageHeight = pageHeight
+        self.regions = regions
+        self.graphicBarriers = graphicBarriers
+        self.bodyFontSize = bodyFontSize
+        self.regularLeading = regularLeading
+        self.buildDurationMs = buildDurationMs
+        self.runLocations = runLocations
+
+        var map: [String: BlockPath] = [:]
+        for (rIdx, region) in regions.enumerated() {
+            for (cIdx, column) in region.columns.enumerated() {
+                for (bIdx, block) in column.blocks.enumerated() {
+                    map[block.id] = BlockPath(regionIndex: rIdx, columnIndex: cIdx, blockIndex: bIdx)
+                }
+            }
+        }
+        self.blockPathByID = map
+    }
+
+    public var allBlocks: [LayoutBlock] {
+        regions.flatMap { $0.columns.flatMap(\.blocks) }
+    }
+
+    public var allMathSpans: [MathSpan] {
+        regions.flatMap { region in
+            region.columns.flatMap { col in
+                col.blocks.flatMap { block in
+                    block.lines.flatMap(\.mathSpans)
+                }
+            }
+        }
+    }
+
+    public func location(forRunIndex index: Int) -> LayoutRunLocation? {
+        guard index >= 0, index < runLocations.count else { return nil }
+        return runLocations[index]
+    }
+
+    public func block(withID id: String) -> LayoutBlock? {
+        guard let path = blockPathByID[id],
+              path.regionIndex < regions.count,
+              path.columnIndex < regions[path.regionIndex].columns.count,
+              path.blockIndex < regions[path.regionIndex].columns[path.columnIndex].blocks.count else {
+            return nil
+        }
+        return regions[path.regionIndex].columns[path.columnIndex].blocks[path.blockIndex]
+    }
+
+    public func block(at location: LayoutRunLocation) -> LayoutBlock? {
+        guard location.regionIndex < regions.count,
+              location.columnIndex < regions[location.regionIndex].columns.count,
+              location.blockIndexInColumn < regions[location.regionIndex].columns[location.columnIndex].blocks.count else {
+            return nil
+        }
+        return regions[location.regionIndex].columns[location.columnIndex].blocks[location.blockIndexInColumn]
+    }
+
+    public func column(at location: LayoutRunLocation) -> LayoutColumn? {
+        guard location.regionIndex < regions.count,
+              location.columnIndex < regions[location.regionIndex].columns.count else {
+            return nil
+        }
+        return regions[location.regionIndex].columns[location.columnIndex]
+    }
+}
+
 /// 原始文本单元（例如 PDF 字形/词元片段或 OCR 行内的片段）。
 public struct OriginalTextRun: Hashable, Codable, Sendable {
     public let pageIndex: Int
@@ -109,7 +528,7 @@ public struct NormalizedMappingEntry: Hashable, Codable, Sendable {
     }
 }
 
-/// 单页三层文本快照（第 8.3 节：Original / Reading / Normalized）与双向范围映射。
+/// 单页三层文本快照（第 8.3 节：Original / Reading / Normalized）与双向范围映射及 2D 排版树。
 public struct PageTextLayer: Sendable {
     public let pageIndex: Int
     public let sourceKind: TextExtractionSource
@@ -118,6 +537,7 @@ public struct PageTextLayer: Sendable {
     public let normalizedText: String
     public let mappingEntries: [NormalizedMappingEntry]
     public let extractionMetadata: PageExtractionMetadata?
+    public let layoutTree: PageLayoutTree?
 
     public init(
         pageIndex: Int,
@@ -126,7 +546,8 @@ public struct PageTextLayer: Sendable {
         readingText: String,
         normalizedText: String,
         mappingEntries: [NormalizedMappingEntry],
-        extractionMetadata: PageExtractionMetadata? = nil
+        extractionMetadata: PageExtractionMetadata? = nil,
+        layoutTree: PageLayoutTree? = nil
     ) {
         self.pageIndex = pageIndex
         self.sourceKind = sourceKind
@@ -135,6 +556,7 @@ public struct PageTextLayer: Sendable {
         self.normalizedText = normalizedText
         self.mappingEntries = mappingEntries
         self.extractionMetadata = extractionMetadata
+        self.layoutTree = layoutTree
     }
 
     /// 从 NormalizedText 的 UTF-16 范围反向查找 ReadingText 范围集合及页面高亮框。
@@ -217,16 +639,22 @@ public struct PageExtractionMetadata: Hashable, Codable, Sendable {
     public let columnCount: Int
     public let usedSecondaryFallback: Bool
     public let visualGapSplitCount: Int
+    public let graphicBarrierCount: Int
+    public let layoutBuildMs: Double
 
     public init(
         engineUsed: String = "content_stream",
         columnCount: Int = 1,
         usedSecondaryFallback: Bool = false,
-        visualGapSplitCount: Int = 0
+        visualGapSplitCount: Int = 0,
+        graphicBarrierCount: Int = 0,
+        layoutBuildMs: Double = 0
     ) {
         self.engineUsed = engineUsed
         self.columnCount = max(1, columnCount)
         self.usedSecondaryFallback = usedSecondaryFallback
         self.visualGapSplitCount = max(0, visualGapSplitCount)
+        self.graphicBarrierCount = max(0, graphicBarrierCount)
+        self.layoutBuildMs = max(0, layoutBuildMs)
     }
 }

@@ -21,7 +21,7 @@ struct PersonalDictionarySheet: View {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .packs: return "专业词典库"
+            case .packs: return "统一词库"
             case .saved: return "个人生词本"
             case .review: return "间隔复习"
             }
@@ -37,6 +37,7 @@ struct PersonalDictionarySheet: View {
     @State private var dictSearchToken: Int = 0
     @State private var statsEntries: Int = 0
     @State private var statsLemmas: Int = 0
+    @State private var statsPhrases: Int = 0
     @State private var statsCustom: Int = 0
     @State private var statsLoaded: Bool = false
     @State private var showingCustomDictImporter = false
@@ -127,7 +128,7 @@ struct PersonalDictionarySheet: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                     TextField(
-                        selectedTab == .packs ? "查词试译（覆盖 29.8 万开源词条，按当前词典库实时出译）..." : "搜索生词、译文或语境例句...",
+                        selectedTab == .packs ? "查词或短语（50万+ 统一词条 · 15万+ 短语模板）..." : "搜索生词、译文或语境例句...",
                         text: $searchText
                     )
                     .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
@@ -179,7 +180,7 @@ struct PersonalDictionarySheet: View {
                                     model.setActiveDictionaryPack(pack)
                                 }
                             } label: {
-                                Text(pack.shortBadge)
+                                Text(pack.unifiedDomainWeightLabel)
                                     .font(YuewenFonts.humanistUI(size: 11.5, weight: selected ? .bold : .medium))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
@@ -221,10 +222,11 @@ struct PersonalDictionarySheet: View {
         .task {
             let service = model.dictionaryService
             let snap = await Task.detached(priority: .utility) {
-                service.statsSnapshot()
+                service.extendedStatsSnapshot()
             }.value
             statsEntries = snap.entries
             statsLemmas = snap.lemmas
+            statsPhrases = snap.phrases
             statsCustom = snap.custom
             statsLoaded = true
         }
@@ -266,13 +268,13 @@ struct PersonalDictionarySheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     YuewenAtelierSectionCard(
-                        title: "即时查词结果 · \(model.activeDictionaryPack.shortBadge)",
+                        title: "即时查词 · \(model.activeDictionaryPack.unifiedDomainWeightLabel)",
                         badge: "\(dictSearchHits.count) 条",
                         accentTint: YuewenAtelierTokens.vermilionAmber,
                         padding: 12
                     ) {
                         if dictSearchHits.isEmpty {
-                            Text("暂未命中该词条；可尝试切换「通用综合大词典」或导入自定义 CSV/JSON 词表。")
+                            Text("暂未命中该词条；可尝试切换「全领域」或导入自定义 CSV/JSON 词表。")
                                 .font(.caption)
                                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 .padding(.vertical, 4)
@@ -286,9 +288,9 @@ struct PersonalDictionarySheet: View {
                     }
                 }
 
-                // 词典总览与导入自定义词典按钮
+                // 统一离线词库总览与导入自定义词表入口
                 YuewenAtelierSectionCard(
-                    title: "内置多领域词典总览",
+                    title: "离线统一词库",
                     badge: statsLoaded ? "\(statsEntries.formatted()) 词" : "预热中",
                     accentTint: YuewenTheme.Colors.botanicalEmerald,
                     padding: 12
@@ -297,11 +299,11 @@ struct PersonalDictionarySheet: View {
                         HStack(alignment: .center) {
                             VStack(alignment: .leading, spacing: 2) {
                                 if statsLoaded {
-                                    Text("已加载 \(statsEntries.formatted()) 词条 · \(statsLemmas.formatted()) 词形还原规则")
+                                    Text("已加载 \(statsEntries.formatted()) 词条 · \(statsLemmas.formatted()) 词形 · \(statsPhrases.formatted()) 短语模板")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(YuewenTheme.Colors.primaryText)
                                 } else {
-                                    Text("正在后台预载多领域开源词库…")
+                                    Text("正在后台预载离线统一词库…")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                 }
@@ -315,7 +317,7 @@ struct PersonalDictionarySheet: View {
                             Button {
                                 showingCustomDictImporter = true
                             } label: {
-                                Label("导入词典", systemImage: "square.and.arrow.down")
+                                Label("导入词表", systemImage: "square.and.arrow.down")
                                     .font(.caption.weight(.semibold))
                             }
                             .buttonStyle(SwissButtonStyle(.cobalt, compact: true))
@@ -333,7 +335,7 @@ struct PersonalDictionarySheet: View {
                                         model.dictionaryService.clearCustomGlossary()
                                         statsCustom = 0
                                         model.notifyDictionaryLibraryMutated()
-                                        self.importFeedback = "已恢复纯净内置词典库"
+                                        self.importFeedback = "已恢复纯净内置词库"
                                     }
                                     .font(.caption2.weight(.semibold))
                                 }
@@ -353,7 +355,7 @@ struct PersonalDictionarySheet: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Text(pack.title)
+                                    Text(pack.unifiedDomainWeightLabel)
                                         .font(YuewenFonts.displaySerif(size: 13.5, bold: true))
                                         .foregroundStyle(selected ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.primaryText)
                                     Spacer()
@@ -363,7 +365,7 @@ struct PersonalDictionarySheet: View {
                                             .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                                     }
                                 }
-                                Text(pack.subtitle)
+                                Text(pack == .general ? "全领域均衡释义排序，融合语境与词性消歧" : "优先置顶\(pack.unifiedDomainWeightLabel)领域义项，其余义项自动保留")
                                     .font(.caption2)
                                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
                                     .lineLimit(2)
@@ -404,11 +406,14 @@ struct PersonalDictionarySheet: View {
                     .font(YuewenFonts.displaySerif(size: 15, bold: true))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
 
-                if let domain = item.details?.domainBadge, !domain.isEmpty {
-                    YuewenBadge(domain, tint: YuewenTheme.Colors.botanicalEmerald, filled: false)
+                if let ipa = item.details?.ipa, !ipa.isEmpty {
+                    Text(ipa)
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
                 }
-                if let level = item.details?.frequencyOrLevel, !level.isEmpty {
-                    YuewenBadge(level, tint: YuewenAtelierTokens.vermilionAmber, filled: false)
+
+                if let domain = TranslationSanitizer.sanitizeSingleDomainTag(item.details?.domainBadge) {
+                    YuewenBadge(domain, tint: YuewenTheme.Colors.botanicalEmerald, filled: false)
                 }
 
                 Spacer()
@@ -460,12 +465,31 @@ struct PersonalDictionarySheet: View {
                 .buttonStyle(.plain)
             }
 
-            Text(item.details?.primarySense ?? item.translation)
-                .font(YuewenFonts.humanistUI(size: 13.5, weight: .semibold))
-                .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+            let unifiedSenses = item.details?.effectiveIntegratedSenses ?? []
+            if !unifiedSenses.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(unifiedSenses.prefix(4).enumerated()), id: \.offset) { idx, sense in
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text("\(idx + 1).")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(idx == 0 ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.secondaryText)
+                            if let dTag = TranslationSanitizer.sanitizeSingleDomainTag(sense.domainTag) {
+                                YuewenBadge(dTag, tint: YuewenTheme.Colors.botanicalEmerald, filled: false)
+                            }
+                            Text(TranslationSanitizer.pureTranslation(sense.text, maxSegments: 2))
+                                .font(YuewenFonts.humanistUI(size: idx == 0 ? 13.5 : 12.5, weight: idx == 0 ? .semibold : .regular))
+                                .foregroundStyle(idx == 0 ? YuewenTheme.Colors.botanicalEmerald : YuewenTheme.Colors.primaryText)
+                        }
+                    }
+                }
+            } else {
+                Text(item.details?.primarySense ?? item.translation)
+                    .font(YuewenFonts.humanistUI(size: 13.5, weight: .semibold))
+                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+            }
 
             if let details = item.details,
-               (!details.secondarySenses.isEmpty || !details.collocations.isEmpty) {
+               (!details.collocations.isEmpty || !details.examplePairs.isEmpty) {
                 Button {
                     withAnimation(YuewenMotion.snappyTap) {
                         if isExpanded {
@@ -475,22 +499,22 @@ struct PersonalDictionarySheet: View {
                         }
                     }
                 } label: {
-                    Text(isExpanded ? "收起结构化详情" : "展开义项与搭配")
+                    Text(isExpanded ? "收起搭配与例句" : "展开搭配与例句")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
                 }
                 .buttonStyle(.plain)
 
                 if isExpanded {
-                    if !details.secondarySenses.isEmpty {
-                        Text("延伸：\(details.secondarySenses.prefix(3).joined(separator: " · "))")
-                            .font(.caption)
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                    }
                     if !details.collocations.isEmpty {
-                        Text("搭配：\(details.collocations.prefix(3).joined(separator: " / "))")
+                        Text("搭配 · \(details.collocations.prefix(3).joined(separator: " / "))")
                             .font(.caption)
                             .foregroundStyle(YuewenTheme.Colors.primaryText)
+                    }
+                    if let pair = details.examplePairs.first {
+                        Text("\(pair.source) — \(pair.translation)")
+                            .font(.caption)
+                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
                     }
                 }
             }

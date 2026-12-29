@@ -475,8 +475,12 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
             )
             if abs(next.selectionScreenRect.minX - lastEmittedGeometry.selectionScreenRect.minX) > 0.5
                 || abs(next.selectionScreenRect.minY - lastEmittedGeometry.selectionScreenRect.minY) > 0.5
+                || abs(next.selectionScreenRect.width - lastEmittedGeometry.selectionScreenRect.width) > 0.5
+                || abs(next.selectionScreenRect.height - lastEmittedGeometry.selectionScreenRect.height) > 0.5
                 || abs(next.hoverPrimaryScreenRect.minX - lastEmittedGeometry.hoverPrimaryScreenRect.minX) > 0.5
                 || abs(next.hoverPrimaryScreenRect.minY - lastEmittedGeometry.hoverPrimaryScreenRect.minY) > 0.5
+                || abs(next.hoverPrimaryScreenRect.width - lastEmittedGeometry.hoverPrimaryScreenRect.width) > 0.5
+                || abs(next.hoverPrimaryScreenRect.height - lastEmittedGeometry.hoverPrimaryScreenRect.height) > 0.5
                 || next.hoverWordScreenRects.count != lastEmittedGeometry.hoverWordScreenRects.count
                 || next.selectionScreenRect.isEmpty != lastEmittedGeometry.selectionScreenRect.isEmpty
                 || next.hoverPrimaryScreenRect.isEmpty != lastEmittedGeometry.hoverPrimaryScreenRect.isEmpty {

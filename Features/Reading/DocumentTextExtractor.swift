@@ -464,6 +464,7 @@ public actor PageExtractionPipeline {
             // Tier 1: Primary (`PDFContentStreamExtractor`)
             var primaryFragments: [RawTextFragment] = []
             var primaryVisualSplitCount = 0
+            var primaryGraphicBarriers: [LayoutGraphicBarrier] = []
             if let cgPage {
                 let streamResult = PDFContentStreamExtractor.extract(
                     cgPage: cgPage,
@@ -471,6 +472,7 @@ public actor PageExtractionPipeline {
                     pageIndex: logicalPageIndex
                 )
                 primaryVisualSplitCount = streamResult.visualGapSplitCount
+                primaryGraphicBarriers = streamResult.graphicBarriers
                 primaryFragments = DocumentTextExtractor.postProcessExtractedFragments(
                     streamResult.fragments,
                     allowShortDictionarySplitting: false
@@ -482,22 +484,21 @@ public actor PageExtractionPipeline {
                 && primaryEval.readableAlnumCount >= 12
                 && !primaryEval.report.shouldFallbackToOCR
                 && !primaryEval.hasExcessiveGluedWords {
-                let (_, colCount) = TextNormalizer.restoreReadingLinesWithColumnCount(
-                    from: primaryFragments,
-                    pageWidth: pageBounds.width
-                )
                 let meta = PageExtractionMetadata(
                     engineUsed: "content_stream",
-                    columnCount: colCount,
+                    columnCount: 1,
                     usedSecondaryFallback: false,
-                    visualGapSplitCount: primaryVisualSplitCount
+                    visualGapSplitCount: primaryVisualSplitCount,
+                    graphicBarrierCount: primaryGraphicBarriers.count
                 )
                 let layer = TextNormalizer.buildPageTextLayer(
                     pageIndex: logicalPageIndex,
                     sourceKind: .nativePDF,
                     fragments: primaryFragments,
                     pageWidth: pageBounds.width,
-                    extractionMetadata: meta
+                    extractionMetadata: meta,
+                    graphicBarriers: primaryGraphicBarriers,
+                    pageHeight: pageBounds.height
                 )
                 return ExtractionOutput(layer: layer, didInvokeOCR: false)
             }
@@ -534,22 +535,21 @@ public actor PageExtractionPipeline {
                 && (chosenEval.readableAlnumCount >= 12 || !chosenEval.report.hasRasterContentHint)
 
             if hasTrustworthyChosenNative {
-                let (_, colCount) = TextNormalizer.restoreReadingLinesWithColumnCount(
-                    from: chosenFrags,
-                    pageWidth: pageBounds.width
-                )
                 let meta = PageExtractionMetadata(
                     engineUsed: useSecondary ? "pdfkit_fallback" : "content_stream",
-                    columnCount: colCount,
+                    columnCount: 1,
                     usedSecondaryFallback: useSecondary,
-                    visualGapSplitCount: useSecondary ? 0 : primaryVisualSplitCount
+                    visualGapSplitCount: useSecondary ? 0 : primaryVisualSplitCount,
+                    graphicBarrierCount: primaryGraphicBarriers.count
                 )
                 let layer = TextNormalizer.buildPageTextLayer(
                     pageIndex: logicalPageIndex,
                     sourceKind: .nativePDF,
                     fragments: chosenFrags,
                     pageWidth: pageBounds.width,
-                    extractionMetadata: meta
+                    extractionMetadata: meta,
+                    graphicBarriers: primaryGraphicBarriers,
+                    pageHeight: pageBounds.height
                 )
                 return ExtractionOutput(layer: layer, didInvokeOCR: false)
             }
@@ -559,39 +559,55 @@ public actor PageExtractionPipeline {
 
         // Tier 3: Tertiary (`VisionOCRService`)
         let ocrFragments: [RawTextFragment]
+        let ocrGraphicBarriers: [LayoutGraphicBarrier]
         if let cgImage = DocumentTextExtractor.renderPageImage(page: pdfPage, pageBounds: pageBounds) {
-            let rawOCR = (try? await ocrService.recognizeImage(
-                cgImage,
-                pageBounds: pageBounds,
-                pageIndex: logicalPageIndex,
-                languages: recognitionLanguages
-            )) ?? []
-            ocrFragments = DocumentTextExtractor.postProcessExtractedFragments(
-                rawOCR,
-                allowShortDictionarySplitting: true
-            )
+            if let layoutOCR = ocrService as? any OCRLayoutRecognizing {
+                let ocrOut = (try? await layoutOCR.recognizeLayout(
+                    cgImage,
+                    pageBounds: pageBounds,
+                    pageIndex: logicalPageIndex,
+                    languages: recognitionLanguages
+                )) ?? OCRRecognitionResult(fragments: [], graphicBarriers: [])
+                ocrFragments = DocumentTextExtractor.postProcessExtractedFragments(
+                    ocrOut.fragments,
+                    allowShortDictionarySplitting: true
+                )
+                ocrGraphicBarriers = ocrOut.graphicBarriers
+            } else {
+                let rawOCR = (try? await ocrService.recognizeImage(
+                    cgImage,
+                    pageBounds: pageBounds,
+                    pageIndex: logicalPageIndex,
+                    languages: recognitionLanguages
+                )) ?? []
+                ocrFragments = DocumentTextExtractor.postProcessExtractedFragments(
+                    rawOCR,
+                    allowShortDictionarySplitting: true
+                )
+                ocrGraphicBarriers = []
+            }
         } else {
             ocrFragments = []
+            ocrGraphicBarriers = []
         }
 
         if Task.isCancelled { return ExtractionOutput(layer: nil, didInvokeOCR: false) }
 
-        let (_, colCount) = TextNormalizer.restoreReadingLinesWithColumnCount(
-            from: ocrFragments,
-            pageWidth: pageBounds.width
-        )
         let meta = PageExtractionMetadata(
             engineUsed: "vision_ocr",
-            columnCount: colCount,
+            columnCount: 1,
             usedSecondaryFallback: false,
-            visualGapSplitCount: 0
+            visualGapSplitCount: 0,
+            graphicBarrierCount: ocrGraphicBarriers.count
         )
         let layer = TextNormalizer.buildPageTextLayer(
             pageIndex: logicalPageIndex,
             sourceKind: .visionOCR,
             fragments: ocrFragments,
             pageWidth: pageBounds.width,
-            extractionMetadata: meta
+            extractionMetadata: meta,
+            graphicBarriers: ocrGraphicBarriers,
+            pageHeight: pageBounds.height
         )
         return ExtractionOutput(layer: layer, didInvokeOCR: true)
     }
@@ -1068,7 +1084,8 @@ public final class DocumentTextExtractor {
                 pageIndex: frag.pageIndex,
                 text: normalized,
                 bounds: frag.bounds,
-                followedByWhitespaceInSource: frag.followedByWhitespaceInSource
+                followedByWhitespaceInSource: frag.followedByWhitespaceInSource,
+                style: frag.style
             )
             let prevFrag = out.last
             let prevEndedHyphen = prevFrag?.text.hasSuffix("-") == true
@@ -1176,7 +1193,8 @@ public final class DocumentTextExtractor {
                 pageIndex: fragment.pageIndex,
                 text: g.text,
                 bounds: PDFPageRect(subRect),
-                followedByWhitespaceInSource: isLast ? fragment.followedByWhitespaceInSource : g.trailedBySpace
+                followedByWhitespaceInSource: isLast ? fragment.followedByWhitespaceInSource : g.trailedBySpace,
+                style: fragment.style
             ))
         }
         return out
@@ -1615,7 +1633,8 @@ public final class DocumentTextExtractor {
                 pageIndex: fragment.pageIndex,
                 text: leadText,
                 bounds: PDFPageRect(x: totalRect.minX, y: totalRect.minY, width: max(1.0, w), height: totalRect.height),
-                followedByWhitespaceInSource: false
+                followedByWhitespaceInSource: false,
+                style: fragment.style
             ))
         }
         for (idx, r) in ranges.enumerated() {
@@ -1633,7 +1652,8 @@ public final class DocumentTextExtractor {
                 pageIndex: fragment.pageIndex,
                 text: word,
                 bounds: PDFPageRect(subRect),
-                followedByWhitespaceInSource: isLast ? (trailText.isEmpty ? fragment.followedByWhitespaceInSource : false) : true
+                followedByWhitespaceInSource: isLast ? (trailText.isEmpty ? fragment.followedByWhitespaceInSource : false) : true,
+                style: fragment.style
             ))
         }
         if !trailText.isEmpty {
@@ -1648,7 +1668,8 @@ public final class DocumentTextExtractor {
                 pageIndex: fragment.pageIndex,
                 text: trailText,
                 bounds: PDFPageRect(subRect),
-                followedByWhitespaceInSource: fragment.followedByWhitespaceInSource
+                followedByWhitespaceInSource: fragment.followedByWhitespaceInSource,
+                style: fragment.style
             ))
         }
         return result
@@ -1702,7 +1723,8 @@ public final class DocumentTextExtractor {
                 pageIndex: fragment.pageIndex,
                 text: leadText,
                 bounds: PDFPageRect(x: totalRect.minX, y: totalRect.minY, width: max(1.0, w), height: totalRect.height),
-                followedByWhitespaceInSource: false
+                followedByWhitespaceInSource: false,
+                style: fragment.style
             ))
         }
 
@@ -1718,7 +1740,8 @@ public final class DocumentTextExtractor {
                 width: max(1.0, totalRect.width * (f0End - f0Start)),
                 height: totalRect.height
             ),
-            followedByWhitespaceInSource: true
+            followedByWhitespaceInSource: true,
+            style: fragment.style
         ))
 
         let leftPrefixLen = leftPrefix.count
@@ -1737,7 +1760,8 @@ public final class DocumentTextExtractor {
                     width: max(1.0, totalRect.width * (fEnd - fStart)),
                     height: totalRect.height
                 ),
-                followedByWhitespaceInSource: isLast ? (trailText.isEmpty ? fragment.followedByWhitespaceInSource : false) : true
+                followedByWhitespaceInSource: isLast ? (trailText.isEmpty ? fragment.followedByWhitespaceInSource : false) : true,
+                style: fragment.style
             ))
         }
 
@@ -1752,7 +1776,8 @@ public final class DocumentTextExtractor {
                     width: max(1.0, totalRect.width * (1.0 - fStart)),
                     height: totalRect.height
                 ),
-                followedByWhitespaceInSource: fragment.followedByWhitespaceInSource
+                followedByWhitespaceInSource: fragment.followedByWhitespaceInSource,
+                style: fragment.style
             ))
         }
 

@@ -599,19 +599,31 @@ public final class ContextTranslationEngine {
         let otherMeanings: [String]
         let relatedPhrases: [String]
 
+        let preferredPOS = SentenceMorphAnalyzer.preferredPOS(for: trimmed, inSentence: context)
+        let topicWeights = DocumentTopicProfiler.domainWeights(forSentence: context, pack: pack)
+        let matchedPhrase = trimmed.contains(" ") ? dictionaryService.probePhrase(inSentence: trimmed, pack: pack) : nil
+
         if isWordOrSinglePhrase {
             let dual = HoverLookupEngine.dualMeanings(
                 for: trimmed,
                 contextSentence: context,
                 savedEntries: savedEntries,
                 dictionaryPack: pack,
+                preferredPOS: preferredPOS,
+                topicDomainWeights: topicWeights,
+                matchedPhrase: matchedPhrase,
                 dictionaryService: dictionaryService
             )
             primary = dual.contextMeaning
-            senseNote = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning
-                ? nil
-                : dual.dictionarySummary
-            let dbDetails = dictionaryService.lookup(wordOrPhrase: trimmed, pack: pack)?.structuredDetails
+            let cleanSummary = TranslationSanitizer.pureTranslation(dual.dictionarySummary, maxSegments: 5)
+            senseNote = cleanSummary.isEmpty || cleanSummary == dual.contextMeaning ? nil : cleanSummary
+            let dbDetails = dictionaryService.lookup(
+                wordOrPhrase: trimmed,
+                pack: pack,
+                preferredPOS: preferredPOS,
+                topicDomainWeights: topicWeights,
+                matchedPhrase: matchedPhrase
+            )?.structuredDetails
             otherMeanings = dbDetails?.secondarySenses ?? []
             relatedPhrases = dbDetails?.collocations ?? []
         } else {
@@ -627,6 +639,7 @@ public final class ContextTranslationEngine {
             relatedPhrases = []
         }
 
+        let domainSuffix = pack.singleCharDomainTag.map { " · \($0)" } ?? ""
         return ContextTranslationResult(
             selectionRevision: selection.selectionRevision,
             targetText: selection.selectedNormalizedText,
@@ -640,7 +653,7 @@ public final class ContextTranslationEngine {
             otherMeanings: otherMeanings,
             relatedPhrases: relatedPhrases,
             mode: .contextAware,
-            engineName: pack.title,
+            engineName: "离线语境对齐\(domainSuffix)",
             fromCache: false,
             elapsedMs: 0.4
         )
@@ -689,19 +702,31 @@ public final class ContextTranslationEngine {
         let otherMeanings: [String]
         let relatedPhrases: [String]
 
+        let preferredPOS = SentenceMorphAnalyzer.preferredPOS(for: trimmed, inSentence: request.contextText)
+        let topicWeights = DocumentTopicProfiler.domainWeights(forSentence: request.contextText, pack: dictionaryPack)
+        let matchedPhrase = trimmed.contains(" ") ? dictionaryService.probePhrase(inSentence: trimmed, pack: dictionaryPack) : nil
+
         if isWordOrKnownPhrase {
             let dual = HoverLookupEngine.dualMeanings(
                 for: trimmed,
                 contextSentence: request.contextText,
                 savedEntries: savedEntries,
                 dictionaryPack: dictionaryPack,
+                preferredPOS: preferredPOS,
+                topicDomainWeights: topicWeights,
+                matchedPhrase: matchedPhrase,
                 dictionaryService: dictionaryService
             )
             primary = dual.contextMeaning
-            senseNote = dual.dictionarySummary.isEmpty || dual.dictionarySummary == dual.contextMeaning
-                ? nil
-                : dual.dictionarySummary
-            let dbDetails = dictionaryService.lookup(wordOrPhrase: trimmed, pack: dictionaryPack)?.structuredDetails
+            let cleanSummary = TranslationSanitizer.pureTranslation(dual.dictionarySummary, maxSegments: 5)
+            senseNote = cleanSummary.isEmpty || cleanSummary == dual.contextMeaning ? nil : cleanSummary
+            let dbDetails = dictionaryService.lookup(
+                wordOrPhrase: trimmed,
+                pack: dictionaryPack,
+                preferredPOS: preferredPOS,
+                topicDomainWeights: topicWeights,
+                matchedPhrase: matchedPhrase
+            )?.structuredDetails
             otherMeanings = dbDetails?.secondarySenses ?? []
             relatedPhrases = dbDetails?.collocations ?? []
         } else {
@@ -718,6 +743,7 @@ public final class ContextTranslationEngine {
         }
 
         let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        let domainSuffix = dictionaryPack.singleCharDomainTag.map { " · \($0)" } ?? ""
         return ContextTranslationResult(
             selectionRevision: request.selectionRevision,
             targetText: request.targetText,
@@ -731,7 +757,7 @@ public final class ContextTranslationEngine {
             otherMeanings: otherMeanings,
             relatedPhrases: relatedPhrases,
             mode: .contextAware,
-            engineName: "\(dictionaryPack.title) · 离线语境对齐",
+            engineName: "离线语境对齐\(domainSuffix)",
             fromCache: false,
             elapsedMs: elapsed
         )

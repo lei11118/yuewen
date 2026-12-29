@@ -2,30 +2,36 @@ import CoreGraphics
 import Foundation
 
 /// 基于 PDF 1.7 / ISO 32000-1 与 CoreGraphics `CGPDFContentStream` / `CGPDFOperatorTable` / `CGPDFScanner`
-/// 的通用原生文字流提取引擎（不硬编码任何特定文档字体或文本）。
+/// 的通用原生文字流与矢量图形隔断提取引擎（不硬编码任何特定文档字体或文本）。
 public enum PDFContentStreamExtractor {
 
     public struct ExtractionResult: Sendable {
         public let fragments: [RawTextFragment]
         public let visualGapSplitCount: Int
+        public let graphicBarriers: [LayoutGraphicBarrier]
 
-        public init(fragments: [RawTextFragment], visualGapSplitCount: Int) {
+        public init(
+            fragments: [RawTextFragment],
+            visualGapSplitCount: Int,
+            graphicBarriers: [LayoutGraphicBarrier] = []
+        ) {
             self.fragments = fragments
             self.visualGapSplitCount = visualGapSplitCount
+            self.graphicBarriers = graphicBarriers
         }
     }
 
-    /// 从 `CGPDFPage` 提取原生文字片段，并将坐标系对齐至 `pageBounds`（与 `PDFPage.bounds(for: .mediaBox)` 一致）。
+    /// 从 `CGPDFPage` 提取原生文字片段与页面级矢量图形隔断，并将坐标系对齐至 `pageBounds`（与 `PDFPage.bounds(for: .mediaBox)` 一致）。
     public static func extract(
         cgPage: CGPDFPage,
         pageBounds: CGRect,
         pageIndex: Int
     ) -> ExtractionResult {
         guard pageBounds.width > 0.5, pageBounds.height > 0.5 else {
-            return ExtractionResult(fragments: [], visualGapSplitCount: 0)
+            return ExtractionResult(fragments: [], visualGapSplitCount: 0, graphicBarriers: [])
         }
         guard let pageDict = cgPage.dictionary else {
-            return ExtractionResult(fragments: [], visualGapSplitCount: 0)
+            return ExtractionResult(fragments: [], visualGapSplitCount: 0, graphicBarriers: [])
         }
 
         var rootResources: CGPDFDictionaryRef?
@@ -53,6 +59,7 @@ public enum PDFContentStreamExtractor {
 
         let context = StreamScanContext(
             pageIndex: pageIndex,
+            pageBounds: pageBounds.standardized,
             pageTransform: pageTransform,
             initialResources: rootResources
         )
@@ -68,7 +75,8 @@ public enum PDFContentStreamExtractor {
 
         return ExtractionResult(
             fragments: context.fragments,
-            visualGapSplitCount: context.visualGapSplitCount
+            visualGapSplitCount: context.visualGapSplitCount,
+            graphicBarriers: context.graphicBarriers
         )
     }
 
@@ -87,9 +95,34 @@ private struct OperatorTableBox: @unchecked Sendable {
 private enum SharedOperatorTable {
     static let box: OperatorTableBox = {
         let table = CGPDFOperatorTableCreate()!
+        // Graphics State & CTM
         CGPDFOperatorTableSetCallback(table, "q", opPushGraphicsState)
         CGPDFOperatorTableSetCallback(table, "Q", opPopGraphicsState)
         CGPDFOperatorTableSetCallback(table, "cm", opConcatMatrix)
+        CGPDFOperatorTableSetCallback(table, "w", opSetLineWidth)
+
+        // Path Construction & Clipping & Painting
+        CGPDFOperatorTableSetCallback(table, "m", opMoveTo)
+        CGPDFOperatorTableSetCallback(table, "l", opLineTo)
+        CGPDFOperatorTableSetCallback(table, "c", opCurveTo)
+        CGPDFOperatorTableSetCallback(table, "v", opCurveToV)
+        CGPDFOperatorTableSetCallback(table, "y", opCurveToY)
+        CGPDFOperatorTableSetCallback(table, "h", opClosePath)
+        CGPDFOperatorTableSetCallback(table, "re", opAppendRect)
+        CGPDFOperatorTableSetCallback(table, "S", opStrokePath)
+        CGPDFOperatorTableSetCallback(table, "s", opCloseAndStrokePath)
+        CGPDFOperatorTableSetCallback(table, "f", opFillPath)
+        CGPDFOperatorTableSetCallback(table, "F", opFillPath)
+        CGPDFOperatorTableSetCallback(table, "f*", opFillEvenOddPath)
+        CGPDFOperatorTableSetCallback(table, "B", opFillAndStrokePath)
+        CGPDFOperatorTableSetCallback(table, "B*", opFillAndStrokeEvenOddPath)
+        CGPDFOperatorTableSetCallback(table, "b", opCloseFillAndStrokePath)
+        CGPDFOperatorTableSetCallback(table, "b*", opCloseFillAndStrokeEvenOddPath)
+        CGPDFOperatorTableSetCallback(table, "W", opClipPath)
+        CGPDFOperatorTableSetCallback(table, "W*", opClipEvenOddPath)
+        CGPDFOperatorTableSetCallback(table, "n", opEndPath)
+
+        // Text State & Text Showing
         CGPDFOperatorTableSetCallback(table, "BT", opBeginText)
         CGPDFOperatorTableSetCallback(table, "ET", opEndText)
         CGPDFOperatorTableSetCallback(table, "Tf", opSetFont)
@@ -139,6 +172,116 @@ private let opConcatMatrix: CGPDFOperatorCallback = { scanner, info in
           CGPDFScannerPopNumber(scanner, &a) else { return }
     let m = CGAffineTransform(a: a, b: b, c: c, d: d, tx: e, ty: f)
     contextFromInfo(info)?.concatCTM(m)
+}
+
+private let opSetLineWidth: CGPDFOperatorCallback = { scanner, info in
+    var w: CGPDFReal = 1.0
+    guard CGPDFScannerPopNumber(scanner, &w) else { return }
+    contextFromInfo(info)?.setLineWidth(w)
+}
+
+private let opMoveTo: CGPDFOperatorCallback = { scanner, info in
+    var y: CGPDFReal = 0, x: CGPDFReal = 0
+    guard CGPDFScannerPopNumber(scanner, &y),
+          CGPDFScannerPopNumber(scanner, &x) else { return }
+    contextFromInfo(info)?.moveTo(x: x, y: y)
+}
+
+private let opLineTo: CGPDFOperatorCallback = { scanner, info in
+    var y: CGPDFReal = 0, x: CGPDFReal = 0
+    guard CGPDFScannerPopNumber(scanner, &y),
+          CGPDFScannerPopNumber(scanner, &x) else { return }
+    contextFromInfo(info)?.lineTo(x: x, y: y)
+}
+
+private let opCurveTo: CGPDFOperatorCallback = { scanner, info in
+    var y3: CGPDFReal = 0, x3: CGPDFReal = 0
+    var y2: CGPDFReal = 0, x2: CGPDFReal = 0
+    var y1: CGPDFReal = 0, x1: CGPDFReal = 0
+    guard CGPDFScannerPopNumber(scanner, &y3),
+          CGPDFScannerPopNumber(scanner, &x3),
+          CGPDFScannerPopNumber(scanner, &y2),
+          CGPDFScannerPopNumber(scanner, &x2),
+          CGPDFScannerPopNumber(scanner, &y1),
+          CGPDFScannerPopNumber(scanner, &x1) else { return }
+    contextFromInfo(info)?.curveTo(endX: x3, endY: y3)
+}
+
+private let opCurveToV: CGPDFOperatorCallback = { scanner, info in
+    var y3: CGPDFReal = 0, x3: CGPDFReal = 0
+    var y2: CGPDFReal = 0, x2: CGPDFReal = 0
+    guard CGPDFScannerPopNumber(scanner, &y3),
+          CGPDFScannerPopNumber(scanner, &x3),
+          CGPDFScannerPopNumber(scanner, &y2),
+          CGPDFScannerPopNumber(scanner, &x2) else { return }
+    contextFromInfo(info)?.curveTo(endX: x3, endY: y3)
+}
+
+private let opCurveToY: CGPDFOperatorCallback = { scanner, info in
+    var y3: CGPDFReal = 0, x3: CGPDFReal = 0
+    var y1: CGPDFReal = 0, x1: CGPDFReal = 0
+    guard CGPDFScannerPopNumber(scanner, &y3),
+          CGPDFScannerPopNumber(scanner, &x3),
+          CGPDFScannerPopNumber(scanner, &y1),
+          CGPDFScannerPopNumber(scanner, &x1) else { return }
+    contextFromInfo(info)?.curveTo(endX: x3, endY: y3)
+}
+
+private let opClosePath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.closeSubpath()
+}
+
+private let opAppendRect: CGPDFOperatorCallback = { scanner, info in
+    var h: CGPDFReal = 0, w: CGPDFReal = 0, y: CGPDFReal = 0, x: CGPDFReal = 0
+    guard CGPDFScannerPopNumber(scanner, &h),
+          CGPDFScannerPopNumber(scanner, &w),
+          CGPDFScannerPopNumber(scanner, &y),
+          CGPDFScannerPopNumber(scanner, &x) else { return }
+    contextFromInfo(info)?.appendRect(x: x, y: y, width: w, height: h)
+}
+
+private let opStrokePath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: true, fill: false, closeFirst: false)
+}
+
+private let opCloseAndStrokePath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: true, fill: false, closeFirst: true)
+}
+
+private let opFillPath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: false, fill: true, closeFirst: false)
+}
+
+private let opFillEvenOddPath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: false, fill: true, closeFirst: false)
+}
+
+private let opFillAndStrokePath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: true, fill: true, closeFirst: false)
+}
+
+private let opFillAndStrokeEvenOddPath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: true, fill: true, closeFirst: false)
+}
+
+private let opCloseFillAndStrokePath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: true, fill: true, closeFirst: true)
+}
+
+private let opCloseFillAndStrokeEvenOddPath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.paintPath(stroke: true, fill: true, closeFirst: true)
+}
+
+private let opClipPath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.applyClipPath()
+}
+
+private let opClipEvenOddPath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.applyClipPath()
+}
+
+private let opEndPath: CGPDFOperatorCallback = { _, info in
+    contextFromInfo(info)?.endPathWithoutPaint()
 }
 
 private let opBeginText: CGPDFOperatorCallback = { _, info in
@@ -278,7 +421,10 @@ private func dataFromPDFString(_ pdfString: CGPDFStringRef) -> Data {
 private final class StreamScanContext {
     private struct GraphicsState {
         var ctm: CGAffineTransform = .identity
+        var lineWidth: CGFloat = 1.0
+        var clipRect: CGRect?
         var font: PDFFontDecoder?
+        var fontKey: Int = 0
         var fontSize: CGFloat = 10.0
         var charSpacing: CGFloat = 0.0
         var wordSpacing: CGFloat = 0.0
@@ -287,12 +433,25 @@ private final class StreamScanContext {
         var textRise: CGFloat = 0.0
     }
 
+    private struct PathSegment {
+        let p0: CGPoint
+        let p1: CGPoint
+    }
+
     let pageIndex: Int
+    let pageBounds: CGRect
     let pageTransform: CGAffineTransform
     private var graphicsStack: [GraphicsState] = []
     private var state = GraphicsState()
     private var textMatrix: CGAffineTransform = .identity
     private var textLineMatrix: CGAffineTransform = .identity
+
+    // Path construction state (coordinates already mapped into page space via state.ctm * pageTransform)
+    private var pathSegments: [PathSegment] = []
+    private var pathRects: [CGRect] = []
+    private var currentPoint: CGPoint?
+    private var subpathStart: CGPoint?
+    private var pathHasCurve: Bool = false
 
     private var resourceStack: [CGPDFDictionaryRef] = []
     private var fontCache: [Int: PDFFontDecoder] = [:]
@@ -303,15 +462,26 @@ private final class StreamScanContext {
     // Current token assembly state
     private var currentTokenText: String = ""
     private var currentTokenRect: CGRect = .null
+    private var currentTokenFontKey: Int = 0
+    private var currentTokenStyle: TextFragmentStyleMetadata?
+    private var currentTokenTextRise: CGFloat = 0.0
+    private var currentTokenMissedCMap: Bool = false
     private var prevGlyphEndPoint: CGPoint?
     private var prevBaselineDir: CGVector = CGVector(dx: 1, dy: 0)
     private var prevFontSize: CGFloat = 10.0
 
     private(set) var fragments: [RawTextFragment] = []
     private(set) var visualGapSplitCount: Int = 0
+    private(set) var graphicBarriers: [LayoutGraphicBarrier] = []
 
-    init(pageIndex: Int, pageTransform: CGAffineTransform, initialResources: CGPDFDictionaryRef?) {
+    init(
+        pageIndex: Int,
+        pageBounds: CGRect,
+        pageTransform: CGAffineTransform,
+        initialResources: CGPDFDictionaryRef?
+    ) {
         self.pageIndex = pageIndex
+        self.pageBounds = pageBounds
         self.pageTransform = pageTransform
         if let initialResources {
             self.resourceStack = [initialResources]
@@ -332,6 +502,303 @@ private final class StreamScanContext {
         state.ctm = m.concatenating(state.ctm)
     }
 
+    func setLineWidth(_ width: CGFloat) {
+        state.lineWidth = max(0.1, abs(width))
+    }
+
+    // MARK: - Path & Graphic Barrier Extraction
+
+    private var userToPageTransform: CGAffineTransform {
+        state.ctm.concatenating(pageTransform)
+    }
+
+    private var currentCTMScale: CGFloat {
+        let m = userToPageTransform
+        let sx = hypot(m.a, m.b)
+        let sy = hypot(m.c, m.d)
+        let avg = (sx + sy) * 0.5
+        return avg > 0.01 ? avg : 1.0
+    }
+
+    func moveTo(x: CGFloat, y: CGFloat) {
+        let pt = CGPoint(x: x, y: y).applying(userToPageTransform)
+        currentPoint = pt
+        subpathStart = pt
+    }
+
+    func lineTo(x: CGFloat, y: CGFloat) {
+        let pt = CGPoint(x: x, y: y).applying(userToPageTransform)
+        if let cur = currentPoint {
+            pathSegments.append(PathSegment(p0: cur, p1: pt))
+        }
+        currentPoint = pt
+    }
+
+    func curveTo(endX: CGFloat, endY: CGFloat) {
+        let pt = CGPoint(x: endX, y: endY).applying(userToPageTransform)
+        currentPoint = pt
+        pathHasCurve = true
+    }
+
+    func closeSubpath() {
+        if let cur = currentPoint, let start = subpathStart {
+            if hypot(cur.x - start.x, cur.y - start.y) > 0.1 {
+                pathSegments.append(PathSegment(p0: cur, p1: start))
+            }
+            currentPoint = start
+        }
+    }
+
+    func appendRect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
+        let toPage = userToPageTransform
+        let c0 = CGPoint(x: x, y: y).applying(toPage)
+        let c1 = CGPoint(x: x + width, y: y).applying(toPage)
+        let c2 = CGPoint(x: x + width, y: y + height).applying(toPage)
+        let c3 = CGPoint(x: x, y: y + height).applying(toPage)
+
+        let horizontalFirst = abs(c0.y - c1.y) <= 0.5 && abs(c1.x - c2.x) <= 0.5
+        let verticalFirst = abs(c0.x - c1.x) <= 0.5 && abs(c1.y - c2.y) <= 0.5
+        if horizontalFirst || verticalFirst {
+            let minX = min(min(c0.x, c1.x), min(c2.x, c3.x))
+            let maxX = max(max(c0.x, c1.x), max(c2.x, c3.x))
+            let minY = min(min(c0.y, c1.y), min(c2.y, c3.y))
+            let maxY = max(max(c0.y, c1.y), max(c2.y, c3.y))
+            pathRects.append(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
+        } else {
+            pathSegments.append(PathSegment(p0: c0, p1: c1))
+            pathSegments.append(PathSegment(p0: c1, p1: c2))
+            pathSegments.append(PathSegment(p0: c2, p1: c3))
+            pathSegments.append(PathSegment(p0: c3, p1: c0))
+        }
+        currentPoint = c0
+        subpathStart = c0
+    }
+
+    func applyClipPath() {
+        var bounds = CGRect.null
+        for r in pathRects {
+            bounds = bounds.isNull ? r : bounds.union(r)
+        }
+        for s in pathSegments {
+            let sr = CGRect(
+                x: min(s.p0.x, s.p1.x),
+                y: min(s.p0.y, s.p1.y),
+                width: abs(s.p1.x - s.p0.x),
+                height: abs(s.p1.y - s.p0.y)
+            )
+            bounds = bounds.isNull ? sr : bounds.union(sr)
+        }
+        guard !bounds.isNull, bounds.width > 1.0 || bounds.height > 1.0 else { return }
+        let expanded = CGRect(
+            x: bounds.minX,
+            y: bounds.minY,
+            width: max(1.0, bounds.width),
+            height: max(1.0, bounds.height)
+        )
+        if let existing = state.clipRect {
+            let inter = existing.intersection(expanded)
+            state.clipRect = inter.isNull ? CGRect.zero : inter
+        } else {
+            state.clipRect = expanded
+        }
+    }
+
+    func endPathWithoutPaint() {
+        pathSegments.removeAll(keepingCapacity: true)
+        pathRects.removeAll(keepingCapacity: true)
+        currentPoint = nil
+        subpathStart = nil
+        pathHasCurve = false
+    }
+
+    func paintPath(stroke: Bool, fill: Bool, closeFirst: Bool) {
+        if closeFirst {
+            closeSubpath()
+        }
+        defer { endPathWithoutPaint() }
+        guard stroke || fill else { return }
+
+        let effLW = max(0.5, state.lineWidth * currentCTMScale)
+        let pageW = max(1.0, pageBounds.width)
+        let pageH = max(1.0, pageBounds.height)
+
+        for rawRect in pathRects {
+            guard let clipped = clipRectManual(rawRect, to: state.clipRect) else { continue }
+            let rw = clipped.width
+            let rh = clipped.height
+            guard rw >= 0.05 || rh >= 0.05 else { continue }
+
+            // 忽略全页背景底色框或全页裁剪装饰框
+            if rw >= pageW * 0.88 && rh >= pageH * 0.88 {
+                continue
+            }
+
+            let thinThresh = max(4.5, effLW * 2.0)
+            if rw <= thinThresh && rh >= 20.0 {
+                let finalW = max(effLW, rw)
+                let box = CGRect(x: clipped.midX - finalW * 0.5, y: clipped.minY, width: finalW, height: rh)
+                graphicBarriers.append(LayoutGraphicBarrier(
+                    kind: .verticalDivider,
+                    bounds: PDFPageRect(box),
+                    isStroked: stroke,
+                    isFilled: fill,
+                    lineWidth: finalW
+                ))
+            } else if rh <= thinThresh && rw >= 20.0 {
+                let finalH = max(effLW, rh)
+                let box = CGRect(x: clipped.minX, y: clipped.midY - finalH * 0.5, width: rw, height: finalH)
+                graphicBarriers.append(LayoutGraphicBarrier(
+                    kind: .horizontalRule,
+                    bounds: PDFPageRect(box),
+                    isStroked: stroke,
+                    isFilled: fill,
+                    lineWidth: finalH
+                ))
+            } else if stroke && rw >= 12.0 && rh >= 10.0 {
+                let kind: LayoutGraphicBarrierKind = (fill && rw < pageW * 0.40 && rh >= 72.0) ? .boxBorder : .tableBorder
+                graphicBarriers.append(LayoutGraphicBarrier(
+                    kind: kind,
+                    bounds: PDFPageRect(clipped),
+                    isStroked: true,
+                    isFilled: fill,
+                    lineWidth: effLW
+                ))
+            } else if fill && !stroke {
+                if rw >= 36.0 && rh >= 36.0 && rw < pageW * 0.78 {
+                    // 实心侧边栏 / 提示框底块（排除宽幅全行底纹）
+                    graphicBarriers.append(LayoutGraphicBarrier(
+                        kind: .boxBorder,
+                        bounds: PDFPageRect(clipped),
+                        isStroked: false,
+                        isFilled: true,
+                        lineWidth: effLW
+                    ))
+                } else if rw >= 80.0 && rh >= 5.0 && rh < 36.0 {
+                    // 表头或通栏底纹条带：提取上下边界作为水平分割线（避免从条带中线劈开文本）
+                    let topRule = CGRect(x: clipped.minX, y: clipped.maxY - 0.5, width: rw, height: 1.0)
+                    let botRule = CGRect(x: clipped.minX, y: clipped.minY - 0.5, width: rw, height: 1.0)
+                    graphicBarriers.append(LayoutGraphicBarrier(
+                        kind: .horizontalRule,
+                        bounds: PDFPageRect(topRule),
+                        isStroked: false,
+                        isFilled: true,
+                        lineWidth: 1.0
+                    ))
+                    graphicBarriers.append(LayoutGraphicBarrier(
+                        kind: .horizontalRule,
+                        bounds: PDFPageRect(botRule),
+                        isStroked: false,
+                        isFilled: true,
+                        lineWidth: 1.0
+                    ))
+                }
+            }
+        }
+
+        if !pathSegments.isEmpty && !pathHasCurve {
+            // 若 4 条线段构成闭合轴对齐矩形，直接识别为 tableBorder / boxBorder
+            if pathSegments.count == 4, let closedBox = closedAxisAlignedBox(from: pathSegments) {
+                if let clipped = clipRectManual(closedBox, to: state.clipRect),
+                   !(clipped.width >= pageW * 0.88 && clipped.height >= pageH * 0.88),
+                   clipped.width >= 12.0 && clipped.height >= 10.0 {
+                    if stroke || (fill && clipped.width < pageW * 0.78 && clipped.height >= 36.0) {
+                        graphicBarriers.append(LayoutGraphicBarrier(
+                            kind: stroke ? .tableBorder : .boxBorder,
+                            bounds: PDFPageRect(clipped),
+                            isStroked: stroke,
+                            isFilled: fill,
+                            lineWidth: effLW
+                        ))
+                        return
+                    }
+                }
+            }
+
+            if stroke {
+                for seg in pathSegments {
+                    guard let (p0, p1) = clipSegmentManual(seg.p0, seg.p1, to: state.clipRect) else { continue }
+                    let dx = abs(p1.x - p0.x)
+                    let dy = abs(p1.y - p0.y)
+                    if dx <= 1.5 && dy >= 20.0 {
+                        let w = max(effLW, dx)
+                        let box = CGRect(x: (p0.x + p1.x) * 0.5 - w * 0.5, y: min(p0.y, p1.y), width: w, height: dy)
+                        if box.height < pageH * 0.92 {
+                            graphicBarriers.append(LayoutGraphicBarrier(
+                                kind: .verticalDivider,
+                                bounds: PDFPageRect(box),
+                                isStroked: true,
+                                isFilled: fill,
+                                lineWidth: effLW
+                            ))
+                        }
+                    } else if dy <= 1.5 && dx >= 20.0 {
+                        let h = max(effLW, dy)
+                        let box = CGRect(x: min(p0.x, p1.x), y: (p0.y + p1.y) * 0.5 - h * 0.5, width: dx, height: h)
+                        if box.width < pageW * 0.96 {
+                            graphicBarriers.append(LayoutGraphicBarrier(
+                                kind: .horizontalRule,
+                                bounds: PDFPageRect(box),
+                                isStroked: true,
+                                isFilled: fill,
+                                lineWidth: effLW
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func clipRectManual(_ rect: CGRect, to clip: CGRect?) -> CGRect? {
+        let s = rect.standardized
+        guard let clip else { return s }
+        if clip.isEmpty { return nil }
+        let minX = max(s.minX, clip.minX)
+        let maxX = min(s.maxX, clip.maxX)
+        let minY = max(s.minY, clip.minY)
+        let maxY = min(s.maxY, clip.maxY)
+        guard maxX >= minX, maxY >= minY else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private func clipSegmentManual(_ p0: CGPoint, _ p1: CGPoint, to clip: CGRect?) -> (CGPoint, CGPoint)? {
+        guard let clip else { return (p0, p1) }
+        if clip.isEmpty { return nil }
+        let minX = min(p0.x, p1.x), maxX = max(p0.x, p1.x)
+        let minY = min(p0.y, p1.y), maxY = max(p0.y, p1.y)
+        guard maxX >= clip.minX - 0.5, minX <= clip.maxX + 0.5,
+              maxY >= clip.minY - 0.5, minY <= clip.maxY + 0.5 else {
+            return nil
+        }
+        let cp0 = CGPoint(x: max(clip.minX, min(clip.maxX, p0.x)), y: max(clip.minY, min(clip.maxY, p0.y)))
+        let cp1 = CGPoint(x: max(clip.minX, min(clip.maxX, p1.x)), y: max(clip.minY, min(clip.maxY, p1.y)))
+        return (cp0, cp1)
+    }
+
+    private func closedAxisAlignedBox(from segments: [PathSegment]) -> CGRect? {
+        var hCount = 0
+        var vCount = 0
+        var minX = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+        for s in segments {
+            let dx = abs(s.p1.x - s.p0.x)
+            let dy = abs(s.p1.y - s.p0.y)
+            if dx <= 0.8 && dy > 2.0 { vCount += 1 }
+            else if dy <= 0.8 && dx > 2.0 { hCount += 1 }
+            else { return nil }
+            minX = min(minX, min(s.p0.x, s.p1.x))
+            maxX = max(maxX, max(s.p0.x, s.p1.x))
+            minY = min(minY, min(s.p0.y, s.p1.y))
+            maxY = max(maxY, max(s.p0.y, s.p1.y))
+        }
+        guard hCount == 2 && vCount == 2 else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    // MARK: - Text State & Decoding
+
     func beginText() {
         textMatrix = .identity
         textLineMatrix = .identity
@@ -343,7 +810,9 @@ private final class StreamScanContext {
 
     func setFont(name: String, size: CGFloat) {
         state.fontSize = size
-        state.font = resolveFont(named: name)
+        let (decoder, key) = resolveFont(named: name)
+        state.font = decoder
+        state.fontKey = key
     }
 
     func setCharSpacing(_ tc: CGFloat) { state.charSpacing = tc }
@@ -427,6 +896,7 @@ private final class StreamScanContext {
         let emWidth = max(1.0, hypot(trmPre.a, trmPre.b))
         let spaceWidthPt = max(0.5, (font.spaceWidthThousandths / 1000.0) * emWidth)
         let baseScale = absFS > 0.0001 ? absFS : 1.0
+        let currentIsSpecialMath = font.isMathFont || font.isType3Font || font.fontHasMissingCMap
 
         for (idx, glyph) in glyphs.enumerated() {
             let fullTmToPage = textMatrix.concatenating(state.ctm).concatenating(pageTransform)
@@ -465,6 +935,21 @@ private final class StreamScanContext {
                     return cat == .nonspacingMark || cat == .enclosingMark
                 }
 
+                // 若当前字符发生数学字体/Type3/字号跳跃/textRise 跳变，先行落盘旧词元以保留精确定位与 MathSpan 边界
+                if !currentTokenText.isEmpty {
+                    let prevSpecial = currentTokenStyle.map { $0.isMathFont || $0.isType3Font || $0.hasMissingCMap } ?? false
+                    let fontBoundarySplit = (state.fontKey != currentTokenFontKey) && (
+                        prevSpecial || currentIsSpecialMath
+                        || (currentTokenStyle?.isBold != font.isBold)
+                        || abs(emHeight - prevFontSize) > max(1.0, prevFontSize * 0.14)
+                    )
+                    let riseChanged = abs(state.textRise - currentTokenTextRise) > 0.5
+                    let sizeChanged = abs(emHeight - prevFontSize) > max(1.2, prevFontSize * 0.16)
+                    if fontBoundarySplit || riseChanged || sizeChanged {
+                        flushCurrentToken(followedBySpace: false)
+                    }
+                }
+
                 if let prevEnd = prevGlyphEndPoint, !currentTokenText.isEmpty {
                     let dx = originPt.x - prevEnd.x
                     let dy = originPt.y - prevEnd.y
@@ -483,6 +968,36 @@ private final class StreamScanContext {
                     } else if !isCombiningMark && alongGap > gapThresh && !(isFromMicroKerning && alongGap <= max(0.22 * emHeight, 0.52 * spaceWidthPt)) {
                         flushCurrentToken(followedBySpace: true)
                         visualGapSplitCount += 1
+                    }
+                }
+
+                if currentTokenText.isEmpty {
+                    currentTokenFontKey = state.fontKey
+                    currentTokenTextRise = state.textRise
+                    currentTokenMissedCMap = glyph.missedCMap || font.fontHasMissingCMap
+                    currentTokenStyle = TextFragmentStyleMetadata(
+                        fontName: font.fontName,
+                        fontSize: emHeight,
+                        textRise: state.textRise,
+                        isType3Font: font.isType3Font,
+                        isMathFont: font.isMathFont,
+                        hasMissingCMap: currentTokenMissedCMap,
+                        isBold: font.isBold,
+                        isItalic: font.isItalic
+                    )
+                } else if glyph.missedCMap && !currentTokenMissedCMap {
+                    currentTokenMissedCMap = true
+                    if let s = currentTokenStyle {
+                        currentTokenStyle = TextFragmentStyleMetadata(
+                            fontName: s.fontName,
+                            fontSize: s.fontSize,
+                            textRise: s.textRise,
+                            isType3Font: s.isType3Font,
+                            isMathFont: s.isMathFont,
+                            hasMissingCMap: true,
+                            isBold: s.isBold,
+                            isItalic: s.isItalic
+                        )
                     }
                 }
 
@@ -514,6 +1029,28 @@ private final class StreamScanContext {
 
     func finishPage() {
         flushCurrentToken(followedBySpace: false)
+        deduplicateBarriers()
+    }
+
+    private func deduplicateBarriers() {
+        guard graphicBarriers.count > 1 else { return }
+        var deduped: [LayoutGraphicBarrier] = []
+        deduped.reserveCapacity(graphicBarriers.count)
+        for barrier in graphicBarriers {
+            let b = barrier.bounds
+            let exists = deduped.contains { prev in
+                guard prev.kind == barrier.kind else { return false }
+                let pb = prev.bounds
+                return abs(pb.x - b.x) <= 0.8
+                    && abs(pb.y - b.y) <= 0.8
+                    && abs(pb.width - b.width) <= 1.5
+                    && abs(pb.height - b.height) <= 1.5
+            }
+            if !exists {
+                deduped.append(barrier)
+            }
+        }
+        graphicBarriers = deduped
     }
 
     private func flushCurrentToken(followedBySpace: Bool) {
@@ -524,12 +1061,15 @@ private final class StreamScanContext {
                     pageIndex: pageIndex,
                     text: trimmed,
                     bounds: PDFPageRect(currentTokenRect),
-                    followedByWhitespaceInSource: followedBySpace
+                    followedByWhitespaceInSource: followedBySpace,
+                    style: currentTokenStyle
                 )
             )
         }
         currentTokenText = ""
         currentTokenRect = .null
+        currentTokenStyle = nil
+        currentTokenMissedCMap = false
     }
 
     func invokeXObject(named name: String, parentScanner: CGPDFScannerRef) {
@@ -551,6 +1091,21 @@ private final class StreamScanContext {
         defer {
             formDepth -= 1
             activeFormStreams.remove(streamID)
+        }
+
+        flushCurrentToken(followedBySpace: false)
+        let savedPathSegments = pathSegments
+        let savedPathRects = pathRects
+        let savedCurrentPt = currentPoint
+        let savedSubpathStart = subpathStart
+        let savedPathHasCurve = pathHasCurve
+        endPathWithoutPaint()
+        defer {
+            pathSegments = savedPathSegments
+            pathRects = savedPathRects
+            currentPoint = savedCurrentPt
+            subpathStart = savedSubpathStart
+            pathHasCurve = savedPathHasCurve
         }
 
         pushGraphicsState()
@@ -614,7 +1169,7 @@ private final class StreamScanContext {
         return nil
     }
 
-    private func resolveFont(named name: String) -> PDFFontDecoder? {
+    private func resolveFont(named name: String) -> (PDFFontDecoder?, Int) {
         for resDict in resourceStack.reversed() {
             var fontsDict: CGPDFDictionaryRef?
             if CGPDFDictionaryGetDictionary(resDict, "Font", &fontsDict), let fontsDict {
@@ -622,15 +1177,15 @@ private final class StreamScanContext {
                 if CGPDFDictionaryGetDictionary(fontsDict, name, &fontDict), let fontDict {
                     let key = Int(bitPattern: UnsafeRawPointer(fontDict.rawValue))
                     if let cached = fontCache[key] {
-                        return cached
+                        return (cached, key)
                     }
                     let decoder = PDFFontDecoder(fontDictionary: fontDict)
                     fontCache[key] = decoder
-                    return decoder
+                    return (decoder, key)
                 }
             }
         }
-        return nil
+        return (nil, 0)
     }
 }
 
@@ -640,6 +1195,7 @@ private final class PDFFontDecoder {
     struct DecodedGlyph {
         let unicode: String
         let widthThousandths: CGFloat
+        let missedCMap: Bool
     }
 
     struct CodeSpaceRange {
@@ -648,7 +1204,14 @@ private final class PDFFontDecoder {
         let upper: UInt32
     }
 
+    let fontName: String
     let isType0: Bool
+    let isType3Font: Bool
+    let isMathFont: Bool
+    let isBold: Bool
+    let isItalic: Bool
+    let hasToUnicodeCMap: Bool
+    let fontHasMissingCMap: Bool
     let textScaleFactor: CGFloat
     let ascentThousandths: CGFloat
     let descentThousandths: CGFloat
@@ -660,6 +1223,7 @@ private final class PDFFontDecoder {
     private var simpleEncodingMap: [UInt8: String] = [:]
     private var widths: [UInt32: CGFloat] = [:]
     private var hasExplicitEncoding: Bool = false
+    private var hasCustomDifferences: Bool = false
 
     init(fontDictionary: CGPDFDictionaryRef) {
         var subtypePtr: UnsafePointer<CChar>?
@@ -668,9 +1232,26 @@ private final class PDFFontDecoder {
             subtypeStr = String(cString: subtypePtr)
         }
         self.isType0 = (subtypeStr == "Type0")
+        self.isType3Font = (subtypeStr == "Type3")
+
+        var rawFontName = ""
+        var baseFontPtr: UnsafePointer<CChar>?
+        if CGPDFDictionaryGetName(fontDictionary, "BaseFont", &baseFontPtr), let baseFontPtr {
+            rawFontName = String(cString: baseFontPtr)
+        } else {
+            var namePtr: UnsafePointer<CChar>?
+            if CGPDFDictionaryGetName(fontDictionary, "Name", &namePtr), let namePtr {
+                rawFontName = String(cString: namePtr)
+            }
+        }
+        let cleanedFontName = Self.stripSubsetPrefix(rawFontName)
+        self.fontName = cleanedFontName
+        self.isMathFont = Self.detectMathFont(named: cleanedFontName)
+        self.isBold = Self.detectBoldFont(named: cleanedFontName)
+        self.isItalic = Self.detectItalicFont(named: cleanedFontName)
 
         // Type3 字体允许自定义 /FontMatrix（通常 0.001，但可不同）
-        if subtypeStr == "Type3" {
+        if isType3Font {
             var fmArr: CGPDFArrayRef?
             if CGPDFDictionaryGetArray(fontDictionary, "FontMatrix", &fmArr),
                let fmArr, CGPDFArrayGetCount(fmArr) >= 1 {
@@ -703,6 +1284,7 @@ private final class PDFFontDecoder {
                 self.toUnicodeMap = parsed.mapping
             }
         }
+        self.hasToUnicodeCMap = !toUnicodeMap.isEmpty
 
         if isType0 {
             // 复合字体：读取 /DescendantFonts[0]
@@ -747,7 +1329,20 @@ private final class PDFFontDecoder {
                 }
             }
 
-            self.hasExplicitEncoding = Self.parseSimpleEncoding(from: fontDictionary, into: &self.simpleEncodingMap)
+            let encResult = Self.parseSimpleEncoding(from: fontDictionary, into: &self.simpleEncodingMap)
+            self.hasExplicitEncoding = encResult.hasExplicitEncoding
+            self.hasCustomDifferences = encResult.hasCustomDifferences
+        }
+
+        // 判定字体是否存在缺失 ToUnicode CMap（排除常规拉丁 WinAnsi/MacRoman 正文字体）
+        if isType0 && !hasToUnicodeCMap {
+            self.fontHasMissingCMap = true
+        } else if isType3Font && !hasToUnicodeCMap {
+            self.fontHasMissingCMap = true
+        } else if isMathFont && !hasToUnicodeCMap {
+            self.fontHasMissingCMap = true
+        } else {
+            self.fontHasMissingCMap = false
         }
 
         self.ascentThousandths = localAscent
@@ -798,9 +1393,9 @@ private final class PDFFontDecoder {
                     guard blen >= 1, blen <= 4, i + blen <= n else { continue }
                     let code = Self.readBigEndianUInt32(bytes, offset: i, length: blen)
                     if code >= cs.lower && code <= cs.upper {
-                        let uni = lookupUnicode(byteLength: blen, code: code)
+                        let (uni, missed) = lookupUnicode(byteLength: blen, code: code)
                         let w = widths[code] ?? defaultWidthThousandths
-                        result.append(DecodedGlyph(unicode: uni, widthThousandths: w))
+                        result.append(DecodedGlyph(unicode: uni, widthThousandths: w, missedCMap: missed))
                         i += blen
                         matched = true
                         break
@@ -811,32 +1406,88 @@ private final class PDFFontDecoder {
             if !matched {
                 let blen = (isType0 && i + 2 <= n) ? 2 : 1
                 let code = Self.readBigEndianUInt32(bytes, offset: i, length: blen)
-                let uni = lookupUnicode(byteLength: blen, code: code)
+                let (uni, missed) = lookupUnicode(byteLength: blen, code: code)
                 let w = widths[code] ?? defaultWidthThousandths
-                result.append(DecodedGlyph(unicode: uni, widthThousandths: w))
+                result.append(DecodedGlyph(unicode: uni, widthThousandths: w, missedCMap: missed))
                 i += blen
             }
         }
         return result
     }
 
-    private func lookupUnicode(byteLength: Int, code: UInt32) -> String {
+    private func lookupUnicode(byteLength: Int, code: UInt32) -> (unicode: String, missedCMap: Bool) {
         let key = Self.packCMapKey(byteLength: byteLength, code: code)
         if let mapped = toUnicodeMap[key] {
-            return Self.expandStandardLigatures(mapped)
+            return (Self.expandStandardLigatures(mapped), false)
         }
+        let missedBecausePartialCMap = hasToUnicodeCMap
         if byteLength == 1, let byteVal = UInt8(exactly: code) {
             if let encMapped = simpleEncodingMap[byteVal] {
-                return Self.expandStandardLigatures(encMapped)
+                return (Self.expandStandardLigatures(encMapped), missedBecausePartialCMap || (isType3Font && !hasToUnicodeCMap))
             }
             if !hasExplicitEncoding && (0x20...0x7E).contains(byteVal) {
-                return String(UnicodeScalar(byteVal))
+                return (String(UnicodeScalar(byteVal)), missedBecausePartialCMap || (isType3Font && !hasToUnicodeCMap))
             }
         }
         if !isType0 && (0x20...0x7E).contains(code), let scalar = UnicodeScalar(code), !hasExplicitEncoding {
-            return String(scalar)
+            return (String(scalar), missedBecausePartialCMap || (isType3Font && !hasToUnicodeCMap))
         }
-        return ""
+        // Type3 字体缺编码或 Type0 局部 CMap 缺项时，不破坏 garbled_cmap（Type1），但对 Type3 字符保留可追踪缺失标记
+        if isType3Font && (0x20...0x7E).contains(code), let scalar = UnicodeScalar(code) {
+            return (String(scalar), true)
+        }
+        let missed = hasToUnicodeCMap || isType0 || isType3Font
+        return ("", missed)
+    }
+
+    private static func stripSubsetPrefix(_ name: String) -> String {
+        guard name.count > 7 else { return name }
+        let idx = name.index(name.startIndex, offsetBy: 6)
+        if name[idx] == "+" {
+            return String(name[name.index(after: idx)...])
+        }
+        return name
+    }
+
+    private static func detectMathFont(named fontName: String) -> Bool {
+        let lower = fontName.lowercased()
+        guard !lower.isEmpty else { return false }
+        let mathPatterns = [
+            "cmmi", "cmsy", "cmex", "cmbsy", "cmmib",
+            "msam", "msbm", "mtmi", "mtsy", "mtex",
+            "stix", "cambriamath", "latinmodernmath", "lmmath",
+            "asanamath", "xitsmath", "pagellamath", "termesmath",
+            "bonummath", "scholamath", "euler", "eufm", "eusm",
+            "eurm", "eubm", "rsfs", "symbol", "mathjax",
+            "katex_math", "katex_ams", "katex_size", "mathematical", "math"
+        ]
+        for pattern in mathPatterns {
+            if lower.contains(pattern) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func detectBoldFont(named fontName: String) -> Bool {
+        let lower = fontName.lowercased()
+        return lower.contains("bold")
+            || lower.contains("-bd")
+            || lower.contains("cmbx")
+            || lower.contains("semibold")
+            || lower.contains("demibold")
+            || lower.contains("heavy")
+            || lower.contains("black")
+    }
+
+    private static func detectItalicFont(named fontName: String) -> Bool {
+        let lower = fontName.lowercased()
+        return lower.contains("italic")
+            || lower.contains("oblique")
+            || lower.contains("slanted")
+            || lower.contains("cmti")
+            || lower.contains("cmsl")
+            || lower.hasSuffix("-it")
     }
 
     private static func packCMapKey(byteLength: Int, code: UInt32) -> UInt64 {
@@ -1149,18 +1800,21 @@ private final class PDFFontDecoder {
 
     // MARK: - Simple Font Encoding & Differences + AGL
 
-    private static func parseSimpleEncoding(from fontDict: CGPDFDictionaryRef, into table: inout [UInt8: String]) -> Bool {
+    private static func parseSimpleEncoding(
+        from fontDict: CGPDFDictionaryRef,
+        into table: inout [UInt8: String]
+    ) -> (hasExplicitEncoding: Bool, hasCustomDifferences: Bool) {
         var encObj: CGPDFObjectRef?
         guard CGPDFDictionaryGetObject(fontDict, "Encoding", &encObj),
               let encObj else {
-            return false
+            return (false, false)
         }
         let type = CGPDFObjectGetType(encObj)
         if type == .name {
             var namePtr: UnsafePointer<CChar>?
             if CGPDFObjectGetValue(encObj, .name, &namePtr), let namePtr {
                 populateNamedEncoding(String(cString: namePtr), into: &table)
-                return true
+                return (true, false)
             }
         } else if type == .dictionary {
             var encDict: CGPDFDictionaryRef?
@@ -1172,9 +1826,11 @@ private final class PDFFontDecoder {
                     populateNamedEncoding("StandardEncoding", into: &table)
                 }
 
+                var hasDiffs = false
                 var diffArr: CGPDFArrayRef?
                 if CGPDFDictionaryGetArray(encDict, "Differences", &diffArr), let diffArr {
                     let count = CGPDFArrayGetCount(diffArr)
+                    hasDiffs = count > 0
                     var curCode = 0
                     for i in 0..<count {
                         var item: CGPDFObjectRef?
@@ -1197,10 +1853,10 @@ private final class PDFFontDecoder {
                         }
                     }
                 }
-                return true
+                return (true, hasDiffs)
             }
         }
-        return false
+        return (false, false)
     }
 
     private static func populateNamedEncoding(_ name: String, into table: inout [UInt8: String]) {
@@ -1309,8 +1965,17 @@ private final class PDFFontDecoder {
         "paragraph": "¶", "copyright": "©", "registered": "®", "trademark": "™",
         "degree": "°", "plusminus": "±", "multiply": "×", "divide": "÷",
         "lessequal": "≤", "greaterequal": "≥", "notequal": "≠", "approxequal": "≈",
-        "infinity": "∞", "integral": "∫", "summation": "∑", "product": "∏",
-        "radical": "√", "partialdiff": "∂", "increment": "∆", "Delta": "Δ", "Omega": "Ω",
+        "equivalence": "≡", "congruent": "≅", "proportional": "∝", "similar": "∼",
+        "infinity": "∞", "integral": "∫", "integraltext": "∫", "summation": "∑", "summationtext": "∑",
+        "product": "∏", "radical": "√", "partialdiff": "∂", "partial": "∂", "nabla": "∇",
+        "increment": "∆", "forall": "∀", "universal": "∀", "exists": "∃", "existential": "∃",
+        "element": "∈", "in": "∈", "notelement": "∉", "notin": "∉", "emptyset": "∅",
+        "propersubset": "⊂", "subset": "⊂", "reflexsubset": "⊆", "subseteq": "⊆",
+        "union": "∪", "intersection": "∩", "logicaland": "∧", "logicalor": "∨",
+        "arrowright": "→", "arrowleft": "←", "arrowboth": "↔", "arrowdblright": "⇒",
+        "therefore": "∴", "perpendicular": "⊥", "angle": "∠", "prime": "′", "second": "″",
+        "Delta": "Δ", "Gamma": "Γ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
+        "Sigma": "Σ", "Upsilon": "Υ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
         "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε",
         "zeta": "ζ", "eta": "η", "theta": "θ", "iota": "ι", "kappa": "κ",
         "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π",
