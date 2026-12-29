@@ -158,7 +158,8 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         let extractor = DocumentTextExtractor()
 
         // Page 0
-        let layer0 = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "m2-complex-p0", pageIndex: 0))
+        let rawLayer0 = await extractor.pageTextLayer(for: doc, documentFingerprint: "m2-complex-p0", pageIndex: 0)
+        let layer0 = try XCTUnwrap(rawLayer0)
         let tree0 = try XCTUnwrap(layer0.layoutTree, "PageTextLayer 必须挂载 PageLayoutTree")
         XCTAssertEqual(layer0.sourceKind, .nativePDF)
 
@@ -202,7 +203,8 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         XCTAssertEqual(supSel.selectedNormalizedText, "2", "点击 MathSpan 上标 '2' 应实现符号级单选而非合并成 'x2'")
 
         // Page 1: 纯 Whitespace River 分栏 + 字体字号跳变分块 + 左栏局部脚注不切断同 Y 右栏
-        let layer1 = try XCTUnwrap(await extractor.pageTextLayer(for: doc, documentFingerprint: "m2-complex-p1", pageIndex: 1))
+        let rawLayer1 = await extractor.pageTextLayer(for: doc, documentFingerprint: "m2-complex-p1", pageIndex: 1)
+        let layer1 = try XCTUnwrap(rawLayer1)
         let tree1 = try XCTUnwrap(layer1.layoutTree)
         let bodyRegions1 = tree1.regions.filter { $0.kind == .body }
         XCTAssertTrue(bodyRegions1.contains { $0.columns.count == 2 }, "无竖线页面必须凭 Whitespace River (>=1.6*bodyFS, >=3行) 自动分出 2 栏")
@@ -232,7 +234,8 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         let scannedURL = try fixtureURL(named: "scanned_image_only")
         let scannedDoc = try XCTUnwrap(PDFDocument(url: scannedURL))
 
-        let layer = try XCTUnwrap(await extractor.pageTextLayer(for: scannedDoc, documentFingerprint: "m2-ocr-layout", pageIndex: 0))
+        let rawLayer = await extractor.pageTextLayer(for: scannedDoc, documentFingerprint: "m2-ocr-layout", pageIndex: 0)
+        let layer = try XCTUnwrap(rawLayer)
         XCTAssertEqual(layer.sourceKind, .visionOCR)
         let tree = try XCTUnwrap(layer.layoutTree)
         XCTAssertTrue(tree.regions.contains { $0.kind == .table }, "OCR 表格边框与隔断应生成 .table Region")
@@ -255,7 +258,8 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         let realSampleURL = try testSampleURL(named: "synthetic_scanned_table_multicol")
         let realDoc = try XCTUnwrap(PDFDocument(url: realSampleURL))
         let realExtractor = DocumentTextExtractor(ocrService: VisionOCRService())
-        let realLayer = try XCTUnwrap(await realExtractor.pageTextLayer(for: realDoc, documentFingerprint: "m2-real-ocr", pageIndex: 0))
+        let rawRealLayer = await realExtractor.pageTextLayer(for: realDoc, documentFingerprint: "m2-real-ocr", pageIndex: 0)
+        let realLayer = try XCTUnwrap(rawRealLayer)
         XCTAssertEqual(realLayer.sourceKind, .visionOCR)
         let realTree = try XCTUnwrap(realLayer.layoutTree)
         XCTAssertFalse(realTree.allBlocks.isEmpty)
@@ -371,7 +375,8 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         // (A) two_column_academic.pdf：水平拖入右栏 -> 严禁跨越并吞右栏
         let twoColURL = try fixtureURL(named: "two_column_academic")
         let twoColDoc = try XCTUnwrap(PDFDocument(url: twoColURL))
-        let twoColLayer = try XCTUnwrap(await extractor.pageTextLayer(for: twoColDoc, documentFingerprint: "m2-2col", pageIndex: 0))
+        let rawTwoColLayer = await extractor.pageTextLayer(for: twoColDoc, documentFingerprint: "m2-2col", pageIndex: 0)
+        let twoColLayer = try XCTUnwrap(rawTwoColLayer)
 
         let leftLine1Run = try XCTUnwrap(twoColLayer.originalRuns.first { $0.text == "Left" })
         let rightLine1Run = try XCTUnwrap(twoColLayer.originalRuns.first { $0.text == "Right" })
@@ -401,8 +406,10 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         // (B) complex_academic_layout.pdf Page 0 & Page 1 系统性 0% 误选率回归
         let complexURL = try fixtureURL(named: "complex_academic_layout")
         let complexDoc = try XCTUnwrap(PDFDocument(url: complexURL))
-        let layer0 = try XCTUnwrap(await extractor.pageTextLayer(for: complexDoc, documentFingerprint: "m2-c0", pageIndex: 0))
-        let layer1 = try XCTUnwrap(await extractor.pageTextLayer(for: complexDoc, documentFingerprint: "m2-c1", pageIndex: 1))
+        let rawLayer0 = await extractor.pageTextLayer(for: complexDoc, documentFingerprint: "m2-c0", pageIndex: 0)
+        let layer0 = try XCTUnwrap(rawLayer0)
+        let rawLayer1 = await extractor.pageTextLayer(for: complexDoc, documentFingerprint: "m2-c1", pageIndex: 1)
+        let layer1 = try XCTUnwrap(rawLayer1)
 
         struct MisSelectionProbe {
             let name: String
