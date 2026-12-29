@@ -142,6 +142,7 @@ public enum SentenceMorphAnalyzer {
             return true
         }
 
+        let analyzedTokens = tokens
         cacheLock.withLock { box in
             if box.entries[capped] == nil {
                 if box.order.count >= maxCachedSentences {
@@ -150,9 +151,9 @@ public enum SentenceMorphAnalyzer {
                 }
                 box.order.append(capped)
             }
-            box.entries[capped] = tokens
+            box.entries[capped] = analyzedTokens
         }
-        return tokens
+        return analyzedTokens
     }
 
     public static func preferredPOS(for rawWord: String, inSentence sentence: String) -> NLTag? {

@@ -248,7 +248,7 @@ public final class ContextTranslationEngine {
         savedEntries = await dictionaryStore.loadDictionaryEntries()
     }
 
-    public static func detectLanguageCode(for text: String) -> String {
+    nonisolated public static func detectLanguageCode(for text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "en" }
 

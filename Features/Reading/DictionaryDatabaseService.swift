@@ -1264,6 +1264,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
         for (tag, weight) in topicDomainWeights where weight >= 0.45 {
             domainMask |= domainBitMask(forTag: tag)
         }
+        let resolvedDomainMask = domainMask
 
         return lock.withLock {
             ensureOpenLocked()
@@ -1272,7 +1273,7 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
                 lemmas: lemmas,
                 canBridgeToNext: canBridgeToNext,
                 hoverTokenIndex: hoverTokenIndex,
-                preferredDomainMask: domainMask
+                preferredDomainMask: resolvedDomainMask
             ) else {
                 return nil
             }

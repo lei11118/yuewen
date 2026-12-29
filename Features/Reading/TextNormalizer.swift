@@ -75,8 +75,8 @@ public enum TextNormalizer {
             sourceKind: .nativePDF,
             fragments: fragments,
             pageWidth: pageWidth,
-            pageHeight: pageHeight,
-            graphicBarriers: graphicBarriers
+            graphicBarriers: graphicBarriers,
+            pageHeight: pageHeight
         )
         return layer.layoutTree ?? PageLayoutTree(
             pageIndex: pageIndex,
@@ -132,7 +132,7 @@ public enum TextNormalizer {
                 let tol = max(5.0, min(14.0, minH * 0.65))
                 let prevLastX = layer.originalRuns[last[last.count - 1]].bounds.x
                 // 若 Y 落在同行容差内且保持从左向右行内阅读流，归入同一行
-                if abs(r.midY - avgMidY) <= tol && r.x >= prevLastX - minH {
+                if abs(r.midY - avgMidY) <= tol && r.minX >= prevLastX - minH {
                     linesOfIndices[linesOfIndices.count - 1].append(idx)
                     lineMidSums[linesOfIndices.count - 1] += r.midY
                     continue
