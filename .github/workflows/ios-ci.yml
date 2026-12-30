@@ -141,12 +141,26 @@ jobs:
           assert not os.path.exists(z_path), f"Compressed fixture must be removed before xcodegen: {z_path}"
           PY
 
-      - name: Install XcodeGen (No Auto-Update)
+      - name: Cache XcodeGen 2.49.1 Binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/xcodegen-2.49.1
+          key: macos-xcodegen-2.49.1
+
+      - name: Install XcodeGen (Prebuilt Binary, Zero Homebrew)
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 brew install xcodegen
+          XCODEGEN_DIR="$HOME/.local/xcodegen-2.49.1"
+          XCODEGEN_BIN=$(find "$XCODEGEN_DIR" -type f -name xcodegen 2>/dev/null | head -n 1 || true)
+          if [ -z "$XCODEGEN_BIN" ]; then
+            mkdir -p "$XCODEGEN_DIR"
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+            unzip -q -o /tmp/xcodegen.zip -d "$XCODEGEN_DIR"
+            rm -f /tmp/xcodegen.zip
+            XCODEGEN_BIN=$(find "$XCODEGEN_DIR" -type f -name xcodegen | head -n 1)
+            chmod +x "$XCODEGEN_BIN"
           fi
-          xcodegen --version
+          echo "$(dirname "$XCODEGEN_BIN")" >> "$GITHUB_PATH"
+          "$XCODEGEN_BIN" --version
 
       - name: Generate Xcode project
         run: xcodegen generate --use-cache
