@@ -104,9 +104,8 @@ final class P0P1SecurityAndReliabilityTests: XCTestCase {
             let dbData = try enc.encode(payload)
             let manifest = BackupManifest(
                 backupFormatVersion: BackupManifest.currentBackupFormatVersion,
-                schemaVersion: UserDatabaseStore.currentSchemaVersion,
+                databaseSchemaVersion: UserDatabaseStore.currentSchemaVersion,
                 strokeFormatVersion: UserDatabaseStore.currentStrokeFormatVersion,
-                appVersion: "test",
                 databasePayloadSHA256: BackupManager.sha256Hex(dbData),
                 assets: [
                     BackupAssetChecksum(
@@ -337,7 +336,7 @@ final class P0P1SecurityAndReliabilityTests: XCTestCase {
             dueAt: Date(timeIntervalSince1970: 1_765_000_000),
             lastReviewedAt: Date(timeIntervalSince1970: 1_763_790_400)
         )
-        var customWeights = FSRSParameters.defaultWeights
+        var customWeights = FSRSParameters.default.weights
         customWeights[20] = 0.24
         let customParams = FSRSParameters(
             requestRetention: 0.83,
@@ -556,6 +555,6 @@ final class P0P1SecurityAndReliabilityTests: XCTestCase {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
         let projection = try XCTUnwrap(session.paretoProjection, "异步后台帕累托留存仿真应在 3 秒内回填至主线程")
-        XCTAssertEqual(projection.points.count, RetentionParetoPreset.allCases.count)
+        XCTAssertEqual(projection.operatingPoints.count, RetentionParetoPreset.allCases.count)
     }
 }
