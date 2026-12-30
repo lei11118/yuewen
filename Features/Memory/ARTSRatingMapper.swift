@@ -124,7 +124,7 @@ public enum ARTSRatingMapper {
                 remembered: true,
                 mappedRating: .good,
                 sanitizedLatencyMs: sanitized,
-                personalRTQuantile: q,
+                personalRTQuantile: quantile,
                 grantsHandwrittenActiveBonus: false,
                 rationale: "关键词提示后想起 → 良好"
             )
