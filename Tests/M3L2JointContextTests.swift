@@ -331,14 +331,14 @@ final class M3L2JointContextTests: XCTestCase {
 
     func testLookupSessionAsyncL2RefreshAndStaleHoverCancellation() async throws {
         let dbPath = makeTempCachePath()
-        let userDBPath = FileManager.default.temporaryDirectory
-            .appendingPathComponent("yuewen_m3_user_\(UUID().uuidString).sqlite").path
+        let userDBURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yuewen_m3_user_\(UUID().uuidString).sqlite")
         defer {
             try? FileManager.default.removeItem(atPath: dbPath)
-            try? FileManager.default.removeItem(atPath: userDBPath)
+            try? FileManager.default.removeItem(at: userDBURL)
         }
 
-        let userDB = UserDatabaseStore(databasePath: userDBPath)
+        let userDB = UserDatabaseStore(databaseURL: userDBURL)
         let diagnostics = DiagnosticsTracker()
         let session = LookupSession(databaseStore: userDB, diagnostics: diagnostics)
 

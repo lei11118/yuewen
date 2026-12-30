@@ -294,6 +294,15 @@ final class M3PhysicalWritingTests: XCTestCase {
         XCTAssertEqual(decoded.samples.count, flickSamples.count)
     }
 
+    private func commitAndAwait(_ commandBuffer: MTLCommandBuffer) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            commandBuffer.addCompletedHandler { _ in
+                continuation.resume()
+            }
+            commandBuffer.commit()
+        }
+    }
+
     // MARK: - 4. 1024×1024 视口按需瓦片池 + 缩放 > 1.5× 异步重烘
 
     func testTilePoolViewportCachingAndZoomAsyncRebakeThreshold() async throws {
@@ -360,8 +369,7 @@ final class M3PhysicalWritingTests: XCTestCase {
             tintedBlitPipeline: tintPipe,
             commandBuffer: cb1
         )
-        cb1.commit()
-        cb1.waitUntilCompleted()
+        await commitAndAwait(cb1)
 
         XCTAssertEqual(tiles1.count, 1)
         XCTAssertEqual(tiles1[0].texture.width, 1024)
@@ -390,8 +398,7 @@ final class M3PhysicalWritingTests: XCTestCase {
             tintedBlitPipeline: tintPipe,
             commandBuffer: cb2
         )
-        cb2.commit()
-        cb2.waitUntilCompleted()
+        await commitAndAwait(cb2)
 
         XCTAssertFalse(tilesDuringZoom.isEmpty, "缩放异步重烘期间必须继续 blit 旧瓦片避免白屏闪烁")
         XCTAssertGreaterThan(pool.asyncRebakeScheduledCount, 0, "缩放倍率变化 > 1.5× 必须触发后台异步重烘")
@@ -414,8 +421,7 @@ final class M3PhysicalWritingTests: XCTestCase {
             tintedBlitPipeline: tintPipe,
             commandBuffer: cb3
         )
-        cb3.commit()
-        cb3.waitUntilCompleted()
+        await commitAndAwait(cb3)
 
         XCTAssertGreaterThan(pool.completedAsyncRebakeCount, 0)
         XCTAssertFalse(tilesAfterRebake.isEmpty)
