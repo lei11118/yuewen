@@ -58,7 +58,18 @@ public final class MemoryManager {
     // MARK: - 牌组与帕累托目标留存率策略
 
     public func policy(for deckID: String) -> DeckMemoryPolicy {
-        deckPolicies[deckID] ?? deckPolicies["default"] ?? DeckMemoryPolicy(id: deckID)
+        if let existing = deckPolicies[deckID] {
+            return existing
+        }
+        let base = deckPolicies["default"] ?? DeckMemoryPolicy(id: "default")
+        return DeckMemoryPolicy(
+            id: deckID,
+            title: deckID == "default" ? base.title : deckID,
+            preset: base.preset,
+            customTargetRetention: base.customTargetRetention,
+            examDate: deckID == "default" ? base.examDate : nil,
+            dailyNewCardLimit: base.dailyNewCardLimit
+        )
     }
 
     public func setDeckPolicy(_ policy: DeckMemoryPolicy) {
@@ -69,13 +80,16 @@ public final class MemoryManager {
     }
 
     public func setParetoPreset(_ preset: RetentionParetoPreset, forDeck deckID: String = "default", examDate: Date? = nil) {
-        var existing = policy(for: deckID)
-        existing.preset = preset
-        existing.customTargetRetention = nil
-        if let examDate {
-            existing.examDate = examDate
-        }
-        setDeckPolicy(existing)
+        let base = policy(for: deckID)
+        let updated = DeckMemoryPolicy(
+            id: deckID,
+            title: base.title,
+            preset: preset,
+            customTargetRetention: nil,
+            examDate: examDate ?? base.examDate,
+            dailyNewCardLimit: base.dailyNewCardLimit
+        )
+        setDeckPolicy(updated)
     }
 
     public func effectiveParameters(forDeck deckID: String, asOf now: Date = Date()) -> FSRSParameters {
@@ -376,7 +390,10 @@ public final class MemoryManager {
             let sibling = cards[i]
             guard sibling.id != reviewedCard.id,
                   sibling.siblingGroupKey == groupKey,
-                  sibling.fsrsState.dueAt <= nextDayStart else {
+                  (sibling.fsrsState.phase == .new || sibling.fsrsState.dueAt <= nextDayStart) else {
+                continue
+            }
+            if let existingBuried = sibling.buriedUntil, existingBuried >= nextDayStart {
                 continue
             }
             var updated = sibling
