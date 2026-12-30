@@ -48,6 +48,32 @@ public struct StructuredContextTranslationPayload: Decodable, Sendable {
     public let relatedPhrases: [String]?
 }
 
+/// L2 深度语境层单次结构化「单词 + 词组」联合消歧响应负载。
+public struct JointDisambiguationAPIResponse: Decodable, Sendable {
+    public let isValidPhrase: Bool
+    public let phraseText: String?
+    public let phraseContextualMeaning: String?
+    public let wordContextualMeaning: String
+    public let recommendedSenseTag: String?
+    public let confidence: Double?
+
+    public init(
+        isValidPhrase: Bool,
+        phraseText: String? = nil,
+        phraseContextualMeaning: String? = nil,
+        wordContextualMeaning: String,
+        recommendedSenseTag: String? = nil,
+        confidence: Double? = nil
+    ) {
+        self.isValidPhrase = isValidPhrase
+        self.phraseText = phraseText
+        self.phraseContextualMeaning = phraseContextualMeaning
+        self.wordContextualMeaning = wordContextualMeaning
+        self.recommendedSenseTag = recommendedSenseTag
+        self.confidence = confidence
+    }
+}
+
 public enum OpenAIClientError: LocalizedError, Sendable {
     case invalidEndpoint
     case missingAPIKey
@@ -152,6 +178,79 @@ public struct OpenAICompatibleClient: Sendable {
         return try parseResponseData(data)
     }
 
+    /// L2 深度语境层联合消歧：单次请求输出「是否为有效词组 + 词组当前语境义 + 目标词独立语境义」。
+    public func disambiguateJointly(
+        targetWord: String,
+        candidatePhrase: String?,
+        contextSentence: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        domainHint: String? = nil,
+        candidateSenses: [String] = [],
+        config: OpenAIAPIConfiguration,
+        apiKey: String
+    ) async throws -> JointDisambiguationAPIResponse {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw OpenAIClientError.missingAPIKey
+        }
+        guard let endpoint = chatCompletionsURL(from: config.baseURLString) else {
+            throw OpenAIClientError.invalidEndpoint
+        }
+
+        let systemPrompt = """
+        You are an ultra-concise bilingual lexical disambiguation engine.
+        Given TARGET_WORD, optional CANDIDATE_PHRASE, and CONTEXT_SENTENCE, determine in one pass:
+        1. Whether CANDIDATE_PHRASE (or an adjacent multi-word expression containing TARGET_WORD in CONTEXT_SENTENCE) functions as a genuine idiomatic/collocational phrase here (isValidPhrase).
+        2. If isValidPhrase is true, provide phraseText and phraseContextualMeaning in TARGET_LANGUAGE.
+        3. Always provide wordContextualMeaning: the concise meaning of TARGET_WORD itself in this exact sentence in TARGET_LANGUAGE.
+        Rules:
+        - Output PURE concise translations only (1-8 words), NO part-of-speech labels (no n./v./adj.), NO dictionary brand names, NO commentary or explanations.
+        - Return STRICT JSON matching:
+        {"isValidPhrase": boolean, "phraseText": string|null, "phraseContextualMeaning": string|null, "wordContextualMeaning": string, "recommendedSenseTag": string|null, "confidence": number}
+        """
+
+        var lines: [String] = [
+            "SOURCE_LANGUAGE: \(sourceLanguage)",
+            "TARGET_LANGUAGE: \(targetLanguage)",
+            "TARGET_WORD: \(targetWord)"
+        ]
+        if let phrase = candidatePhrase?.trimmingCharacters(in: .whitespacesAndNewlines), !phrase.isEmpty {
+            lines.append("CANDIDATE_PHRASE: \(phrase)")
+        }
+        if let domain = domainHint?.trimmingCharacters(in: .whitespacesAndNewlines), !domain.isEmpty {
+            lines.append("DOMAIN: \(domain)")
+        }
+        if !candidateSenses.isEmpty {
+            lines.append("OFFLINE_SENSES: \(candidateSenses.prefix(6).joined(separator: "；"))")
+        }
+        lines.append("CONTEXT_SENTENCE: \(contextSentence)")
+
+        let body: [String: Any] = [
+            "model": config.modelName,
+            "temperature": min(config.temperature, 0.15),
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": lines.joined(separator: "\n")]
+            ]
+        ]
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 14
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await transport.perform(request)
+        guard (200...299).contains(response.statusCode) else {
+            let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
+            throw OpenAIClientError.httpError(statusCode: response.statusCode, message: snippet)
+        }
+
+        return try parseJointDisambiguationResponseData(data)
+    }
+
     public func testConnection(config: OpenAIAPIConfiguration, apiKey: String) async throws -> String {
         let payload = try await translateContextually(
             targetText: "bank",
@@ -231,6 +330,31 @@ public struct OpenAICompatibleClient: Sendable {
             otherMeanings: nil,
             relatedPhrases: nil
         )
+    }
+
+    private func parseJointDisambiguationResponseData(_ data: Data) throws -> JointDisambiguationAPIResponse {
+        struct ChatCompletionEnvelope: Decodable {
+            struct Choice: Decodable {
+                struct Message: Decodable {
+                    let content: String?
+                }
+                let message: Message
+            }
+            let choices: [Choice]
+        }
+
+        let envelope = try JSONDecoder().decode(ChatCompletionEnvelope.self, from: data)
+        guard let rawContent = envelope.choices.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawContent.isEmpty else {
+            throw OpenAIClientError.emptyResponse
+        }
+
+        let jsonCandidate = extractJSONObject(from: rawContent)
+        guard let jsonData = jsonCandidate.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(JointDisambiguationAPIResponse.self, from: jsonData) else {
+            throw OpenAIClientError.emptyResponse
+        }
+        return decoded
     }
 
     private func extractJSONObject(from text: String) -> String {

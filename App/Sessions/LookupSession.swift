@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import os
 import PDFKit
 import UIKit
 
@@ -31,7 +32,12 @@ public final class LookupSession {
     public var engineKind: TranslationEngineKind = .systemAppleTranslation
     public var activeDictionaryPack: DictionaryPackKind = .general
     public var dictionaryRevisionToken: Int = 0
-    public var openAIConfig: OpenAIAPIConfiguration = OpenAIAPIConfiguration()
+    public var openAIConfig: OpenAIAPIConfiguration = OpenAIAPIConfiguration() {
+        didSet {
+            let latest = openAIConfig
+            openAIConfigBox.withLock { $0 = latest }
+        }
+    }
     public var targetLanguage: String = "zh-Hans"
     public var sourceLanguageOverride: String = "auto"
     public var ocrLanguages: [String] = ["en-US", "zh-Hans"]
@@ -52,7 +58,11 @@ public final class LookupSession {
     public let diagnostics: DiagnosticsTracker
     public var translationEngine: ContextTranslationEngine
     public let viewportTranslator: ViewportContextTranslator
+    public var l2Disambiguator: L2ContextualDisambiguationService
     public let dictionaryService: DictionaryDatabaseService = .shared
+    @ObservationIgnored private nonisolated let openAIConfigBox = OSAllocatedUnfairLock<OpenAIAPIConfiguration>(
+        initialState: OpenAIAPIConfiguration()
+    )
 
     #if canImport(Translation)
     public let systemTranslationBridge: SystemTranslationBridge
@@ -86,10 +96,10 @@ public final class LookupSession {
         self.databaseStore = databaseStore
         self.diagnostics = diagnostics
 
+        let engineCache = TranslationCacheStore()
         #if canImport(Translation)
         let bridge = SystemTranslationBridge()
         self.systemTranslationBridge = bridge
-        let engineCache = TranslationCacheStore()
         self.translationEngine = ContextTranslationEngine(
             cacheStore: engineCache,
             directProvider: bridge,
@@ -97,10 +107,18 @@ public final class LookupSession {
         )
         self.viewportTranslator = ViewportContextTranslator(cacheStore: engineCache, directProvider: bridge)
         #else
-        let engineCache = TranslationCacheStore()
         self.translationEngine = ContextTranslationEngine(cacheStore: engineCache, dictionaryStore: databaseStore)
         self.viewportTranslator = ViewportContextTranslator(cacheStore: engineCache)
         #endif
+        let configLock = self.openAIConfigBox
+        let openAIDisambiguator = OpenAIJointDisambiguator(
+            configProvider: { configLock.withLock { $0 } }
+        )
+        self.l2Disambiguator = L2ContextualDisambiguationService(
+            cacheStore: engineCache,
+            onDeviceProvider: AppleFoundationModelsDisambiguator(),
+            remoteProvider: openAIDisambiguator
+        )
     }
 
     deinit {
@@ -415,18 +433,17 @@ public final class LookupSession {
         }
 
         applyHoverLookupResultIfChanged(immediateHit)
-        if cachedSentenceTrans == nil {
-            scheduleAsyncHoverRefinement(
-                token: token,
-                pageIndex: pageIndex,
-                pagePoint: pagePoint,
-                layer: layer,
-                docID: docID,
-                chosenPack: chosenPack,
-                targetLang: targetLang,
-                baselineHit: immediateHit
-            )
-        }
+        scheduleAsyncHoverRefinement(
+            token: token,
+            pageIndex: pageIndex,
+            pagePoint: pagePoint,
+            layer: layer,
+            docID: docID,
+            chosenPack: chosenPack,
+            targetLang: targetLang,
+            baselineHit: immediateHit,
+            needsSentenceTranslation: cachedSentenceTrans == nil
+        )
     }
 
     private func applyHoverLookupResultIfChanged(_ candidate: HoverLookupResult) {
@@ -440,6 +457,70 @@ public final class LookupSession {
         }
     }
 
+    private func buildL2Request(
+        for hit: HoverLookupResult,
+        pack: DictionaryPackKind,
+        targetLang: String
+    ) -> L2JointDisambiguationRequest {
+        let details = hit.structuredDetails
+        let candidatePhrase: String? = {
+            if let matched = details?.matchedPhrase {
+                return matched.surfaceText.isEmpty ? matched.pattern : matched.surfaceText
+            }
+            if hit.kind == .phrase {
+                return hit.spokenText
+            }
+            return nil
+        }()
+        let targetWord: String = {
+            if hit.kind == .phrase, let firstWord = hit.wordItems.first?.word, !firstWord.isEmpty {
+                return firstWord
+            }
+            return details?.headword ?? hit.spokenText
+        }()
+        let candidateSenses = details?.effectiveIntegratedSenses.map(\.text) ?? []
+        return L2JointDisambiguationRequest(
+            targetWord: targetWord,
+            candidatePhrase: candidatePhrase,
+            contextSentence: hit.contextSentence,
+            sourceLanguage: hit.sourceLanguage,
+            targetLanguage: targetLang,
+            domainHint: pack.unifiedDomainWeightLabel,
+            candidateSenses: candidateSenses
+        )
+    }
+
+    /// 供自动化测试及运行时调用的 L2 联合消歧刷新入口（先查 `< 5ms` 缓存，未命中则经防抖后执行端侧 Foundation Models / OpenAI API 联合推理并平滑刷新当前悬停词卡）。
+    public func refineCurrentHoverWithL2(
+        expectedToken: Int? = nil,
+        debounceNanoseconds: UInt64 = 85_000_000
+    ) async -> Bool {
+        let activeToken = expectedToken ?? hoverLookupToken
+        guard activeToken == hoverLookupToken, let baseline = hoverLookupTarget else { return false }
+
+        let l2Request = buildL2Request(for: baseline, pack: activeDictionaryPack, targetLang: targetLanguage)
+
+        // 1. 快路径：命中 TranslationCacheStore（< 5ms）时零防抖即刻刷新
+        if let cached = await l2Disambiguator.cachedDisambiguation(for: l2Request) {
+            guard activeToken == hoverLookupToken, let latest = hoverLookupTarget else { return false }
+            let merged = HoverLookupEngine.applyingL2Disambiguation(cached, to: latest)
+            applyHoverLookupResultIfChanged(merged)
+            return true
+        }
+
+        // 2. 悬停驻留防抖：滑过文字时立即被新 token 取消，零无效推理开销
+        if debounceNanoseconds > 0 {
+            try? await Task.sleep(nanoseconds: debounceNanoseconds)
+            guard activeToken == hoverLookupToken, !Task.isCancelled else { return false }
+        }
+
+        guard let disambiguation = await l2Disambiguator.resolve(l2Request) else { return false }
+        guard activeToken == hoverLookupToken, let latest = hoverLookupTarget else { return false }
+        let merged = HoverLookupEngine.applyingL2Disambiguation(disambiguation, to: latest)
+        applyHoverLookupResultIfChanged(merged)
+        return true
+    }
+
     private func scheduleAsyncHoverRefinement(
         token: Int,
         pageIndex: Int,
@@ -448,49 +529,55 @@ public final class LookupSession {
         docID: String,
         chosenPack: DictionaryPackKind,
         targetLang: String,
-        baselineHit: HoverLookupResult
+        baselineHit: HoverLookupResult,
+        needsSentenceTranslation: Bool
     ) {
-        Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let sentenceTrans = await self.viewportTranslator.resolveSentenceTranslationOnDemand(
-                sentence: baselineHit.contextSentence,
-                sourceLanguage: baselineHit.sourceLanguage,
-                targetLanguage: targetLang,
-                documentFingerprint: docID,
-                pageIndex: pageIndex
-            )
+
+            // 先检查 L2 联合消歧（缓存命中 < 5ms 立即平滑刷新；未命中走端侧 Foundation Models -> OpenAI API）
+            let l2Applied = await self.refineCurrentHoverWithL2(expectedToken: token)
             guard token == self.hoverLookupToken else { return }
 
-            var directWord: String?
-            if self.dictionaryService.lookup(wordOrPhrase: baselineHit.spokenText, pack: chosenPack) == nil {
-                #if canImport(Translation)
-                directWord = try? await self.systemTranslationBridge.translateDirectly(
-                    text: baselineHit.spokenText,
+            if needsSentenceTranslation {
+                let sentenceTrans = await self.viewportTranslator.resolveSentenceTranslationOnDemand(
+                    sentence: baselineHit.contextSentence,
                     sourceLanguage: baselineHit.sourceLanguage,
-                    targetLanguage: targetLang
+                    targetLanguage: targetLang,
+                    documentFingerprint: docID,
+                    pageIndex: pageIndex
                 )
                 guard token == self.hoverLookupToken else { return }
-                #endif
-            }
 
-            if sentenceTrans != nil || directWord != nil,
-               let refined = HoverLookupEngine.resolveHover(
-                at: pagePoint,
-                in: layer,
-                documentFingerprint: docID,
-                savedEntries: self.translationEngine.savedEntries,
-                selectionEngine: self.selectionEngine,
-                dictionaryPack: chosenPack,
-                sentenceTranslation: sentenceTrans,
-                directWordTranslation: directWord,
-                dictionaryService: self.dictionaryService
-               ) {
-                if refined.contextualTranslation != self.hoverLookupTarget?.contextualTranslation
-                    || refined.dictionaryTranslation != self.hoverLookupTarget?.dictionaryTranslation {
-                    self.hoverLookupTarget = refined
+                var directWord: String?
+                if self.dictionaryService.lookup(wordOrPhrase: baselineHit.spokenText, pack: chosenPack) == nil {
+                    #if canImport(Translation)
+                    directWord = try? await self.systemTranslationBridge.translateDirectly(
+                        text: baselineHit.spokenText,
+                        sourceLanguage: baselineHit.sourceLanguage,
+                        targetLanguage: targetLang
+                    )
+                    guard token == self.hoverLookupToken else { return }
+                    #endif
+                }
+
+                if !l2Applied, (sentenceTrans != nil || directWord != nil),
+                   let refined = HoverLookupEngine.resolveHover(
+                    at: pagePoint,
+                    in: layer,
+                    documentFingerprint: docID,
+                    savedEntries: self.translationEngine.savedEntries,
+                    selectionEngine: self.selectionEngine,
+                    dictionaryPack: chosenPack,
+                    sentenceTranslation: sentenceTrans,
+                    directWordTranslation: directWord,
+                    dictionaryService: self.dictionaryService
+                   ) {
+                    self.applyHoverLookupResultIfChanged(refined)
                 }
             }
         }
+        taskBag.store(task, forKey: "hoverRefinement")
     }
 
     public func clearHoverLookup() {

@@ -179,6 +179,8 @@ public struct IntegratedPDFWorkspaceView: UIViewRepresentable {
         weak var stageVectorInkView: ViewportVectorInkView?
         var scrollOffsetObservation: NSKeyValueObservation?
         var activeLiveStageSlices: [StrokeRecord] = []
+        /// 瞬态预测触点缓存（仅用于 120Hz 实时笔尖预览，永不写入 `liveSamples` 或持久化 `StrokeRecord`）。
+        var activePredictedByPage: [Int: [TransientPredictedSample]] = [:]
         var liveSamples: [StageSample] = []
         var lockedRulerEdge: RulerRailEdge?
         var activeExternalLivePageIndices: Set<Int> = []

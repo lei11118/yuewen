@@ -1387,4 +1387,122 @@ public enum HoverLookupEngine {
             matchedPhrase: matchedPhrase ?? dbDetails?.matchedPhrase
         )
     }
+
+    /// 将 L2 深度语境层单次联合输出（「是否有效词组 + 词组当前语境义 + 目标词独立语境义」）无感融合进当前词卡。
+    public static func applyingL2Disambiguation(
+        _ disambiguation: JointContextualDisambiguation,
+        to baseline: HoverLookupResult
+    ) -> HoverLookupResult {
+        let baseDetails = baseline.structuredDetails
+        let cleanWordMeaning = TranslationSanitizer.pureTranslation(disambiguation.wordContextualMeaning, maxSegments: 2)
+        let cleanPhraseMeaning = disambiguation.phraseContextualMeaning.map {
+            TranslationSanitizer.pureTranslation($0, maxSegments: 2)
+        }
+        let hasPhraseMeaning = disambiguation.isValidPhrase && (cleanPhraseMeaning?.isEmpty == false)
+
+        // 更新短语横幅：L2 确认有效词组则精修/补全；高置信度否认则剔除 L1 伪匹配横幅
+        let updatedMatchedPhrase: MatchedPhraseSummary?
+        if hasPhraseMeaning, let phraseMeaning = cleanPhraseMeaning {
+            let existing = baseDetails?.matchedPhrase
+            let resolvedText = disambiguation.phraseText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let surface = (resolvedText?.isEmpty == false)
+                ? (resolvedText ?? baseline.spokenText)
+                : (existing?.surfaceText ?? baseline.spokenText)
+            let pattern = existing?.pattern ?? surface
+            updatedMatchedPhrase = MatchedPhraseSummary(
+                pattern: pattern,
+                surfaceText: surface,
+                meaning: phraseMeaning,
+                domainTag: disambiguation.recommendedSenseTag ?? existing?.domainTag,
+                isDiscontinuous: existing?.isDiscontinuous ?? pattern.contains("*")
+            )
+        } else if !disambiguation.isValidPhrase && disambiguation.confidence >= 0.78 {
+            updatedMatchedPhrase = nil
+        } else {
+            updatedMatchedPhrase = baseDetails?.matchedPhrase
+        }
+
+        // 顶行核心语境义：连续词组大窗优先展示词组语境义；单词/非连续搭配卡展示目标词独立语境义（词组义同步展示于上方横幅）
+        let topContextual: String
+        if baseline.kind == .phrase, hasPhraseMeaning, let pm = cleanPhraseMeaning {
+            topContextual = pm
+        } else if !cleanWordMeaning.isEmpty {
+            topContextual = cleanWordMeaning
+        } else if let pm = cleanPhraseMeaning, !pm.isEmpty {
+            topContextual = pm
+        } else {
+            topContextual = baseline.contextualTranslation
+        }
+
+        // 连续词组模式下，如果逐词小窗包含被精准消歧的目标词，同步更新其小窗释义
+        let updatedWordItems: [HoverWordGlossItem]
+        if baseline.kind == .phrase, !cleanWordMeaning.isEmpty, !baseline.wordItems.isEmpty {
+            let baseLower = (baseDetails?.headword ?? baseline.spokenText).lowercased()
+            updatedWordItems = baseline.wordItems.map { item in
+                if item.word.lowercased() == baseLower {
+                    return HoverWordGlossItem(
+                        id: item.id,
+                        word: item.word,
+                        pageRect: item.pageRect,
+                        shortGloss: TranslationSanitizer.pureTranslation(cleanWordMeaning, maxSegments: 1),
+                        phonetic: nil,
+                        partOfSpeech: nil
+                    )
+                }
+                return item
+            }
+        } else {
+            updatedWordItems = baseline.wordItems
+        }
+
+        // 将 L2 精准语境义置顶至融合义项并自动去重，同时保留全部 L1 融合义项
+        var mergedSenses: [UnifiedSenseItem] = []
+        var seen = Set<String>()
+        let topDomain = disambiguation.recommendedSenseTag ?? baseDetails?.domainBadge ?? baseline.dictionaryPackBadge
+        if !topContextual.isEmpty, seen.insert(topContextual).inserted {
+            mergedSenses.append(UnifiedSenseItem(
+                text: topContextual,
+                domainTag: TranslationSanitizer.sanitizeSingleDomainTag(topDomain)
+            ))
+        }
+        for sense in baseDetails?.effectiveIntegratedSenses ?? [] {
+            if !sense.text.isEmpty, seen.insert(sense.text).inserted {
+                mergedSenses.append(sense)
+            }
+        }
+
+        let updatedDetails = StructuredDictionaryDetails(
+            headword: baseDetails?.headword ?? baseline.spokenText,
+            lemma: baseDetails?.lemma,
+            inflectionRelation: nil,
+            phonetic: nil,
+            domainBadge: TranslationSanitizer.sanitizeSingleDomainTag(topDomain),
+            frequencyOrLevel: baseDetails?.frequencyOrLevel,
+            primarySense: topContextual,
+            secondarySenses: Array(mergedSenses.dropFirst().map(\.text).prefix(5)),
+            collocations: baseDetails?.collocations ?? [],
+            examplePairs: baseDetails?.examplePairs ?? [],
+            ipa: baseDetails?.ipa,
+            integratedSenses: Array(mergedSenses.prefix(8)),
+            matchedPhrase: updatedMatchedPhrase,
+            l2Disambiguation: disambiguation
+        )
+
+        return HoverLookupResult(
+            id: baseline.id,
+            kind: baseline.kind,
+            pageIndex: baseline.pageIndex,
+            spokenText: baseline.spokenText,
+            sourceLanguage: baseline.sourceLanguage,
+            primaryPageRect: baseline.primaryPageRect,
+            contextSentence: baseline.contextSentence,
+            contextualTranslation: topContextual,
+            dictionaryTranslation: baseline.dictionaryTranslation,
+            phonetic: nil,
+            partOfSpeech: nil,
+            dictionaryPackBadge: updatedDetails.domainBadge,
+            wordItems: updatedWordItems,
+            structuredDetails: updatedDetails
+        )
+    }
 }

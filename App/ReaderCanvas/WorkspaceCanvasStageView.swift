@@ -97,6 +97,9 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
 
         stageVectorInkView.frame = view.bounds
         stageVectorInkView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        stageVectorInkView.pageSnapshotsProvider = { [weak pdfCoordinator] in
+            pdfCoordinator?.buildViewportPageSnapshots() ?? []
+        }
         stageVectorInkView.frameEntriesProvider = { [weak pdfCoordinator] in
             pdfCoordinator?.buildViewportRenderEntries() ?? []
         }
@@ -345,7 +348,9 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
                 updateHoverNibPreview(
                     at: loc,
                     zOffset: recognizer.zOffset,
-                    rollAngle: recognizer.rollAngle
+                    rollAngle: recognizer.rollAngle,
+                    azimuthAngle: recognizer.azimuthAngle(in: view),
+                    altitudeAngle: recognizer.altitudeAngle
                 )
             } else {
                 hoverNibLayer.isHidden = true
@@ -361,10 +366,19 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
         }
     }
 
-    private func updateHoverNibPreview(at point: CGPoint, zOffset: CGFloat, rollAngle: CGFloat) {
-        let baseR = max(3.5, activeBrushWidth * 1.45)
-        let r = baseR + zOffset * 6.0
-        let inkColorSIMD = StrokeGeometryBuilder.simdColor(hex: activeBrushHex, alpha: 0.72)
+    /// Apple Pencil Pro 全维悬停笔锋预览（结合 `rollAngle` 扁刃旋转、`azimuthAngle` 方位、`altitudeAngle` 倾角与 `zOffset` 悬停高度）。
+    private func updateHoverNibPreview(
+        at point: CGPoint,
+        zOffset: CGFloat,
+        rollAngle: CGFloat,
+        azimuthAngle: CGFloat,
+        altitudeAngle: CGFloat
+    ) {
+        let baseR = max(3.5, activeBrushWidth * 1.55)
+        let r = baseR + zOffset * 5.2
+        let clampedAlt = max(0.22, min(.pi / 2.0, altitudeAngle))
+        let tiltRatio = max(0.0, min(1.0, ((.pi / 2.0) - clampedAlt) / 1.25))
+        let inkColorSIMD = StrokeGeometryBuilder.simdColor(hex: activeBrushHex, alpha: 0.78)
         let uiColor = UIColor(
             red: CGFloat(inkColorSIMD.x),
             green: CGFloat(inkColorSIMD.y),
@@ -372,21 +386,80 @@ public final class WorkspaceStageViewController: UIViewController, UIPencilInter
             alpha: CGFloat(inkColorSIMD.w)
         )
 
+        let boxHalf = max(r * 2.2, 16.0)
+        let center = CGPoint(x: boxHalf, y: boxHalf)
+        let path: UIBezierPath
+        var fillCol = UIColor.clear.cgColor
+
+        switch activeToolMode {
+        case .fountainPen:
+            // 扁头钢笔：椭圆/斜切扁刃随 rollAngle 实时旋转，中轴标记开缝方向
+            let rx = max(5.5, r * 1.38)
+            let ry = max(2.2, r * (0.42 + 0.16 * (1.0 - tiltRatio)))
+            let nibAngle = (.pi / 4.0) + rollAngle + azimuthAngle * 0.18
+            let local = UIBezierPath(ovalIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+            local.move(to: CGPoint(x: -rx * 0.72, y: 0))
+            local.addLine(to: CGPoint(x: rx * 0.72, y: 0))
+            let tf = CGAffineTransform(translationX: center.x, y: center.y).rotated(by: nibAngle)
+            local.apply(tf)
+            path = local
+            fillCol = uiColor.withAlphaComponent(0.14).cgColor
+
+        case .brushPen:
+            // 软毫毛笔：水滴状笔锋沿 azimuthAngle 倒伏并随 altitudeAngle 展开
+            let major = max(6.0, r * (1.25 + tiltRatio * 0.85))
+            let minor = max(3.6, r * (0.95 + tiltRatio * 0.25))
+            let orientation = azimuthAngle + rollAngle * 0.35
+            let local = UIBezierPath()
+            local.move(to: CGPoint(x: major, y: 0))
+            local.addQuadCurve(to: CGPoint(x: -major * 0.65, y: 0), controlPoint: CGPoint(x: 0, y: -minor))
+            local.addQuadCurve(to: CGPoint(x: major, y: 0), controlPoint: CGPoint(x: 0, y: minor))
+            local.close()
+            let tf = CGAffineTransform(translationX: center.x, y: center.y).rotated(by: orientation)
+            local.apply(tf)
+            path = local
+            fillCol = uiColor.withAlphaComponent(0.16).cgColor
+
+        case .graphitePencil:
+            // 铅笔：低倾角呈现细长侧锋石墨排线椭圆
+            let rx = max(4.2, r * (0.92 + tiltRatio * 1.35))
+            let ry = max(2.8, r * (0.92 - tiltRatio * 0.22))
+            let local = UIBezierPath(ovalIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+            let tf = CGAffineTransform(translationX: center.x, y: center.y).rotated(by: azimuthAngle)
+            local.apply(tf)
+            path = local
+            fillCol = uiColor.withAlphaComponent(0.12).cgColor
+
+        case .highlighter:
+            // 荧光笔：斜角扁平宽刷头随 rollAngle 旋转
+            let w = max(12.0, activeBrushWidth * 4.2)
+            let h = max(4.5, w * 0.30)
+            let local = UIBezierPath(roundedRect: CGRect(x: -w * 0.5, y: -h * 0.5, width: w, height: h), cornerRadius: 1.5)
+            let tf = CGAffineTransform(translationX: center.x, y: center.y).rotated(by: (.pi / 6.0) + rollAngle)
+            local.apply(tf)
+            path = local
+            fillCol = uiColor.withAlphaComponent(0.24).cgColor
+
+        default:
+            // 中性笔与其他工具：精准微圆 + 滚转刻度指针
+            let local = UIBezierPath(ovalIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+            let tickStart = CGPoint(x: center.x + cos(rollAngle) * (r * 0.35), y: center.y + sin(rollAngle) * (r * 0.35))
+            let tickEnd = CGPoint(x: center.x + cos(rollAngle) * r, y: center.y + sin(rollAngle) * r)
+            local.move(to: tickStart)
+            local.addLine(to: tickEnd)
+            path = local
+        }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         hoverNibLayer.isHidden = false
-        hoverNibLayer.frame = CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2)
-        let path = UIBezierPath(ovalIn: CGRect(origin: .zero, size: CGSize(width: r * 2, height: r * 2)))
-        let tickStart = CGPoint(x: r + cos(rollAngle) * (r * 0.35), y: r + sin(rollAngle) * (r * 0.35))
-        let tickEnd = CGPoint(x: r + cos(rollAngle) * r, y: r + sin(rollAngle) * r)
-        path.move(to: tickStart)
-        path.addLine(to: tickEnd)
+        hoverNibLayer.frame = CGRect(x: point.x - boxHalf, y: point.y - boxHalf, width: boxHalf * 2, height: boxHalf * 2)
         hoverNibLayer.path = path.cgPath
-        hoverNibLayer.fillColor = UIColor.clear.cgColor
+        hoverNibLayer.fillColor = fillCol
         hoverNibLayer.lineDashPattern = nil
-        hoverNibLayer.lineWidth = 1.25
+        hoverNibLayer.lineWidth = activeToolMode == .graphitePencil ? 1.05 : 1.25
         hoverNibLayer.strokeColor = uiColor.cgColor
-        hoverNibLayer.opacity = Float(max(0.25, 1.0 - zOffset * 0.6))
+        hoverNibLayer.opacity = Float(max(0.25, 1.0 - zOffset * 0.58))
         CATransaction.commit()
     }
 

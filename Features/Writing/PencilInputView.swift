@@ -252,6 +252,7 @@ public final class PencilCanvasView: UIView {
 
         self.mtkView = mtk
         let strokeRenderer = MetalStrokeRenderer(mtkView: mtk)
+        strokeRenderer.pageIndex = pageIndex
         strokeRenderer.pageMediaBounds = pageMediaBounds
         self.renderer = strokeRenderer
         let fb = strokeRenderer.isMetalAvailable ? nil : FallbackStrokeLayerView(frame: .zero)
@@ -571,6 +572,7 @@ public final class PencilCanvasView: UIView {
                     active.samples[i].force = updatedForce
                     active.samples[i].altitudeAngle = touch.altitudeAngle
                     active.samples[i].azimuthAngle = touch.azimuthAngle(in: self)
+                    active.samples[i].rollAngle = touch.rollAngle
                 }
                 activeStroke = active
                 renderer.activeStroke = active
@@ -653,7 +655,13 @@ public final class PencilCanvasView: UIView {
         return predicted.map { item in
             let loc = item.preciseLocation(in: self)
             let pagePt = transform.toPagePoint(OverlayViewPoint(loc))
-            return TransientPredictedSample(point: pagePt, force: normalizedForce(for: item))
+            return TransientPredictedSample(
+                point: pagePt,
+                force: normalizedForce(for: item),
+                altitudeAngle: item.altitudeAngle,
+                azimuthAngle: item.azimuthAngle(in: self),
+                rollAngle: item.rollAngle
+            )
         }
     }
 

@@ -218,6 +218,8 @@ public struct HoverTranslationPopupsView: View {
                     .font(YuewenFonts.humanistUI(size: 14.5, weight: .semibold))
                     .foregroundStyle(YuewenTheme.Colors.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
+                    .animation(YuewenMotion.snappyTap, value: primaryContextualSense)
 
                 if !integratedSenseItems.isEmpty {
                     SwissRule(axis: .horizontal, weight: 0.65, color: YuewenTheme.Colors.hairlineBorder)
@@ -312,13 +314,17 @@ public struct HoverTranslationPopupsView: View {
 
             if let phrase = details?.matchedPhrase, !phrase.meaning.isEmpty {
                 matchedPhraseBanner(phrase)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             Text(primaryContextualSense)
                 .font(YuewenFonts.humanistUI(size: 14.5, weight: .semibold))
                 .foregroundStyle(YuewenTheme.Colors.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
         }
+        .animation(YuewenMotion.snappyTap, value: primaryContextualSense)
+        .animation(YuewenMotion.snappyTap, value: details?.matchedPhrase)
     }
 
     @ViewBuilder

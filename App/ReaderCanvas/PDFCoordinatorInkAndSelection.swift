@@ -7,14 +7,17 @@ extension IntegratedPDFWorkspaceView.Coordinator {
     func handleCrossPageBegan(touch: UITouch, event: UIEvent) {
         guard let stage = stageHostView ?? pdfView?.superview else { return }
         liveSamples.removeAll()
+        activePredictedByPage.removeAll()
         lockedRulerEdge = nil
         appendCoalescedStageSamples(from: touch, event: event, in: stage)
+        updatePredictedStageTail(from: touch, event: event, in: stage)
         redrawLiveStrokePath()
     }
 
     func handleCrossPageMoved(touch: UITouch, event: UIEvent) {
         guard let stage = stageHostView ?? pdfView?.superview else { return }
         appendCoalescedStageSamples(from: touch, event: event, in: stage)
+        updatePredictedStageTail(from: touch, event: event, in: stage)
         redrawLiveStrokePath()
     }
 
@@ -24,12 +27,14 @@ extension IntegratedPDFWorkspaceView.Coordinator {
             return
         }
         appendCoalescedStageSamples(from: touch, event: event, in: stage)
+        activePredictedByPage.removeAll()
         liveStrokeOverlayLayer?.path = nil
         liveStrokeOverlayLayer?.isHidden = true
         clearExternalLiveStrokes()
 
         defer {
             liveSamples.removeAll()
+            activePredictedByPage.removeAll()
             lockedRulerEdge = nil
         }
         guard !liveSamples.isEmpty else { return }
@@ -50,6 +55,7 @@ extension IntegratedPDFWorkspaceView.Coordinator {
 
     func cancelCrossPageStroke() {
         liveSamples.removeAll()
+        activePredictedByPage.removeAll()
         lockedRulerEdge = nil
         activeLiveStageSlices.removeAll()
         liveStrokeOverlayLayer?.path = nil
@@ -82,6 +88,77 @@ extension IntegratedPDFWorkspaceView.Coordinator {
         let hasVisibleCommitted = parent.editor.strokes.contains { visibleIndices.contains($0.pageIndex) }
         let hasLive = !activeLiveStageSlices.isEmpty
         stageInk.requestFrame(hasContent: hasVisibleCommitted || hasLive)
+    }
+
+    /// 构建视口可见页的 1024×1024 瓦片池 + 实时活动笔画双路径渲染快照。
+    func buildViewportPageSnapshots() -> [ViewportVectorInkView.PageRenderSnapshot] {
+        guard let stage = stageHostView ?? pdfView?.superview,
+              let pdfView,
+              let doc = pdfView.document,
+              parent.toolMode != .lasso else {
+            return []
+        }
+
+        let visiblePages = pdfView.visiblePages
+        guard !visiblePages.isEmpty else { return [] }
+
+        var committedByPage: [Int: [StrokeRecord]] = [:]
+        var visibleIndices = Set<Int>()
+        for page in visiblePages {
+            visibleIndices.insert(doc.index(for: page))
+        }
+        for stroke in parent.editor.strokes where visibleIndices.contains(stroke.pageIndex) {
+            committedByPage[stroke.pageIndex, default: []].append(stroke)
+        }
+        var activeByPage: [Int: [StrokeRecord]] = [:]
+        for live in activeLiveStageSlices where visibleIndices.contains(live.pageIndex) {
+            activeByPage[live.pageIndex, default: []].append(live)
+        }
+
+        let stageBounds = stage.bounds.insetBy(dx: -48, dy: -48)
+        let pdfVisibleRect = stage.convert(stageBounds, to: pdfView)
+        var snapshots: [ViewportVectorInkView.PageRenderSnapshot] = []
+        snapshots.reserveCapacity(visiblePages.count)
+
+        for page in visiblePages {
+            let pageIndex = doc.index(for: page)
+            let committed = committedByPage[pageIndex] ?? []
+            let activeList = activeByPage[pageIndex] ?? []
+            guard !committed.isEmpty || !activeList.isEmpty else { continue }
+
+            let pageMedia = page.bounds(for: .mediaBox)
+            let visibleInPage = pdfView.convert(pdfVisibleRect, to: page)
+                .intersection(pageMedia.insetBy(dx: -32, dy: -32))
+
+            let origin = stage.convert(pdfView.convert(CGPoint.zero, from: page), from: pdfView)
+            let ux = stage.convert(pdfView.convert(CGPoint(x: 1, y: 0), from: page), from: pdfView)
+            let uy = stage.convert(pdfView.convert(CGPoint(x: 0, y: 1), from: page), from: pdfView)
+            let ax = ux.x - origin.x
+            let ay = ux.y - origin.y
+            let bx = uy.x - origin.x
+            let by = uy.y - origin.y
+            let scale = max(0.1, hypot(ax, ay))
+            let converter: (PDFPagePoint) -> CGPoint = { pt in
+                CGPoint(x: origin.x + ax * pt.x + bx * pt.y, y: origin.y + ay * pt.x + by * pt.y)
+            }
+
+            let predictedTail = activePredictedByPage[pageIndex] ?? []
+            let activeItems: [(stroke: StrokeRecord, predictedTail: [TransientPredictedSample])] = activeList.enumerated().map { idx, s in
+                (s, idx == activeList.count - 1 ? predictedTail : [])
+            }
+
+            snapshots.append(ViewportVectorInkView.PageRenderSnapshot(
+                pageIndex: pageIndex,
+                pageMediaBounds: pageMedia,
+                visiblePageRect: visibleInPage.isNull ? pageMedia : visibleInPage,
+                widthScale: scale,
+                committedStrokes: committed,
+                selectedStrokeIDs: parent.editor.selectedStrokeIDs,
+                activeStrokes: activeItems,
+                pageToView: converter
+            ))
+        }
+        return snapshots
     }
 
     func buildViewportRenderEntries() -> [ViewportVectorInkView.RenderStrokeEntry] {
@@ -248,6 +325,39 @@ extension IntegratedPDFWorkspaceView.Coordinator {
         }
     }
 
+    private func updatePredictedStageTail(from touch: UITouch, event: UIEvent, in view: UIView) {
+        activePredictedByPage.removeAll(keepingCapacity: true)
+        guard let pdfView,
+              let doc = pdfView.document,
+              let predicted = event.predictedTouches(for: touch),
+              !predicted.isEmpty else {
+            return
+        }
+        for t in predicted {
+            var stagePt = t.preciseLocation(in: view)
+            if parent.rulerState.isVisible,
+               let snap = parent.rulerState.snapPencilPoint(stagePt, lockedEdge: lockedRulerEdge) {
+                stagePt = snap.snappedPoint
+            }
+            let ptInPDF = view.convert(stagePt, to: pdfView)
+            guard let page = pdfView.page(for: ptInPDF, nearest: true) else { continue }
+            let pageIndex = doc.index(for: page)
+            let pagePt = PDFPagePoint(pdfView.convert(ptInPDF, to: page))
+            let normalizedForce: CGFloat = t.maximumPossibleForce > 0
+                ? max(0.05, min(1.0, t.force / t.maximumPossibleForce))
+                : 0.5
+            activePredictedByPage[pageIndex, default: []].append(
+                TransientPredictedSample(
+                    point: pagePt,
+                    force: normalizedForce,
+                    altitudeAngle: t.altitudeAngle,
+                    azimuthAngle: t.azimuthAngle(in: view),
+                    rollAngle: t.rollAngle
+                )
+            )
+        }
+    }
+
     private func redrawLiveStrokePath() {
         let slices = buildPageStrokeSlices(from: liveSamples)
         if let stageInk = stageVectorInkView, stageInk.isMetalReady, parent.toolMode != .lasso {
@@ -264,7 +374,8 @@ extension IntegratedPDFWorkspaceView.Coordinator {
         for slice in slices {
             if let overlay = overlayProvider.overlayViewIfCreated(forPageIndex: slice.pageIndex),
                overlay.pencilCanvasView.isMetalReady {
-                overlay.pencilCanvasView.setExternalLiveStroke(slice, predictedTail: [])
+                let predicted = activePredictedByPage[slice.pageIndex] ?? []
+                overlay.pencilCanvasView.setExternalLiveStroke(slice, predictedTail: predicted)
                 updatedPages.insert(slice.pageIndex)
             } else {
                 allRoutedThroughMetal = false

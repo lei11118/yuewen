@@ -19,6 +19,16 @@ public enum StrokeBrushKind: String, Codable, CaseIterable, Sendable {
         case .highlighter: return "荧光笔 (L1)"
         }
     }
+
+    public var shaderBrushMode: UInt32 {
+        switch self {
+        case .neutralPen: return UInt32(STROKE_BRUSH_NEUTRAL)
+        case .fountainPen: return UInt32(STROKE_BRUSH_FOUNTAIN)
+        case .brushPen: return UInt32(STROKE_BRUSH_CALLIGRAPHY)
+        case .graphitePencil: return UInt32(STROKE_BRUSH_GRAPHITE)
+        case .highlighter: return UInt32(STROKE_BRUSH_HIGHLIGHTER)
+        }
+    }
 }
 
 /// 持久化触点采样（严格不包含任何 predicted 预测点，符合第 11.4 节）。
@@ -60,10 +70,22 @@ public struct RawTouchSample: Hashable, Codable, Sendable {
 public struct TransientPredictedSample: Sendable {
     public let point: PDFPagePoint
     public let force: CGFloat
+    public let altitudeAngle: CGFloat?
+    public let azimuthAngle: CGFloat?
+    public let rollAngle: CGFloat?
 
-    public init(point: PDFPagePoint, force: CGFloat) {
+    public init(
+        point: PDFPagePoint,
+        force: CGFloat,
+        altitudeAngle: CGFloat? = nil,
+        azimuthAngle: CGFloat? = nil,
+        rollAngle: CGFloat? = nil
+    ) {
         self.point = point
         self.force = force
+        self.altitudeAngle = altitudeAngle
+        self.azimuthAngle = azimuthAngle
+        self.rollAngle = rollAngle
     }
 }
 
@@ -186,16 +208,104 @@ public struct StrokeRecordingFixture: Codable, Sendable {
 
 // StrokeMetalVertex 由 Features/Writing/StrokeShaderTypes.h 提供 C ABI 定义，确保 Swift 与 Metal 内存布局一致。
 
-/// L1/L2 书写建模与高质量三角网格生成器：
-/// - 速度自适应降噪（保留急转折，消除低速手指/采样锯齿）
-/// - 向心 Catmull-Rom 样条加密插值（无自交尖点、高曲率光滑过渡）
-/// - 无重叠光滑斜接条带 + 解析半圆笔帽，配合 Metal fwidth 屏幕空间亚像素抗锯齿
+/// L1/L2 物理书写建模与高质量三角网格生成器：
+/// - 完全无损保留所有原始触点，配合向心 Catmull-Rom 样条加密插值（急转折保角）；
+/// - 完整支持 Apple Pencil Pro `rollAngle`（扁头钢笔/书法笔锋旋转）、`azimuthAngle`、`altitudeAngle`；
+/// - 基于压力、速度、驻留时长实时计算干湿墨量 `inkDeposit` 并锁定 72 DPI PDF 页面空间 `pageUV`；
+/// - 对急甩笔（速度与角加速度超阈值）按笔画 UUID 确定性生成 3–12 个微墨滴 Quad 直接并入 `MTLBuffer`。
 public enum StrokeGeometryBuilder {
 
-    public struct DenseNode {
+    public struct DenseNode: Sendable {
         public let pt: CGPoint
+        public let pagePt: PDFPagePoint
         public let halfWidth: CGFloat
         public let isSharpCorner: Bool
+        public let inkDeposit: Float
+        public let roll: CGFloat
+        public let azimuth: CGFloat
+        public let altitude: CGFloat
+
+        public init(
+            pt: CGPoint,
+            pagePt: PDFPagePoint = PDFPagePoint(x: 0, y: 0),
+            halfWidth: CGFloat,
+            isSharpCorner: Bool,
+            inkDeposit: Float = 0.78,
+            roll: CGFloat = 0,
+            azimuth: CGFloat = 0,
+            altitude: CGFloat = .pi / 2
+        ) {
+            self.pt = pt
+            self.pagePt = pagePt
+            self.halfWidth = halfWidth
+            self.isSharpCorner = isSharpCorner
+            self.inkDeposit = inkDeposit
+            self.roll = roll
+            self.azimuth = azimuth
+            self.altitude = altitude
+        }
+    }
+
+    /// 确定性 SplitMix64 伪随机数生成器（以笔画 UUID 为种子，缩放重绘 100% 一致，零额外持久化存储）。
+    private struct DeterministicSplitMix64 {
+        private var state: UInt64
+
+        init(uuid: UUID, salt: UInt64 = 0) {
+            let b = uuid.uuid
+            let hi = (UInt64(b.0) << 56) | (UInt64(b.1) << 48) | (UInt64(b.2) << 40) | (UInt64(b.3) << 32)
+                | (UInt64(b.4) << 24) | (UInt64(b.5) << 16) | (UInt64(b.6) << 8) | UInt64(b.7)
+            let lo = (UInt64(b.8) << 56) | (UInt64(b.9) << 48) | (UInt64(b.10) << 40) | (UInt64(b.11) << 32)
+                | (UInt64(b.12) << 24) | (UInt64(b.13) << 16) | (UInt64(b.14) << 8) | UInt64(b.15)
+            let mixed = hi ^ (lo &* 0x9E37_79B9_7F4A_7C15) ^ salt
+            self.state = mixed == 0 ? 0xD1B5_4A32_D192_ED03 : mixed
+        }
+
+        mutating func nextUInt64() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+
+        mutating func nextUnitFloat() -> Float {
+            Float(Double(nextUInt64() >> 11) * (1.0 / Double(UInt64(1) << 53)))
+        }
+
+        mutating func nextRange(_ low: Float, _ high: Float) -> Float {
+            low + (high - low) * nextUnitFloat()
+        }
+    }
+
+    public static func computeInkDeposit(
+        brush: StrokeBrushKind,
+        force: CGFloat,
+        speed: CGFloat,
+        dwell: TimeInterval,
+        altitude: CGFloat
+    ) -> Float {
+        let clampedForce = Float(max(0.05, min(1.0, force)))
+        let speedNorm = Float(min(1.0, max(0.0, speed / 1100.0)))
+        let dwellBoost = Float(min(0.32, max(0.0, (dwell - 0.012) * 3.8)))
+        let tiltExposure = Float(max(0.0, min(1.0, ((.pi / 2.0) - altitude) / 1.1)))
+
+        switch brush {
+        case .highlighter:
+            return 0.85
+        case .neutralPen:
+            let base = 0.72 + 0.24 * clampedForce - 0.14 * speedNorm + dwellBoost * 0.45
+            return max(0.38, min(1.10, base))
+        case .fountainPen:
+            let base = 0.56 + 0.52 * powf(clampedForce, 0.78) - 0.34 * speedNorm + dwellBoost * 0.95
+            return max(0.18, min(1.28, base))
+        case .brushPen:
+            let base = 0.42 + 0.66 * powf(clampedForce, 0.68) - 0.46 * speedNorm + dwellBoost * 1.10 - 0.08 * tiltExposure
+            return max(0.12, min(1.32, base))
+        case .graphitePencil:
+            // 铅笔倾角越低（侧锋），石墨颗粒越松散；压力越大填谷越实
+            let base = 0.26 + 0.68 * clampedForce - 0.22 * tiltExposure - 0.12 * speedNorm + dwellBoost * 0.35
+            return max(0.10, min(1.08, base))
+        }
     }
 
     public static func buildDenseCurveNodes(
@@ -207,17 +317,26 @@ public enum StrokeGeometryBuilder {
         widthScale: CGFloat = 1.0,
         pointConverter: (PDFPagePoint) -> CGPoint
     ) -> [DenseNode] {
-        var combined: [(point: CGPoint, rawPoint: PDFPagePoint, timestamp: TimeInterval, force: CGFloat, altitude: CGFloat, roll: CGFloat)] = samples.map {
+        var combined: [(point: CGPoint, rawPoint: PDFPagePoint, timestamp: TimeInterval, force: CGFloat, altitude: CGFloat, azimuth: CGFloat, roll: CGFloat)] = samples.map {
             let pagePt = PDFPagePoint(x: $0.x + translationOffset.x, y: $0.y + translationOffset.y)
-            return (pointConverter(pagePt), pagePt, $0.timestamp, $0.force, $0.altitudeAngle, $0.rollAngle)
+            return (pointConverter(pagePt), pagePt, $0.timestamp, $0.force, $0.altitudeAngle, $0.azimuthAngle, $0.rollAngle)
         }
 
         let lastTime = combined.last?.timestamp ?? 0
         let lastAlt = combined.last?.altitude ?? (.pi / 2)
+        let lastAz = combined.last?.azimuth ?? 0
         let lastRoll = combined.last?.roll ?? 0
         for (idx, pred) in predictedTail.enumerated() {
             let pagePt = PDFPagePoint(x: pred.point.x + translationOffset.x, y: pred.point.y + translationOffset.y)
-            combined.append((pointConverter(pagePt), pagePt, lastTime + Double(idx + 1) * 0.004, pred.force, lastAlt, lastRoll))
+            combined.append((
+                pointConverter(pagePt),
+                pagePt,
+                lastTime + Double(idx + 1) * 0.004,
+                pred.force,
+                pred.altitudeAngle ?? lastAlt,
+                pred.azimuthAngle ?? lastAz,
+                pred.rollAngle ?? lastRoll
+            ))
         }
 
         guard !combined.isEmpty else { return [] }
@@ -256,7 +375,7 @@ public enum StrokeGeometryBuilder {
 
         let exactPoints = deduped.map(\.point)
 
-        // 3. 按原始物理页面坐标系速度 + 原始压感 W = f(p, theta, v, roll) 计算节点半宽（绝不压感滤波滞后，缩放时线宽比例恒定不变）
+        // 3. 按原始物理页面坐标系速度 + 原始压感 + Pencil Pro roll/azimuth/altitude 计算节点半宽与干湿着墨量
         var evaluated: [DenseNode] = []
         evaluated.reserveCapacity(deduped.count)
         let safeScale = max(0.05, widthScale)
@@ -265,16 +384,21 @@ public enum StrokeGeometryBuilder {
             let cur = deduped[i]
             let pt = exactPoints[i]
             let speed: CGFloat
+            let dwell: TimeInterval
             let directionAngle: CGFloat
             if i > 0 {
                 let prevRaw = deduped[i - 1].rawPoint
                 let dt = max(0.0005, cur.timestamp - deduped[i - 1].timestamp)
                 let rawDx = cur.rawPoint.x - prevRaw.x
                 let rawDy = cur.rawPoint.y - prevRaw.y
-                speed = hypot(rawDx, rawDy) / CGFloat(dt)
+                let stepDist = hypot(rawDx, rawDy)
+                speed = stepDist / CGFloat(dt)
+                // 单位距离停留时长估算驻留渗墨
+                dwell = stepDist < 2.2 ? min(0.18, dt) : dt * Double(max(0.0, 1.0 - min(1.0, stepDist / 14.0)))
                 directionAngle = atan2(exactPoints[i].y - exactPoints[i - 1].y, exactPoints[i].x - exactPoints[i - 1].x)
             } else {
                 speed = 0
+                dwell = 0.025
                 if deduped.count >= 2 {
                     directionAngle = atan2(exactPoints[1].y - pt.y, exactPoints[1].x - pt.x)
                 } else {
@@ -289,6 +413,7 @@ public enum StrokeGeometryBuilder {
                 force: cur.force,
                 speed: speed,
                 altitude: cur.altitude,
+                azimuth: cur.azimuth,
                 roll: cur.roll,
                 directionAngle: directionAngle
             ) * safeScale
@@ -301,7 +426,24 @@ public enum StrokeGeometryBuilder {
                 width *= grain
             }
 
-            evaluated.append(DenseNode(pt: pt, halfWidth: max(0.25, width * 0.5), isSharpCorner: sharp))
+            let deposit = computeInkDeposit(
+                brush: brush,
+                force: cur.force,
+                speed: speed,
+                dwell: dwell,
+                altitude: cur.altitude
+            )
+
+            evaluated.append(DenseNode(
+                pt: pt,
+                pagePt: cur.rawPoint,
+                halfWidth: max(0.25, width * 0.5),
+                isSharpCorner: sharp,
+                inkDeposit: deposit,
+                roll: cur.roll,
+                azimuth: cur.azimuth,
+                altitude: cur.altitude
+            ))
         }
 
         guard evaluated.count >= 2 else { return evaluated }
@@ -324,21 +466,46 @@ public enum StrokeGeometryBuilder {
                     let t = CGFloat(s) / CGFloat(steps)
                     let px = a.pt.x + (b.pt.x - a.pt.x) * t
                     let py = a.pt.y + (b.pt.y - a.pt.y) * t
+                    let pageX = a.pagePt.x + (b.pagePt.x - a.pagePt.x) * t
+                    let pageY = a.pagePt.y + (b.pagePt.y - a.pagePt.y) * t
                     let hw = a.halfWidth + (b.halfWidth - a.halfWidth) * t
-                    denseNodes.append(DenseNode(pt: CGPoint(x: px, y: py), halfWidth: hw, isSharpCorner: false))
+                    let dep = a.inkDeposit + (b.inkDeposit - a.inkDeposit) * Float(t)
+                    denseNodes.append(DenseNode(
+                        pt: CGPoint(x: px, y: py),
+                        pagePt: PDFPagePoint(x: pageX, y: pageY),
+                        halfWidth: hw,
+                        isSharpCorner: false,
+                        inkDeposit: dep,
+                        roll: a.roll + (b.roll - a.roll) * t,
+                        azimuth: a.azimuth + (b.azimuth - a.azimuth) * t,
+                        altitude: a.altitude + (b.altitude - a.altitude) * t
+                    ))
                 }
                 continue
             }
 
             let p0 = (i > 0 && !a.isSharpCorner) ? evaluated[i - 1].pt : extrapolatedMirror(from: b.pt, through: a.pt)
             let p3 = (i + 2 < evaluated.count && !b.isSharpCorner) ? evaluated[i + 2].pt : extrapolatedMirror(from: a.pt, through: b.pt)
+            let rp0 = (i > 0 && !a.isSharpCorner) ? evaluated[i - 1].pagePt.cgPoint : extrapolatedMirror(from: b.pagePt.cgPoint, through: a.pagePt.cgPoint)
+            let rp3 = (i + 2 < evaluated.count && !b.isSharpCorner) ? evaluated[i + 2].pagePt.cgPoint : extrapolatedMirror(from: a.pagePt.cgPoint, through: b.pagePt.cgPoint)
 
             for s in 1..<steps {
                 let u = CGFloat(s) / CGFloat(steps)
                 let pt = centripetalCatmullRomPoint(p0: p0, p1: a.pt, p2: b.pt, p3: p3, t: u)
+                let pageCG = centripetalCatmullRomPoint(p0: rp0, p1: a.pagePt.cgPoint, p2: b.pagePt.cgPoint, p3: rp3, t: u)
                 let smoothU = u * u * (3.0 - 2.0 * u)
                 let hw = a.halfWidth + (b.halfWidth - a.halfWidth) * smoothU
-                denseNodes.append(DenseNode(pt: pt, halfWidth: hw, isSharpCorner: false))
+                let dep = a.inkDeposit + (b.inkDeposit - a.inkDeposit) * Float(smoothU)
+                denseNodes.append(DenseNode(
+                    pt: pt,
+                    pagePt: PDFPagePoint(pageCG),
+                    halfWidth: hw,
+                    isSharpCorner: false,
+                    inkDeposit: dep,
+                    roll: a.roll + (b.roll - a.roll) * smoothU,
+                    azimuth: a.azimuth + (b.azimuth - a.azimuth) * smoothU,
+                    altitude: a.altitude + (b.altitude - a.altitude) * smoothU
+                ))
             }
         }
 
@@ -357,6 +524,7 @@ public enum StrokeGeometryBuilder {
         widthScale: CGFloat = 1.0,
         aaPadding: Float = 1.25,
         colorSIMD: SIMD4<Float>,
+        strokeID: UUID? = nil,
         pointConverter: (PDFPagePoint) -> CGPoint
     ) -> [StrokeMetalVertex] {
         let densePoints = buildDenseCurveNodes(
@@ -370,13 +538,42 @@ public enum StrokeGeometryBuilder {
         )
         guard !densePoints.isEmpty else { return [] }
 
-        // 单点落笔：绘制单个解析圆盘（仅 2 个三角形，着色器平滑计算半径）
+        let brushMode = brush.shaderBrushMode
+        let safeScale = max(0.05, Float(widthScale))
+        let pageUnitsPerViewPt = 1.0 / safeScale
+
+        // 单点落笔：绘制单个解析圆盘（仅 2 个三角形，着色器平滑计算半径与纸纹）
         if densePoints.count == 1 {
-            return buildAnalyticFullDisc(center: densePoints[0].pt, halfWidth: Float(densePoints[0].halfWidth), aaPad: aaPadding, color: colorSIMD)
+            let n0 = densePoints[0]
+            return buildAnalyticFullDisc(
+                center: n0.pt,
+                pageCenter: SIMD2<Float>(Float(n0.pagePt.x), Float(n0.pagePt.y)),
+                halfWidth: Float(n0.halfWidth),
+                pageUnitsPerViewPt: pageUnitsPerViewPt,
+                aaPad: aaPadding,
+                color: colorSIMD,
+                inkDeposit: n0.inkDeposit,
+                brushMode: brushMode,
+                flags: UInt32(STROKE_VERTEX_FLAG_NONE)
+            )
         }
 
-        // 先构造相邻非零长度段
-        var segments: [(p0: CGPoint, p1: CGPoint, w0: CGFloat, w1: CGFloat, dir: SIMD2<Float>, normal: SIMD2<Float>, isSharpEnd: Bool)] = []
+        // 构造相邻非零长度段
+        struct SegmentData {
+            let p0: CGPoint
+            let p1: CGPoint
+            let uv0: SIMD2<Float>
+            let uv1: SIMD2<Float>
+            let w0: CGFloat
+            let w1: CGFloat
+            let dep0: Float
+            let dep1: Float
+            let dir: SIMD2<Float>
+            let normal: SIMD2<Float>
+            let isSharpEnd: Bool
+        }
+
+        var segments: [SegmentData] = []
         segments.reserveCapacity(densePoints.count)
         for i in 0..<(densePoints.count - 1) {
             let a = densePoints[i]
@@ -387,24 +584,51 @@ public enum StrokeGeometryBuilder {
             guard len > 0.01 else { continue }
             let dir = SIMD2<Float>(dx / len, dy / len)
             let normal = SIMD2<Float>(-dir.y, dir.x)
-            segments.append((a.pt, b.pt, a.halfWidth, b.halfWidth, dir, normal, b.isSharpCorner))
+            segments.append(SegmentData(
+                p0: a.pt,
+                p1: b.pt,
+                uv0: SIMD2<Float>(Float(a.pagePt.x), Float(a.pagePt.y)),
+                uv1: SIMD2<Float>(Float(b.pagePt.x), Float(b.pagePt.y)),
+                w0: a.halfWidth,
+                w1: b.halfWidth,
+                dep0: a.inkDeposit,
+                dep1: b.inkDeposit,
+                dir: dir,
+                normal: normal,
+                isSharpEnd: b.isSharpCorner
+            ))
         }
 
         guard !segments.isEmpty else {
-            return buildAnalyticFullDisc(center: densePoints[0].pt, halfWidth: Float(densePoints[0].halfWidth), aaPad: aaPadding, color: colorSIMD)
+            let n0 = densePoints[0]
+            return buildAnalyticFullDisc(
+                center: n0.pt,
+                pageCenter: SIMD2<Float>(Float(n0.pagePt.x), Float(n0.pagePt.y)),
+                halfWidth: Float(n0.halfWidth),
+                pageUnitsPerViewPt: pageUnitsPerViewPt,
+                aaPad: aaPadding,
+                color: colorSIMD,
+                inkDeposit: n0.inkDeposit,
+                brushMode: brushMode,
+                flags: UInt32(STROKE_VERTEX_FLAG_NONE)
+            )
         }
 
         let aaPad: Float = max(0.5, aaPadding)
         var triangles: [StrokeMetalVertex] = []
-        triangles.reserveCapacity(segments.count * 6 + 48)
+        triangles.reserveCapacity(segments.count * 6 + 96)
 
         // 起笔半圆帽（严格向外延伸，与第一段零重叠）
         triangles.append(contentsOf: buildAnalyticHalfCap(
             center: segments[0].p0,
+            pageCenter: segments[0].uv0,
             outwardDir: -segments[0].dir,
             halfWidth: Float(segments[0].w0),
+            pageUnitsPerViewPt: pageUnitsPerViewPt,
             aaPad: aaPad,
-            color: colorSIMD
+            color: colorSIMD,
+            inkDeposit: segments[0].dep0,
+            brushMode: brushMode
         ))
 
         for i in 0..<segments.count {
@@ -414,7 +638,6 @@ public enum StrokeGeometryBuilder {
             let outer0 = w0 + aaPad
             let outer1 = w1 + aaPad
 
-            // 起端法线：若与前一段平滑相连（点积 >= 0.85），使用共享斜接法线实现无叠色无缝拼接
             let nStart: SIMD2<Float>
             let miterScaleStart: Float
             if i > 0 {
@@ -434,7 +657,6 @@ public enum StrokeGeometryBuilder {
                 miterScaleStart = 1.0
             }
 
-            // 末端法线：若与下一段平滑相连，使用同款共享斜接法线，确保零重叠与零裂隙
             let nEnd: SIMD2<Float>
             let miterScaleEnd: Float
             let needsCornerBridge: Bool
@@ -463,11 +685,49 @@ public enum StrokeGeometryBuilder {
 
             let off0 = nStart * (outer0 * miterScaleStart)
             let off1 = nEnd * (outer1 * miterScaleEnd)
+            let uvOff0 = off0 * pageUnitsPerViewPt
+            let uvOff1 = off1 * pageUnitsPerViewPt
 
-            let aL = StrokeMetalVertex(position: p0 + off0, color: colorSIMD, localCoord: SIMD2(0, -outer0), halfWidth: w0)
-            let aR = StrokeMetalVertex(position: p0 - off0, color: colorSIMD, localCoord: SIMD2(0, outer0), halfWidth: w0)
-            let bL = StrokeMetalVertex(position: p1 + off1, color: colorSIMD, localCoord: SIMD2(0, -outer1), halfWidth: w1)
-            let bR = StrokeMetalVertex(position: p1 - off1, color: colorSIMD, localCoord: SIMD2(0, outer1), halfWidth: w1)
+            let aL = StrokeMetalVertex(
+                position: p0 + off0,
+                color: colorSIMD,
+                localCoord: SIMD2(0, -outer0),
+                pageUV: seg.uv0 + uvOff0,
+                halfWidth: w0,
+                inkDeposit: seg.dep0,
+                brushMode: brushMode,
+                flags: UInt32(STROKE_VERTEX_FLAG_NONE)
+            )
+            let aR = StrokeMetalVertex(
+                position: p0 - off0,
+                color: colorSIMD,
+                localCoord: SIMD2(0, outer0),
+                pageUV: seg.uv0 - uvOff0,
+                halfWidth: w0,
+                inkDeposit: seg.dep0,
+                brushMode: brushMode,
+                flags: UInt32(STROKE_VERTEX_FLAG_NONE)
+            )
+            let bL = StrokeMetalVertex(
+                position: p1 + off1,
+                color: colorSIMD,
+                localCoord: SIMD2(0, -outer1),
+                pageUV: seg.uv1 + uvOff1,
+                halfWidth: w1,
+                inkDeposit: seg.dep1,
+                brushMode: brushMode,
+                flags: UInt32(STROKE_VERTEX_FLAG_NONE)
+            )
+            let bR = StrokeMetalVertex(
+                position: p1 - off1,
+                color: colorSIMD,
+                localCoord: SIMD2(0, outer1),
+                pageUV: seg.uv1 - uvOff1,
+                halfWidth: w1,
+                inkDeposit: seg.dep1,
+                brushMode: brushMode,
+                flags: UInt32(STROKE_VERTEX_FLAG_NONE)
+            )
 
             triangles.append(contentsOf: [aL, aR, bL, aR, bR, bL])
 
@@ -483,10 +743,14 @@ public enum StrokeGeometryBuilder {
                 let outR = radius + aaPad
                 let cornerScale = min(1.42, 1.0 / max(0.5, simd_dot(midN, fromN)))
 
-                let cVert = StrokeMetalVertex(position: p1, color: colorSIMD, localCoord: SIMD2(0, 0), halfWidth: radius)
-                let vA = StrokeMetalVertex(position: p1 + fromN * outR, color: colorSIMD, localCoord: fromN * outR, halfWidth: radius)
-                let vM = StrokeMetalVertex(position: p1 + midN * (outR * cornerScale), color: colorSIMD, localCoord: midN * (outR * cornerScale), halfWidth: radius)
-                let vB = StrokeMetalVertex(position: p1 + toN * outR, color: colorSIMD, localCoord: toN * outR, halfWidth: radius)
+                let dA = fromN * outR
+                let dM = midN * (outR * cornerScale)
+                let dB = toN * outR
+
+                let cVert = StrokeMetalVertex(position: p1, color: colorSIMD, localCoord: SIMD2(0, 0), pageUV: seg.uv1, halfWidth: radius, inkDeposit: seg.dep1, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
+                let vA = StrokeMetalVertex(position: p1 + dA, color: colorSIMD, localCoord: dA, pageUV: seg.uv1 + dA * pageUnitsPerViewPt, halfWidth: radius, inkDeposit: seg.dep1, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
+                let vM = StrokeMetalVertex(position: p1 + dM, color: colorSIMD, localCoord: dM, pageUV: seg.uv1 + dM * pageUnitsPerViewPt, halfWidth: radius, inkDeposit: seg.dep1, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
+                let vB = StrokeMetalVertex(position: p1 + dB, color: colorSIMD, localCoord: dB, pageUV: seg.uv1 + dB * pageUnitsPerViewPt, halfWidth: radius, inkDeposit: seg.dep1, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
                 triangles.append(contentsOf: [cVert, vA, vM, cVert, vM, vB])
             }
         }
@@ -495,14 +759,154 @@ public enum StrokeGeometryBuilder {
         if let tailSeg = segments.last {
             triangles.append(contentsOf: buildAnalyticHalfCap(
                 center: tailSeg.p1,
+                pageCenter: tailSeg.uv1,
                 outwardDir: tailSeg.dir,
                 halfWidth: Float(tailSeg.w1),
+                pageUnitsPerViewPt: pageUnitsPerViewPt,
                 aaPad: aaPad,
-                color: colorSIMD
+                color: colorSIMD,
+                inkDeposit: tailSeg.dep1,
+                brushMode: brushMode
             ))
         }
 
+        // 确定性动态泼溅：仅对钢笔/毛笔且存在急甩笔（速度与角加速度超阈值）时，以笔画 UUID 为种子生成 3–12 个微墨滴 Quad
+        if let strokeID, (brush == .fountainPen || brush == .brushPen) {
+            let splatters = buildDeterministicSplatterVertices(
+                samples: samples,
+                translationOffset: translationOffset,
+                strokeID: strokeID,
+                brush: brush,
+                baseWidth: baseWidth,
+                widthScale: widthScale,
+                aaPadding: aaPad,
+                colorSIMD: colorSIMD,
+                pointConverter: pointConverter
+            )
+            if !splatters.isEmpty {
+                triangles.append(contentsOf: splatters)
+            }
+        }
+
         return triangles
+    }
+
+    /// 确定性动态泼溅微墨滴生成器：
+    /// - 检测采样序列中的急甩笔峰值（页面速度 >= 620 pt/s 且角加速度 >= 35 rad/s²，或急甩尖峰速度 >= 1080 pt/s）；
+    /// - 以 `strokeID`（UUID）为种子通过 SplitMix64 生成 3–12 个微墨滴 Quad 直接并入 `MTLBuffer` 顶点流；
+    /// - 不增加任何持久化采样点，任意缩放与瓦片重烘均 100% 位置/半径一致。
+    public static func buildDeterministicSplatterVertices(
+        samples: [RawTouchSample],
+        translationOffset: PDFPagePoint = PDFPagePoint(x: 0, y: 0),
+        strokeID: UUID,
+        brush: StrokeBrushKind,
+        baseWidth: CGFloat,
+        widthScale: CGFloat = 1.0,
+        aaPadding: Float = 1.0,
+        colorSIMD: SIMD4<Float>,
+        pointConverter: (PDFPagePoint) -> CGPoint
+    ) -> [StrokeMetalVertex] {
+        guard (brush == .fountainPen || brush == .brushPen), samples.count >= 4 else {
+            return []
+        }
+
+        let speedThreshold: CGFloat = brush == .brushPen ? 560.0 : 680.0
+        let angularAccelThreshold: CGFloat = brush == .brushPen ? 28.0 : 38.0
+        let peakFlickSpeedThreshold: CGFloat = brush == .brushPen ? 980.0 : 1160.0
+
+        var bestIndex: Int?
+        var bestIntensity: CGFloat = 0
+        var bestDir = SIMD2<Float>(1, 0)
+        var bestLateral = SIMD2<Float>(0, 1)
+
+        var prevHeading: CGFloat?
+        var prevAngVel: CGFloat = 0
+
+        for i in 1..<samples.count {
+            let a = samples[i - 1]
+            let b = samples[i]
+            let dt = max(0.001, b.timestamp - a.timestamp)
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let dist = hypot(dx, dy)
+            guard dist > 0.2 else { continue }
+            let speed = dist / CGFloat(dt)
+            let heading = atan2(dy, dx)
+
+            var angAccel: CGFloat = 0
+            if let lastHeading = prevHeading {
+                var dTheta = heading - lastHeading
+                while dTheta > .pi { dTheta -= 2.0 * .pi }
+                while dTheta < -.pi { dTheta += 2.0 * .pi }
+                let angVel = dTheta / CGFloat(dt)
+                angAccel = abs(angVel - prevAngVel) / CGFloat(dt)
+                prevAngVel = angVel
+            }
+            prevHeading = heading
+
+            let passesCompound = (speed >= speedThreshold && angAccel >= angularAccelThreshold)
+            let passesPeakFlick = (speed >= peakFlickSpeedThreshold && i >= samples.count - 4)
+            if passesCompound || passesPeakFlick {
+                let speedFactor = min(2.0, speed / speedThreshold)
+                let accelFactor = min(2.0, max(0.4, angAccel / max(1.0, angularAccelThreshold)))
+                let intensity = speedFactor * 0.65 + accelFactor * 0.35
+                if intensity > bestIntensity {
+                    bestIntensity = intensity
+                    bestIndex = i
+                    let len = Float(dist)
+                    let dir = SIMD2<Float>(Float(dx) / len, Float(dy) / len)
+                    bestDir = dir
+                    bestLateral = SIMD2<Float>(-dir.y, dir.x)
+                }
+            }
+        }
+
+        guard let anchorIdx = bestIndex else {
+            return []
+        }
+
+        var rng = DeterministicSplitMix64(uuid: strokeID, salt: UInt64(anchorIdx) &+ 0x51A7_7E21)
+        let normalizedPower = Float(min(1.0, max(0.0, (bestIntensity - 0.85) / 1.15)))
+        let dropletCount = max(3, min(12, 3 + Int((normalizedPower * 7.0 + rng.nextUnitFloat() * 3.0).rounded())))
+
+        let anchorSample = samples[anchorIdx]
+        let anchorPagePt = PDFPagePoint(x: anchorSample.x + translationOffset.x, y: anchorSample.y + translationOffset.y)
+        let safeScale = max(0.05, Float(widthScale))
+        let pageUnitsPerViewPt = 1.0 / safeScale
+        let baseRadiusPage = Float(max(0.55, baseWidth * (brush == .brushPen ? 0.34 : 0.25)))
+        let brushMode = brush.shaderBrushMode
+
+        var verts: [StrokeMetalVertex] = []
+        verts.reserveCapacity(dropletCount * 6)
+
+        for _ in 0..<dropletCount {
+            let forwardDist = rng.nextRange(Float(baseWidth) * 1.4, Float(baseWidth) * (5.2 + 5.8 * normalizedPower))
+            let lateralSpread = rng.nextRange(-1.0, 1.0) * (Float(baseWidth) * 2.4 + forwardDist * 0.38)
+            let dropPagePt = PDFPagePoint(
+                x: anchorPagePt.x + CGFloat(bestDir.x * forwardDist + bestLateral.x * lateralSpread),
+                y: anchorPagePt.y + CGFloat(bestDir.y * forwardDist + bestLateral.y * lateralSpread)
+            )
+            let dropViewPt = pointConverter(dropPagePt)
+            let radiusPage = max(0.32, baseRadiusPage * rng.nextRange(0.45, 1.35))
+            let radiusView = max(0.35, radiusPage * safeScale)
+            let dropAlpha = colorSIMD.w * rng.nextRange(0.58, 0.96)
+            let dropColor = SIMD4<Float>(colorSIMD.x, colorSIMD.y, colorSIMD.z, dropAlpha)
+            let dropDeposit = rng.nextRange(0.65, 1.15)
+
+            verts.append(contentsOf: buildAnalyticFullDisc(
+                center: dropViewPt,
+                pageCenter: SIMD2<Float>(Float(dropPagePt.x), Float(dropPagePt.y)),
+                halfWidth: radiusView,
+                pageUnitsPerViewPt: pageUnitsPerViewPt,
+                aaPad: max(0.45, aaPadding),
+                color: dropColor,
+                inkDeposit: dropDeposit,
+                brushMode: brushMode,
+                flags: UInt32(STROKE_VERTEX_FLAG_SPLATTER)
+            ))
+        }
+
+        return verts
     }
 
     public static func effectiveWidth(
@@ -511,32 +915,40 @@ public enum StrokeGeometryBuilder {
         force: CGFloat,
         speed: CGFloat,
         altitude: CGFloat,
+        azimuth: CGFloat = 0,
         roll: CGFloat = 0,
         directionAngle: CGFloat = 0
     ) -> CGFloat {
         switch brush {
         case .highlighter:
-            let rollMod = 1.0 + 0.08 * sin(roll)
-            let tiltMod = 1.0 + max(0.0, (1.1 - altitude) * 0.05)
+            let nibAngle = (.pi / 6.0) + roll
+            let rollMod = 0.86 + 0.24 * abs(sin(directionAngle - nibAngle))
+            let tiltMod = 1.0 + max(0.0, (1.1 - altitude) * 0.08)
             return max(6.0, baseWidth * 4.5 * rollMod * tiltMod)
         case .fountainPen:
+            // 扁头钢笔/书法笔锋旋转：由 Apple Pencil Pro rollAngle 与 azimuthAngle 共同决定扁刃法向
             let clampedForce = max(0.06, min(1.0, force))
-            let nibAngle = (.pi / 4.0) + roll
-            let directionalRatio = 0.40 + 0.72 * abs(sin(directionAngle - nibAngle))
+            let nibAngle = (.pi / 4.0) + roll + azimuth * 0.18
+            let directionalRatio = 0.34 + 0.82 * abs(sin(directionAngle - nibAngle))
             let pressureFactor = 0.42 + 1.18 * pow(clampedForce, 0.72)
             let speedNorm = min(1.0, speed / 1200.0)
             let speedFactor = 1.0 - 0.26 * speedNorm
-            return max(0.7, baseWidth * 1.22 * directionalRatio * pressureFactor * speedFactor)
+            return max(0.7, baseWidth * 1.24 * directionalRatio * pressureFactor * speedFactor)
         case .brushPen:
+            // 软毫毛笔：压感主导腹宽，低倾角卧锋+方位顺锋展宽，滚转调锋面
             let clampedForce = max(0.04, min(1.0, force))
             let pressureFactor = 0.28 + 1.56 * pow(clampedForce, 0.64)
             let speedNorm = min(1.0, speed / 1100.0)
             let speedFactor = 1.0 - 0.34 * speedNorm
-            let tiltSpread = 1.0 + max(0.0, (1.1 - altitude) * 0.42)
-            return max(0.75, baseWidth * 1.48 * pressureFactor * speedFactor * tiltSpread)
+            let tiltSpread = 1.0 + max(0.0, (1.15 - altitude) * 0.48)
+            let rollFlair = 0.88 + 0.24 * abs(sin(directionAngle - (roll + azimuth * 0.25)))
+            return max(0.75, baseWidth * 1.48 * pressureFactor * speedFactor * tiltSpread * rollFlair)
         case .graphitePencil:
+            // 铅笔：低 altitude 侧锋排线显著展宽，配合方向与方位角呈现椭圆石墨接触面
             let clampedForce = max(0.05, min(1.0, force))
-            let tiltShading = 1.0 + max(0.0, (1.15 - altitude) * 1.35)
+            let tiltRaw = max(0.0, 1.18 - altitude)
+            let azimuthProj = 0.84 + 0.32 * abs(sin(directionAngle - azimuth))
+            let tiltShading = 1.0 + tiltRaw * 1.45 * azimuthProj
             let pressureFactor = 0.62 + 0.64 * clampedForce
             return max(0.9, baseWidth * 0.92 * pressureFactor * tiltShading)
         case .neutralPen:
@@ -595,31 +1007,50 @@ public enum StrokeGeometryBuilder {
         return lerpPt(b1, b2, (u - t1) / (t2 - t1))
     }
 
-    private static func buildAnalyticFullDisc(center: CGPoint, halfWidth: Float, aaPad: Float = 1.25, color: SIMD4<Float>) -> [StrokeMetalVertex] {
+    private static func buildAnalyticFullDisc(
+        center: CGPoint,
+        pageCenter: SIMD2<Float>,
+        halfWidth: Float,
+        pageUnitsPerViewPt: Float,
+        aaPad: Float = 1.25,
+        color: SIMD4<Float>,
+        inkDeposit: Float,
+        brushMode: UInt32,
+        flags: UInt32
+    ) -> [StrokeMetalVertex] {
         let outR = halfWidth + max(0.5, aaPad)
+        let uvR = outR * pageUnitsPerViewPt
         let c = SIMD2<Float>(Float(center.x), Float(center.y))
-        let tl = StrokeMetalVertex(position: c + SIMD2(-outR, -outR), color: color, localCoord: SIMD2(-outR, -outR), halfWidth: halfWidth)
-        let tr = StrokeMetalVertex(position: c + SIMD2(outR, -outR), color: color, localCoord: SIMD2(outR, -outR), halfWidth: halfWidth)
-        let bl = StrokeMetalVertex(position: c + SIMD2(-outR, outR), color: color, localCoord: SIMD2(-outR, outR), halfWidth: halfWidth)
-        let br = StrokeMetalVertex(position: c + SIMD2(outR, outR), color: color, localCoord: SIMD2(outR, outR), halfWidth: halfWidth)
+        let tl = StrokeMetalVertex(position: c + SIMD2(-outR, -outR), color: color, localCoord: SIMD2(-outR, -outR), pageUV: pageCenter + SIMD2(-uvR, -uvR), halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: flags)
+        let tr = StrokeMetalVertex(position: c + SIMD2(outR, -outR), color: color, localCoord: SIMD2(outR, -outR), pageUV: pageCenter + SIMD2(uvR, -uvR), halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: flags)
+        let bl = StrokeMetalVertex(position: c + SIMD2(-outR, outR), color: color, localCoord: SIMD2(-outR, outR), pageUV: pageCenter + SIMD2(-uvR, uvR), halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: flags)
+        let br = StrokeMetalVertex(position: c + SIMD2(outR, outR), color: color, localCoord: SIMD2(outR, outR), pageUV: pageCenter + SIMD2(uvR, uvR), halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: flags)
         return [tl, tr, bl, tr, br, bl]
     }
 
     private static func buildAnalyticHalfCap(
         center: CGPoint,
+        pageCenter: SIMD2<Float>,
         outwardDir: SIMD2<Float>,
         halfWidth: Float,
+        pageUnitsPerViewPt: Float,
         aaPad: Float,
-        color: SIMD4<Float>
+        color: SIMD4<Float>,
+        inkDeposit: Float,
+        brushMode: UInt32
     ) -> [StrokeMetalVertex] {
         let outR = halfWidth + aaPad
         let perp = SIMD2<Float>(-outwardDir.y, outwardDir.x)
         let c = SIMD2<Float>(Float(center.x), Float(center.y))
+        let dBL = perp * outR
+        let dBR = -perp * outR
+        let dTL = perp * outR + outwardDir * outR
+        let dTR = -perp * outR + outwardDir * outR
 
-        let vBaseLeft = StrokeMetalVertex(position: c + perp * outR, color: color, localCoord: SIMD2(0, -outR), halfWidth: halfWidth)
-        let vBaseRight = StrokeMetalVertex(position: c - perp * outR, color: color, localCoord: SIMD2(0, outR), halfWidth: halfWidth)
-        let vTipLeft = StrokeMetalVertex(position: c + perp * outR + outwardDir * outR, color: color, localCoord: SIMD2(outR, -outR), halfWidth: halfWidth)
-        let vTipRight = StrokeMetalVertex(position: c - perp * outR + outwardDir * outR, color: color, localCoord: SIMD2(outR, outR), halfWidth: halfWidth)
+        let vBaseLeft = StrokeMetalVertex(position: c + dBL, color: color, localCoord: SIMD2(0, -outR), pageUV: pageCenter + dBL * pageUnitsPerViewPt, halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
+        let vBaseRight = StrokeMetalVertex(position: c + dBR, color: color, localCoord: SIMD2(0, outR), pageUV: pageCenter + dBR * pageUnitsPerViewPt, halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
+        let vTipLeft = StrokeMetalVertex(position: c + dTL, color: color, localCoord: SIMD2(outR, -outR), pageUV: pageCenter + dTL * pageUnitsPerViewPt, halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
+        let vTipRight = StrokeMetalVertex(position: c + dTR, color: color, localCoord: SIMD2(outR, outR), pageUV: pageCenter + dTR * pageUnitsPerViewPt, halfWidth: halfWidth, inkDeposit: inkDeposit, brushMode: brushMode, flags: UInt32(STROKE_VERTEX_FLAG_NONE))
         return [vBaseLeft, vBaseRight, vTipLeft, vBaseRight, vTipRight, vTipLeft]
     }
 }

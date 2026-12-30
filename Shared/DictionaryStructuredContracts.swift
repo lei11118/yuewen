@@ -47,6 +47,59 @@ public struct MatchedPhraseSummary: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// L2 深度语境层联合消歧提供方标识。
+public enum L2DisambiguationProviderKind: String, Codable, Hashable, Sendable {
+    case cache = "cache"
+    case appleFoundationModels = "appleFoundationModels"
+    case openAICompatible = "openAICompatible"
+    case offlineFallback = "offlineFallback"
+}
+
+/// L2 深度语境层单次结构化联合输出（「是否为有效词组 + 词组当前语境义 + 目标词独立语境义」）。
+public struct JointContextualDisambiguation: Codable, Equatable, Hashable, Sendable {
+    public let isValidPhrase: Bool
+    public let phraseText: String?
+    public let phraseContextualMeaning: String?
+    public let wordContextualMeaning: String
+    public let recommendedSenseTag: String?
+    public let confidence: Double
+    public let provider: L2DisambiguationProviderKind
+    public let fromCache: Bool
+
+    public init(
+        isValidPhrase: Bool,
+        phraseText: String? = nil,
+        phraseContextualMeaning: String? = nil,
+        wordContextualMeaning: String,
+        recommendedSenseTag: String? = nil,
+        confidence: Double = 0.85,
+        provider: L2DisambiguationProviderKind,
+        fromCache: Bool = false
+    ) {
+        self.isValidPhrase = isValidPhrase
+        self.phraseText = phraseText
+        self.phraseContextualMeaning = phraseContextualMeaning
+        self.wordContextualMeaning = wordContextualMeaning
+        self.recommendedSenseTag = recommendedSenseTag
+        self.confidence = confidence
+        self.provider = provider
+        self.fromCache = fromCache
+    }
+
+    public func markedAsCached() -> JointContextualDisambiguation {
+        JointContextualDisambiguation(
+            isValidPhrase: isValidPhrase,
+            phraseText: phraseText,
+            phraseContextualMeaning: phraseContextualMeaning,
+            wordContextualMeaning: wordContextualMeaning,
+            recommendedSenseTag: recommendedSenseTag,
+            confidence: confidence,
+            provider: provider,
+            fromCache: true
+        )
+    }
+}
+
 /// 词典结构化详情契约（供去词典化统一词卡与悬停弹窗克制呈现多维词汇信息）。
 public struct StructuredDictionaryDetails: Codable, Equatable, Hashable, Sendable {
     public let headword: String
@@ -62,6 +115,7 @@ public struct StructuredDictionaryDetails: Codable, Equatable, Hashable, Sendabl
     public let ipa: String?
     public let integratedSenses: [UnifiedSenseItem]
     public let matchedPhrase: MatchedPhraseSummary?
+    public let l2Disambiguation: JointContextualDisambiguation?
 
     public init(
         headword: String,
@@ -76,7 +130,8 @@ public struct StructuredDictionaryDetails: Codable, Equatable, Hashable, Sendabl
         examplePairs: [DictionaryExamplePair] = [],
         ipa: String? = nil,
         integratedSenses: [UnifiedSenseItem] = [],
-        matchedPhrase: MatchedPhraseSummary? = nil
+        matchedPhrase: MatchedPhraseSummary? = nil,
+        l2Disambiguation: JointContextualDisambiguation? = nil
     ) {
         self.headword = headword
         self.lemma = lemma
@@ -91,6 +146,7 @@ public struct StructuredDictionaryDetails: Codable, Equatable, Hashable, Sendabl
         self.ipa = ipa
         self.integratedSenses = integratedSenses
         self.matchedPhrase = matchedPhrase
+        self.l2Disambiguation = l2Disambiguation
     }
 
     /// 返回统一融合义项列表（优先使用显式 `integratedSenses`，缺失时自动从主/次义项去重补齐）。
