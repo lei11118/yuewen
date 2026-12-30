@@ -17,7 +17,10 @@ public final class MemorySession {
     public var activeParetoPreset: RetentionParetoPreset = .balanced {
         didSet {
             memoryManager.setParetoPreset(activeParetoPreset)
-            refreshParetoProjection()
+            if !isBootstrapping {
+                persistFSRSParametersAndPreset()
+                scheduleParetoProjectionRefresh()
+            }
         }
     }
     public var preferBinaryReviewMode: Bool = true
@@ -26,9 +29,13 @@ public final class MemorySession {
     public private(set) var lastVocabARTSDecision: ARTSRatingMapper.MappingDecision?
 
     private let shouldPersistDefaults: Bool
+    private weak var databaseStore: UserDatabaseStore?
+    private var isBootstrapping: Bool = false
+    private var paretoProjectionRevision: UInt64 = 0
     private var lastVocabImplicitAt: [UUID: Date] = [:]
     private var lastCombinedFittedExplicitCount: Int = 0
     @ObservationIgnored private nonisolated let vocabFitTaskLock = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    @ObservationIgnored private nonisolated let paretoTaskLock = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
     private static let keyFSRSVocabStates = "yuewen.fsrs_vocab_states.v1"
     private static let keyFSRS6Parameters = "yuewen.fsrs6_parameters.v1"
     private static let keyParetoPreset = "yuewen.pareto_preset.v1"
@@ -40,13 +47,19 @@ public final class MemorySession {
         self.memoryManager = memoryManager
         self.shouldPersistDefaults = shouldPersistDefaults
         if shouldPersistDefaults {
+            isBootstrapping = true
             bootstrapFromDefaults()
+            isBootstrapping = false
         }
-        refreshParetoProjection()
+        scheduleParetoProjectionRefresh()
     }
 
     deinit {
         vocabFitTaskLock.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+        paretoTaskLock.withLock { task in
             task?.cancel()
             task = nil
         }
@@ -78,18 +91,108 @@ public final class MemorySession {
     }
 
     public func bootstrapPersistentRecords(from databaseStore: UserDatabaseStore) async {
+        self.databaseStore = databaseStore
         let cards = await databaseStore.loadMemoryCards()
         guard !Task.isCancelled else { return }
         let logs = await databaseStore.loadReviewLogs()
         guard !Task.isCancelled else { return }
         let occlusions = await databaseStore.loadOcclusions()
         guard !Task.isCancelled else { return }
+        let dbVocabStates = await databaseStore.loadVocabFSRSStates()
+        guard !Task.isCancelled else { return }
+        let dbParams = await databaseStore.loadFSRSParameters()
+        guard !Task.isCancelled else { return }
+        let dbPresetRaw = await databaseStore.loadParetoPresetRaw()
+        guard !Task.isCancelled else { return }
+
         memoryManager.replaceAll(cards: cards, reviewLogs: logs, occlusions: occlusions)
-        refreshParetoProjection()
+
+        // SQLite 优先；仅在 SQLite 为空且存在旧版 UserDefaults 键时执行一次性迁移并清理旧键；
+        // 若为备份恢复且新库无生词状态，则清空内存旧状态，避免将恢复前状态反向污染新库。
+        let hasLegacyVocabDefaults = shouldPersistDefaults && UserDefaults.standard.data(forKey: Self.keyFSRSVocabStates) != nil
+        if !dbVocabStates.isEmpty {
+            vocabFSRSStates = dbVocabStates
+            if hasLegacyVocabDefaults {
+                UserDefaults.standard.removeObject(forKey: Self.keyFSRSVocabStates)
+            }
+        } else if hasLegacyVocabDefaults, !vocabFSRSStates.isEmpty {
+            await databaseStore.upsertVocabFSRSStates(vocabFSRSStates)
+            UserDefaults.standard.removeObject(forKey: Self.keyFSRSVocabStates)
+        } else {
+            vocabFSRSStates = [:]
+            if hasLegacyVocabDefaults {
+                UserDefaults.standard.removeObject(forKey: Self.keyFSRSVocabStates)
+            }
+        }
+
+        let hasLegacyParamsDefaults = shouldPersistDefaults && UserDefaults.standard.data(forKey: Self.keyFSRS6Parameters) != nil
+        if let dbParams {
+            memoryManager.parameters = dbParams
+            if hasLegacyParamsDefaults {
+                UserDefaults.standard.removeObject(forKey: Self.keyFSRS6Parameters)
+            }
+        } else if hasLegacyParamsDefaults {
+            await databaseStore.saveFSRSParameters(memoryManager.parameters)
+            UserDefaults.standard.removeObject(forKey: Self.keyFSRS6Parameters)
+        } else {
+            memoryManager.parameters = .default
+        }
+
+        let hasLegacyPresetDefaults = shouldPersistDefaults && UserDefaults.standard.string(forKey: Self.keyParetoPreset) != nil
+        isBootstrapping = true
+        if let dbPresetRaw, let preset = RetentionParetoPreset(rawValue: dbPresetRaw) {
+            activeParetoPreset = preset
+            memoryManager.setParetoPreset(preset)
+            if hasLegacyPresetDefaults {
+                UserDefaults.standard.removeObject(forKey: Self.keyParetoPreset)
+            }
+        } else if hasLegacyPresetDefaults {
+            await databaseStore.saveParetoPresetRaw(activeParetoPreset.rawValue)
+            UserDefaults.standard.removeObject(forKey: Self.keyParetoPreset)
+        } else {
+            activeParetoPreset = .balanced
+            memoryManager.setParetoPreset(.balanced)
+        }
+        isBootstrapping = false
+
+        scheduleParetoProjectionRefresh()
+    }
+
+    /// 异步后台计算 365 天帕累托留存预测，避免阻塞 @MainActor 启动与档位切换。
+    public func scheduleParetoProjectionRefresh(dailyNewCards: Int = 15, now: Date = Date()) {
+        paretoProjectionRevision &+= 1
+        let revision = paretoProjectionRevision
+        let parameters = currentFSRSParameters
+        let existingCardCount = vocabFSRSStates.count + memoryManager.cards.count
+        let combinedLogs = vocabReviewLogs + memoryManager.reviewLogs
+
+        let task = Task.detached(priority: .utility) { [weak self] in
+            let report = ParetoRetentionSimulator.simulate365Days(
+                parameters: parameters,
+                dailyNewCards: dailyNewCards,
+                existingCardCount: existingCardCount,
+                reviewLogs: combinedLogs,
+                now: now
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.paretoProjectionRevision == revision else { return }
+                self.paretoProjection = report
+            }
+        }
+        paretoTaskLock.withLock { existing in
+            existing?.cancel()
+            existing = task
+        }
     }
 
     @discardableResult
     public func refreshParetoProjection(dailyNewCards: Int = 15, now: Date = Date()) -> ParetoRetentionSimulator.SimulationReport {
+        paretoProjectionRevision &+= 1
+        paretoTaskLock.withLock { existing in
+            existing?.cancel()
+            existing = nil
+        }
         let combinedLogs = vocabReviewLogs + memoryManager.reviewLogs
         let report = ParetoRetentionSimulator.simulate365Days(
             parameters: currentFSRSParameters,
@@ -222,18 +325,20 @@ public final class MemorySession {
         vocabReviewLogs.insert(log, at: 0)
 
         // 词组生词复习成功 -> 向生词本中已存在的组成单词注入 0.25–0.40 折扣稳定性
+        var dirtyIDs: [UUID] = [entryID]
         if rating.isRecallSuccess,
            let reviewedEntry = allSavedEntries.first(where: { $0.id == entryID }) {
-            propagateVocabPhraseToWords(
+            let propagatedIDs = propagateVocabPhraseToWords(
                 reviewedEntry: reviewedEntry,
                 allEntries: allSavedEntries,
                 hintLevelUsed: hintLevelUsed,
                 hadHandwrittenAttempt: hadHandwrittenAttempt,
                 now: now
             )
+            dirtyIDs.append(contentsOf: propagatedIDs)
         }
 
-        persistVocabFSRSStates()
+        persistVocabStatesBatch(dirtyIDs)
         scheduleVocabBackgroundPersonalFitIfNeeded()
         return outcome
     }
@@ -260,8 +365,8 @@ public final class MemorySession {
                 guard let self else { return }
                 self.memoryManager.applyOptimizationReport(report, explicitLogCount: snapshotLogs.count)
                 if report.adoptedPersonalWeights {
-                    self.persistVocabFSRSStates()
-                    self.refreshParetoProjection()
+                    self.persistFSRSParametersAndPreset()
+                    self.scheduleParetoProjectionRefresh()
                 }
             }
         }
@@ -282,8 +387,8 @@ public final class MemorySession {
         lastCombinedFittedExplicitCount = combinedExplicit.count
         memoryManager.applyOptimizationReport(report, explicitLogCount: combinedExplicit.count)
         if report.adoptedPersonalWeights {
-            persistVocabFSRSStates()
-            refreshParetoProjection()
+            persistFSRSParametersAndPreset()
+            scheduleParetoProjectionRefresh()
         }
         return report
     }
@@ -338,7 +443,7 @@ public final class MemorySession {
             added.append(ledgerEntry)
         }
         if !added.isEmpty {
-            persistVocabFSRSStates()
+            persistVocabStatesBatch(added.map(\.targetCardID))
         }
         return added
     }
@@ -349,18 +454,19 @@ public final class MemorySession {
         hintLevelUsed: HintDisclosureLevel,
         hadHandwrittenAttempt: Bool,
         now: Date
-    ) {
+    ) -> [UUID] {
         let stopWords: Set<String> = ["a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "with", "into", "up", "out", "and", "or"]
         let tokens = reviewedEntry.wordOrPhrase
             .lowercased()
             .split(whereSeparator: { !($0.isLetter || $0 == "-" || $0 == "'") })
             .map(String.init)
             .filter { $0.count >= 2 && !stopWords.contains($0) }
-        guard tokens.count >= 2 else { return }
+        guard tokens.count >= 2 else { return [] }
 
         let discount = (hadHandwrittenAttempt && hintLevelUsed == .none) ? 0.40 : (hintLevelUsed == .none ? 0.32 : 0.25)
         let tokenSet = Set(tokens)
         let params = currentFSRSParameters
+        var updatedIDs: [UUID] = []
 
         for entry in allEntries where entry.id != reviewedEntry.id {
             let clean = entry.wordOrPhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -376,6 +482,7 @@ public final class MemorySession {
             guard delta > 0.01 else { continue }
             st.stability = oldS + delta
             vocabFSRSStates[entry.id] = st
+            updatedIDs.append(entry.id)
             vocabImplicitLedger.insert(
                 ImplicitReviewLedgerEntry(
                     timestamp: now,
@@ -391,9 +498,57 @@ public final class MemorySession {
                 at: 0
             )
         }
+        return updatedIDs
+    }
+
+    private func persistVocabStatesBatch(_ entryIDs: [UUID]) {
+        guard !entryIDs.isEmpty else { return }
+        if let store = databaseStore {
+            var batch: [UUID: FSRSCardState] = [:]
+            batch.reserveCapacity(entryIDs.count)
+            for id in entryIDs {
+                if let state = vocabFSRSStates[id] {
+                    batch[id] = state
+                }
+            }
+            guard !batch.isEmpty else { return }
+            Task {
+                await store.upsertVocabFSRSStates(batch)
+            }
+            return
+        }
+        persistVocabFSRSStates()
+    }
+
+    private func persistFSRSParametersAndPreset() {
+        if let store = databaseStore {
+            let params = memoryManager.parameters
+            let presetRaw = activeParetoPreset.rawValue
+            Task {
+                await store.saveFSRSParameters(params)
+                await store.saveParetoPresetRaw(presetRaw)
+            }
+            return
+        }
+        guard shouldPersistDefaults else { return }
+        if let pData = try? JSONEncoder().encode(memoryManager.parameters) {
+            UserDefaults.standard.set(pData, forKey: Self.keyFSRS6Parameters)
+        }
+        UserDefaults.standard.set(activeParetoPreset.rawValue, forKey: Self.keyParetoPreset)
     }
 
     public func persistVocabFSRSStates() {
+        if let store = databaseStore {
+            let snapshotStates = vocabFSRSStates
+            let params = memoryManager.parameters
+            let presetRaw = activeParetoPreset.rawValue
+            Task {
+                await store.upsertVocabFSRSStates(snapshotStates)
+                await store.saveFSRSParameters(params)
+                await store.saveParetoPresetRaw(presetRaw)
+            }
+            return
+        }
         guard shouldPersistDefaults else { return }
         let rawMap = Dictionary(uniqueKeysWithValues: vocabFSRSStates.map { ($0.key.uuidString, $0.value) })
         if let data = try? JSONEncoder().encode(rawMap) {

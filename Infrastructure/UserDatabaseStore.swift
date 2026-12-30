@@ -130,11 +130,15 @@ public struct DatabaseBackupPayload: Codable, Sendable {
     public let memoryCards: [MemoryCardRecord]
     public let reviewLogs: [ReviewTrainingLogRecord]
     public let occlusions: [FreeOcclusionMask]
+    public let vocabFSRSStates: [String: FSRSCardState]
+    public let fsrsParameters: FSRSParameters?
+    public let paretoPresetRaw: String?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, strokeFormatVersion, assets, strokes, highlights, ocrCorrections
         case dictionaryEntries, preferences, knowledgeNodes, knowledgeRelations
         case memoryCards, reviewLogs, occlusions
+        case vocabFSRSStates, fsrsParameters, paretoPresetRaw
     }
 
     public init(
@@ -150,7 +154,10 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         knowledgeRelations: [KnowledgeRelationRecord] = [],
         memoryCards: [MemoryCardRecord] = [],
         reviewLogs: [ReviewTrainingLogRecord] = [],
-        occlusions: [FreeOcclusionMask] = []
+        occlusions: [FreeOcclusionMask] = [],
+        vocabFSRSStates: [String: FSRSCardState] = [:],
+        fsrsParameters: FSRSParameters? = nil,
+        paretoPresetRaw: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.strokeFormatVersion = strokeFormatVersion
@@ -165,6 +172,9 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         self.memoryCards = memoryCards
         self.reviewLogs = reviewLogs
         self.occlusions = occlusions
+        self.vocabFSRSStates = vocabFSRSStates
+        self.fsrsParameters = fsrsParameters
+        self.paretoPresetRaw = paretoPresetRaw
     }
 
     public init(from decoder: Decoder) throws {
@@ -182,6 +192,9 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         memoryCards = try c.decodeIfPresent([MemoryCardRecord].self, forKey: .memoryCards) ?? []
         reviewLogs = try c.decodeIfPresent([ReviewTrainingLogRecord].self, forKey: .reviewLogs) ?? []
         occlusions = try c.decodeIfPresent([FreeOcclusionMask].self, forKey: .occlusions) ?? []
+        vocabFSRSStates = try c.decodeIfPresent([String: FSRSCardState].self, forKey: .vocabFSRSStates) ?? [:]
+        fsrsParameters = try c.decodeIfPresent(FSRSParameters.self, forKey: .fsrsParameters)
+        paretoPresetRaw = try c.decodeIfPresent(String.self, forKey: .paretoPresetRaw)
     }
 }
 
@@ -596,6 +609,9 @@ public actor UserDatabaseStore: DictionaryPersisting {
         let cards = loadMemoryCards()
         let logs = loadReviewLogs()
         let occlusions = loadOcclusions()
+        let vocabStates = Dictionary(uniqueKeysWithValues: loadVocabFSRSStates().map { ($0.key.uuidString, $0.value) })
+        let fsrsParams = loadFSRSParameters()
+        let paretoRaw = loadParetoPresetRaw()
 
         return DatabaseBackupPayload(
             schemaVersion: Self.currentSchemaVersion,
@@ -610,7 +626,10 @@ public actor UserDatabaseStore: DictionaryPersisting {
             knowledgeRelations: relations,
             memoryCards: cards,
             reviewLogs: logs,
-            occlusions: occlusions
+            occlusions: occlusions,
+            vocabFSRSStates: vocabStates,
+            fsrsParameters: fsrsParams,
+            paretoPresetRaw: paretoRaw
         )
     }
 
@@ -916,6 +935,120 @@ public actor UserDatabaseStore: DictionaryPersisting {
         sqlite3_step(stmt)
     }
 
+    // MARK: - Vocab FSRS State & Memory Settings Persistence (P0-3 SQLite)
+
+    private static let settingKeyFSRSParameters = "fsrs6_parameters"
+    private static let settingKeyParetoPreset = "pareto_preset"
+
+    public func loadVocabFSRSStates() -> [UUID: FSRSCardState] {
+        guard let db = handleBox.pointer else { return [:] }
+        let sql = "SELECT entry_id, payload_json FROM vocab_fsrs_states;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var result: [UUID: FSRSCardState] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let rawID = colString(stmt, 0)
+            guard let uid = UUID(uuidString: rawID),
+                  let blob = sqlite3_column_blob(stmt, 1) else { continue }
+            let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 1)))
+            if let state = try? decoder.decode(FSRSCardState.self, from: data) {
+                result[uid] = state
+            }
+        }
+        return result
+    }
+
+    public func upsertVocabFSRSState(_ state: FSRSCardState, for entryID: UUID) {
+        guard let db = handleBox.pointer else { return }
+        upsertVocabFSRSStateRow(db: db, entryID: entryID, state: state)
+    }
+
+    public func upsertVocabFSRSStates(_ states: [UUID: FSRSCardState]) {
+        guard !states.isEmpty, let db = handleBox.pointer else { return }
+        if states.count == 1, let (uid, state) = states.first {
+            upsertVocabFSRSStateRow(db: db, entryID: uid, state: state)
+            return
+        }
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil) == SQLITE_OK else {
+            for (uid, state) in states {
+                upsertVocabFSRSStateRow(db: db, entryID: uid, state: state)
+            }
+            return
+        }
+        for (uid, state) in states {
+            upsertVocabFSRSStateRow(db: db, entryID: uid, state: state)
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+    }
+
+    private func upsertVocabFSRSStateRow(db: OpaquePointer, entryID: UUID, state: FSRSCardState) {
+        guard let data = try? encoder.encode(state) else { return }
+        let sql = """
+        INSERT OR REPLACE INTO vocab_fsrs_states (entry_id, due_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, entryID.uuidString, -1, userDBTransient)
+        sqlite3_bind_double(stmt, 2, state.dueAt.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
+        data.withUnsafeBytes { rawBuf in
+            _ = sqlite3_bind_blob(stmt, 4, rawBuf.baseAddress, Int32(data.count), userDBTransient)
+        }
+        sqlite3_step(stmt)
+    }
+
+    public func saveFSRSParameters(_ parameters: FSRSParameters) {
+        guard let data = try? encoder.encode(parameters) else { return }
+        saveMemoryKVSetting(key: Self.settingKeyFSRSParameters, payload: data)
+    }
+
+    public func loadFSRSParameters() -> FSRSParameters? {
+        guard let data = loadMemoryKVSetting(key: Self.settingKeyFSRSParameters) else { return nil }
+        return try? decoder.decode(FSRSParameters.self, from: data)
+    }
+
+    public func saveParetoPresetRaw(_ rawValue: String) {
+        guard let data = rawValue.data(using: .utf8) else { return }
+        saveMemoryKVSetting(key: Self.settingKeyParetoPreset, payload: data)
+    }
+
+    public func loadParetoPresetRaw() -> String? {
+        guard let data = loadMemoryKVSetting(key: Self.settingKeyParetoPreset) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func saveMemoryKVSetting(key: String, payload: Data) {
+        guard let db = handleBox.pointer else { return }
+        let sql = """
+        INSERT OR REPLACE INTO memory_kv_settings (setting_key, payload_json, updated_at)
+        VALUES (?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, userDBTransient)
+        payload.withUnsafeBytes { rawBuf in
+            _ = sqlite3_bind_blob(stmt, 2, rawBuf.baseAddress, Int32(payload.count), userDBTransient)
+        }
+        sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
+        sqlite3_step(stmt)
+    }
+
+    private func loadMemoryKVSetting(key: String) -> Data? {
+        guard let db = handleBox.pointer else { return nil }
+        let sql = "SELECT payload_json FROM memory_kv_settings WHERE setting_key = ? LIMIT 1;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, userDBTransient)
+        guard sqlite3_step(stmt) == SQLITE_ROW,
+              let blob = sqlite3_column_blob(stmt, 0) else { return nil }
+        return Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 0)))
+    }
+
     @discardableResult
     public func replaceAllFromBackup(_ payload: DatabaseBackupPayload) -> Bool {
         guard let db = handleBox.pointer else { return false }
@@ -932,6 +1065,8 @@ public actor UserDatabaseStore: DictionaryPersisting {
         DELETE FROM memory_cards;
         DELETE FROM memory_review_logs;
         DELETE FROM free_occlusions;
+        DELETE FROM vocab_fsrs_states;
+        DELETE FROM memory_kv_settings;
         """
         guard sqlite3_exec(db, clearSQL, nil, nil, nil) == SQLITE_OK else {
             sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
@@ -980,6 +1115,18 @@ public actor UserDatabaseStore: DictionaryPersisting {
 
         for mask in payload.occlusions {
             upsertOcclusion(mask)
+        }
+
+        for (rawID, state) in payload.vocabFSRSStates {
+            if let uid = UUID(uuidString: rawID) {
+                upsertVocabFSRSStateRow(db: db, entryID: uid, state: state)
+            }
+        }
+        if let params = payload.fsrsParameters {
+            saveFSRSParameters(params)
+        }
+        if let presetRaw = payload.paretoPresetRaw {
+            saveParetoPresetRaw(presetRaw)
         }
 
         sqlite3_exec(db, "PRAGMA user_version = \(Self.currentSchemaVersion);", nil, nil, nil)
@@ -1202,6 +1349,18 @@ public actor UserDatabaseStore: DictionaryPersisting {
             page_index INTEGER NOT NULL,
             created_at REAL NOT NULL,
             payload_json BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS vocab_fsrs_states (
+            entry_id TEXT PRIMARY KEY NOT NULL,
+            due_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            payload_json BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_vocab_fsrs_due ON vocab_fsrs_states(due_at);
+        CREATE TABLE IF NOT EXISTS memory_kv_settings (
+            setting_key TEXT PRIMARY KEY NOT NULL,
+            payload_json BLOB NOT NULL,
+            updated_at REAL NOT NULL
         );
         """
         sqlite3_exec(db, schemaV3SQL, nil, nil, nil)

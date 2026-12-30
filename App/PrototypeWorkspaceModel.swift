@@ -500,6 +500,7 @@ public final class PrototypeWorkspaceModel {
             await lookup.translationEngine.loadPersistedDictionary()
             reading.libraryAssets = await databaseStore.listAssets()
             await loadAnnotationsAndCorrections(forDocumentID: reading.currentDocumentFingerprint)
+            await memory.bootstrapPersistentRecords(from: databaseStore)
             restoreReportNeedingCredentialAlert = report
             backupStatusMessage = "备份恢复成功：资料 \(report.restoredAssetCount) 份，笔迹 \(report.restoredStrokeCount) 条，高亮 \(report.restoredHighlightCount) 条，词典 \(report.restoredDictionaryCount) 条。"
         } catch {

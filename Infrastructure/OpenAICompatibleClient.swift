@@ -171,7 +171,7 @@ public struct OpenAICompatibleClient: Sendable {
 
         let (data, response) = try await transport.perform(request)
         guard (200...299).contains(response.statusCode) else {
-            let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
+            let snippet = Self.sanitizedErrorSnippet(from: data)
             throw OpenAIClientError.httpError(statusCode: response.statusCode, message: snippet)
         }
 
@@ -244,7 +244,7 @@ public struct OpenAICompatibleClient: Sendable {
 
         let (data, response) = try await transport.perform(request)
         guard (200...299).contains(response.statusCode) else {
-            let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
+            let snippet = Self.sanitizedErrorSnippet(from: data)
             throw OpenAIClientError.httpError(statusCode: response.statusCode, message: snippet)
         }
 
@@ -292,10 +292,42 @@ public struct OpenAICompatibleClient: Sendable {
         while normalized.hasSuffix("/") {
             normalized.removeLast()
         }
-        if normalized.hasSuffix("/chat/completions") {
-            return URL(string: normalized)
+        let candidate = normalized.hasSuffix("/chat/completions")
+            ? normalized
+            : normalized + "/chat/completions"
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              !host.isEmpty else {
+            return nil
         }
-        return URL(string: normalized + "/chat/completions")
+        let isAllowedScheme: Bool
+        if scheme == "https" {
+            isAllowedScheme = true
+        } else if scheme == "http" {
+            isAllowedScheme = (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]")
+        } else {
+            isAllowedScheme = false
+        }
+        guard isAllowedScheme else { return nil }
+        return components.url
+    }
+
+    private static func sanitizedErrorSnippet(from data: Data) -> String {
+        var text = String(data: data.prefix(2048), encoding: .utf8)
+            ?? String(decoding: data.prefix(2048), as: UTF8.self)
+        if let bearerRegex = try? NSRegularExpression(pattern: #"(?i)bearer\s+[A-Za-z0-9._\-+/=]+"#) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = bearerRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "Bearer [REDACTED]")
+        }
+        if let keyRegex = try? NSRegularExpression(pattern: #"sk-[A-Za-z0-9_\-]{8,}"#) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = keyRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "sk-[REDACTED]")
+        }
+        if text.count > 200 {
+            return String(text.prefix(200))
+        }
+        return text
     }
 
     private func parseResponseData(_ data: Data) throws -> StructuredContextTranslationPayload {

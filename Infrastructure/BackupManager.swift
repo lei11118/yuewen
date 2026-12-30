@@ -48,28 +48,28 @@ public enum BackupManager {
         let dbData = try enc.encode(snapshot)
         let dbSHA = sha256Hex(dbData)
 
-        var zipEntries: [(name: String, data: Data)] = [
-            ("database.json", dbData)
-        ]
+        var assetSources: [PureZIPArchive.StreamingSource] = []
         var checksums: [BackupAssetChecksum] = []
 
         for asset in snapshot.assets {
-            let fileURL = resolvedAssetsDir.appendingPathComponent(asset.localFileName)
-            guard FileManager.default.fileExists(atPath: fileURL.path),
-                  let pdfData = try? Data(contentsOf: fileURL) else {
+            guard let safeName = try? validatedSafeAssetFileName(asset.localFileName),
+                  let fileURL = try? resolvedContainedURL(baseDirectory: resolvedAssetsDir, fileName: safeName),
+                  FileManager.default.fileExists(atPath: fileURL.path),
+                  let measured = try? measureFileStreaming(at: fileURL) else {
                 continue
             }
-            let entryName = "assets/\(asset.localFileName)"
-            let actualSHA = sha256Hex(pdfData)
+            let entryName = "assets/\(safeName)"
             checksums.append(
                 BackupAssetChecksum(
                     assetID: asset.assetID,
                     archiveEntryName: entryName,
-                    sha256: actualSHA,
-                    fileSizeBytes: Int64(pdfData.count)
+                    sha256: measured.sha256Hex,
+                    fileSizeBytes: Int64(measured.fileSize)
                 )
             )
-            zipEntries.append((entryName, pdfData))
+            assetSources.append(
+                .file(name: entryName, url: fileURL, fileSize: measured.fileSize, crc32: measured.crc32)
+            )
         }
 
         let manifest = BackupManifest(
@@ -82,16 +82,20 @@ public enum BackupManager {
             containsCredentials: false
         )
         let manifestData = try enc.encode(manifest)
-        zipEntries.insert(("manifest.json", manifestData), at: 0)
 
-        let zipData = PureZIPArchive.encode(entries: zipEntries)
+        var streamingSources: [PureZIPArchive.StreamingSource] = [
+            .data(name: "manifest.json", data: manifestData),
+            .data(name: "database.json", data: dbData)
+        ]
+        streamingSources.append(contentsOf: assetSources)
+
         let targetURL = destinationURL ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("YuewenBackup_\(Int(Date().timeIntervalSince1970)).yuewenbackup.zip")
 
         let stageTemp = FileManager.default.temporaryDirectory
             .appendingPathComponent("tmp_backup_\(UUID().uuidString).zip")
         defer { try? FileManager.default.removeItem(at: stageTemp) }
-        try zipData.write(to: stageTemp, options: .atomic)
+        try PureZIPArchive.encodeStreaming(sources: streamingSources, to: stageTemp)
 
         if FileManager.default.fileExists(atPath: targetURL.path) {
             try FileManager.default.removeItem(at: targetURL)
@@ -156,6 +160,11 @@ public enum BackupManager {
             throw BackupError.invalidArchiveFormat("database.json 解析失败：\(error.localizedDescription)")
         }
 
+        // 在触碰任何磁盘文件或 SQLite 表之前，全量校验 database.json 中的资产文件名，杜绝 Zip Slip 注入
+        for asset in payload.assets {
+            _ = try validatedSafeAssetFileName(asset.localFileName)
+        }
+
         // 在动任何现存数据前，逐项校验每个 PDF 二进制资产完整性
         for check in manifest.assets {
             guard let pdfData = entries[check.archiveEntryName] else {
@@ -195,7 +204,7 @@ public enum BackupManager {
         for check in manifest.assets {
             guard let data = entries[check.archiveEntryName],
                   let asset = payload.assets.first(where: { $0.assetID == check.assetID }) else { continue }
-            let stagedURL = stagingAssets.appendingPathComponent(asset.localFileName)
+            let stagedURL = try resolvedContainedURL(baseDirectory: stagingAssets, fileName: asset.localFileName)
             try data.write(to: stagedURL, options: .atomic)
         }
 
@@ -248,6 +257,57 @@ public enum BackupManager {
     public static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+
+    private static func validatedSafeAssetFileName(_ rawName: String) throws -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\0"),
+              (trimmed as NSString).lastPathComponent == trimmed else {
+            throw BackupError.invalidArchiveFormat("资产文件名包含非法路径片段：\(rawName)")
+        }
+        return trimmed
+    }
+
+    private static func resolvedContainedURL(baseDirectory: URL, fileName: String) throws -> URL {
+        let safeName = try validatedSafeAssetFileName(fileName)
+        let standardizedBase = baseDirectory.standardizedFileURL.path
+        let basePrefix = standardizedBase.hasSuffix("/") ? standardizedBase : standardizedBase + "/"
+        let candidate = baseDirectory.appendingPathComponent(safeName).standardizedFileURL
+        guard candidate.path.hasPrefix(basePrefix) else {
+            throw BackupError.invalidArchiveFormat("检测到越界资产路径：\(fileName)")
+        }
+        return candidate
+    }
+
+    private static func measureFileStreaming(at url: URL) throws -> (fileSize: UInt32, crc32: UInt32, sha256Hex: String) {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        var sha = SHA256()
+        var crcState: UInt32 = 0xFFFFFFFF
+        var totalBytes: UInt64 = 0
+        let chunkSize = 256 * 1024
+
+        while true {
+            guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else {
+                break
+            }
+            totalBytes += UInt64(chunk.count)
+            guard totalBytes <= UInt64(UInt32.max) else {
+                throw BackupError.invalidArchiveFormat("单个资产超过 4GB ZIP 限制：\(url.lastPathComponent)")
+            }
+            sha.update(data: chunk)
+            crcState = PureZIPArchive.updateCRC32(crcState, chunk: chunk)
+        }
+
+        let digest = sha.finalize()
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return (UInt32(totalBytes), crcState ^ 0xFFFFFFFF, hex)
+    }
 }
 
 /// ZIP 中央目录条目元数据（支持按需目录扫描与单条目偏移流式解压）。
@@ -294,12 +354,157 @@ public enum PureZIPArchive {
         return c
     }
 
-    public static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFFFFFF
-        for byte in data {
-            crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+    public static let maxTotalDecodedBytes: Int = 512 * 1024 * 1024
+
+    public enum StreamingSource: Sendable {
+        case data(name: String, data: Data)
+        case file(name: String, url: URL, fileSize: UInt32, crc32: UInt32)
+    }
+
+    public static func updateCRC32(_ crc: UInt32, chunk: Data) -> UInt32 {
+        var state = crc
+        for byte in chunk {
+            state = crcTable[Int((state ^ UInt32(byte)) & 0xFF)] ^ (state >> 8)
         }
-        return crc ^ 0xFFFFFFFF
+        return state
+    }
+
+    public static func crc32(_ data: Data) -> UInt32 {
+        updateCRC32(0xFFFFFFFF, chunk: data) ^ 0xFFFFFFFF
+    }
+
+    /// 流式写入 ZIP 归档（STORE 模式），按 256KB 分块搬运大文件，避免大库备份触发 iOS Jetsam OOM。
+    public static func encodeStreaming(sources: [StreamingSource], to destinationURL: URL) throws {
+        guard sources.count <= Int(UInt16.max) else {
+            throw BackupError.invalidArchiveFormat("备份条目数量超过 ZIP 上限（\(UInt16.max)）")
+        }
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destinationURL.path) {
+            try fm.removeItem(at: destinationURL)
+        }
+        guard fm.createFile(atPath: destinationURL.path, contents: nil) else {
+            throw BackupError.invalidArchiveFormat("无法创建临时备份文件：\(destinationURL.lastPathComponent)")
+        }
+
+        let outHandle = try FileHandle(forWritingTo: destinationURL)
+        defer { try? outHandle.close() }
+
+        var centralDir = Data()
+        var currentOffset: UInt64 = 0
+        let chunkSize = 256 * 1024
+
+        for source in sources {
+            guard currentOffset <= UInt64(UInt32.max) else {
+                throw BackupError.invalidArchiveFormat("备份归档总大小超过 4GB ZIP 限制")
+            }
+            let localOffset = UInt32(currentOffset)
+            let name: String
+            let crc: UInt32
+            let size: UInt32
+
+            switch source {
+            case let .data(entryName, payload):
+                name = entryName
+                crc = crc32(payload)
+                guard payload.count <= Int(UInt32.max) else {
+                    throw BackupError.invalidArchiveFormat("单个条目超过 4GB ZIP 限制：\(entryName)")
+                }
+                size = UInt32(payload.count)
+            case let .file(entryName, _, fileSize, fileCRC):
+                name = entryName
+                crc = fileCRC
+                size = fileSize
+            }
+
+            let nameData = Data(name.utf8)
+            guard nameData.count <= Int(UInt16.max) else {
+                throw BackupError.invalidArchiveFormat("归档条目名过长：\(name)")
+            }
+            let nameLen = UInt16(nameData.count)
+
+            var localHeader = Data()
+            localHeader.reserveCapacity(30 + nameData.count)
+            appendUInt32(0x04034B50, to: &localHeader)
+            appendUInt16(20, to: &localHeader)
+            appendUInt16(0x0800, to: &localHeader)
+            appendUInt16(0, to: &localHeader)
+            appendUInt16(0, to: &localHeader)
+            appendUInt16(0, to: &localHeader)
+            appendUInt32(crc, to: &localHeader)
+            appendUInt32(size, to: &localHeader)
+            appendUInt32(size, to: &localHeader)
+            appendUInt16(nameLen, to: &localHeader)
+            appendUInt16(0, to: &localHeader)
+            localHeader.append(nameData)
+
+            try outHandle.write(contentsOf: localHeader)
+            currentOffset += UInt64(localHeader.count)
+
+            switch source {
+            case let .data(_, payload):
+                if !payload.isEmpty {
+                    try outHandle.write(contentsOf: payload)
+                    currentOffset += UInt64(payload.count)
+                }
+            case let .file(entryName, url, expectedSize, _):
+                let inHandle = try FileHandle(forReadingFrom: url)
+                defer { try? inHandle.close() }
+                var copied: UInt64 = 0
+                while true {
+                    guard let chunk = try inHandle.read(upToCount: chunkSize), !chunk.isEmpty else {
+                        break
+                    }
+                    try outHandle.write(contentsOf: chunk)
+                    copied += UInt64(chunk.count)
+                }
+                guard copied == UInt64(expectedSize) else {
+                    throw BackupError.invalidArchiveFormat("流式写入资产长度变化：\(entryName)")
+                }
+                currentOffset += copied
+            }
+
+            appendUInt32(0x02014B50, to: &centralDir)
+            appendUInt16(20, to: &centralDir)
+            appendUInt16(20, to: &centralDir)
+            appendUInt16(0x0800, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt32(crc, to: &centralDir)
+            appendUInt32(size, to: &centralDir)
+            appendUInt32(size, to: &centralDir)
+            appendUInt16(nameLen, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt16(0, to: &centralDir)
+            appendUInt32(0, to: &centralDir)
+            appendUInt32(localOffset, to: &centralDir)
+            centralDir.append(nameData)
+        }
+
+        guard currentOffset <= UInt64(UInt32.max) else {
+            throw BackupError.invalidArchiveFormat("备份归档总大小超过 4GB ZIP 限制")
+        }
+        let cdOffset = UInt32(currentOffset)
+        let cdSize = UInt32(centralDir.count)
+        if !centralDir.isEmpty {
+            try outHandle.write(contentsOf: centralDir)
+        }
+
+        var eocd = Data()
+        eocd.reserveCapacity(22)
+        appendUInt32(0x06054B50, to: &eocd)
+        appendUInt16(0, to: &eocd)
+        appendUInt16(0, to: &eocd)
+        appendUInt16(UInt16(sources.count), to: &eocd)
+        appendUInt16(UInt16(sources.count), to: &eocd)
+        appendUInt32(cdSize, to: &eocd)
+        appendUInt32(cdOffset, to: &eocd)
+        appendUInt16(0, to: &eocd)
+        try outHandle.write(contentsOf: eocd)
+        try outHandle.synchronize()
     }
 
     public static func encode(entries: [(name: String, data: Data)]) -> Data {
@@ -503,10 +708,26 @@ public enum PureZIPArchive {
 
     public static func decode(_ data: Data) throws -> [String: Data] {
         let entries = try listEntries(data)
+        var declaredTotal = 0
+        for entry in entries {
+            let (next, overflow) = declaredTotal.addingReportingOverflow(max(0, entry.uncompressedSize))
+            if overflow || next > maxTotalDecodedBytes {
+                throw BackupError.invalidArchiveFormat("归档总解压体积超限（上限 \(maxTotalDecodedBytes / (1024 * 1024)) MB）")
+            }
+            declaredTotal = next
+        }
+
         var result: [String: Data] = [:]
         result.reserveCapacity(entries.count)
+        var actualTotal = 0
         for entry in entries {
-            result[entry.path] = try extractEntry(entry, archiveData: data)
+            let extracted = try extractEntry(entry, archiveData: data)
+            let (next, overflow) = actualTotal.addingReportingOverflow(extracted.count)
+            if overflow || next > maxTotalDecodedBytes {
+                throw BackupError.invalidArchiveFormat("归档总解压体积超限（上限 \(maxTotalDecodedBytes / (1024 * 1024)) MB）")
+            }
+            actualTotal = next
+            result[entry.path] = extracted
         }
         return result
     }

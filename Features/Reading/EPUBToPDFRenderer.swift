@@ -409,7 +409,7 @@ public enum EPUBToPDFRenderer {
                                 var origins = [CGPoint](repeating: .zero, count: lines.count)
                                 CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
                                 if let lastOrigin = origins.last,
-                                   let lastLine = lines.lastObject as! CTLine? {
+                                   let lastLine = lines.lastObject as? CTLine {
                                     var descent: CGFloat = 0
                                     CTLineGetTypographicBounds(lastLine, nil, &descent, nil)
                                     let usedHeight = frameHeight - (lastOrigin.y - descent)

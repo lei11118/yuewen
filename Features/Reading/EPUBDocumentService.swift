@@ -1164,6 +1164,7 @@ private final class ContainerXMLDelegate: NSObject, XMLParserDelegate {
     static func parseRootfilePath(data: Data) -> String? {
         let delegate = ContainerXMLDelegate()
         let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
         parser.parse()
         return delegate.rootfilePath
@@ -1205,6 +1206,7 @@ private final class OPFPackageDelegate: NSObject, XMLParserDelegate {
     static func parse(data: Data) -> Output {
         let delegate = OPFPackageDelegate()
         let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
         parser.parse()
         return delegate.output
@@ -1310,6 +1312,7 @@ private final class NCXParserDelegate: NSObject, XMLParserDelegate {
     static func parse(data: Data) -> [Point] {
         let delegate = NCXParserDelegate()
         let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
         parser.parse()
         return delegate.points
