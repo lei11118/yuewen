@@ -404,16 +404,21 @@ public enum EPUBToPDFRenderer {
                             beginHardcoverPage(pageNumber: totalPages, runningTitle: book.title, author: book.author)
                             cursorY = topHeaderReserve
                         } else {
-                            let lines = CTFrameGetLines(frame) as NSArray
-                            if lines.count > 0 {
-                                var origins = [CGPoint](repeating: .zero, count: lines.count)
+                            let cfLines = CTFrameGetLines(frame)
+                            let lineCount = CFArrayGetCount(cfLines)
+                            if lineCount > 0 {
+                                var origins = [CGPoint](repeating: .zero, count: lineCount)
                                 CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
                                 if let lastOrigin = origins.last,
-                                   let lastLine = lines.lastObject as? CTLine {
-                                    var descent: CGFloat = 0
-                                    CTLineGetTypographicBounds(lastLine, nil, &descent, nil)
-                                    let usedHeight = frameHeight - (lastOrigin.y - descent)
-                                    cursorY += ceil(usedHeight) + max(8.0, clampedFont * 0.55)
+                                   let rawPtr = CFArrayGetValueAtIndex(cfLines, lineCount - 1) {
+                                    let cfObj = Unmanaged<CFTypeRef>.fromOpaque(rawPtr).takeUnretainedValue()
+                                    if CFGetTypeID(cfObj) == CTLineGetTypeID() {
+                                        let lastLine = unsafeBitCast(cfObj, to: CTLine.self)
+                                        var descent: CGFloat = 0
+                                        CTLineGetTypographicBounds(lastLine, nil, &descent, nil)
+                                        let usedHeight = frameHeight - (lastOrigin.y - descent)
+                                        cursorY += ceil(usedHeight) + max(8.0, clampedFont * 0.55)
+                                    }
                                 }
                             }
                         }
