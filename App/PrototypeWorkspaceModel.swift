@@ -716,6 +716,67 @@ public extension PrototypeWorkspaceModel {
     }
     @discardableResult
     func reviewVocabularyEntry(_ entryID: UUID, rating: MemoryReviewRating, now: Date = Date()) -> FSRSScheduleOutcome {
-        memory.reviewVocabularyEntry(entryID, rating: rating, now: now)
+        memory.reviewVocabularyEntry(
+            entryID,
+            rating: rating,
+            allSavedEntries: lookup.translationEngine.savedEntries,
+            now: now
+        )
+    }
+
+    @discardableResult
+    func reviewVocabularyEntryBinary(
+        _ entryID: UUID,
+        remembered: Bool,
+        recallLatencyMs: Int?,
+        hintLevelUsed: HintDisclosureLevel = .none,
+        hadHandwrittenAttempt: Bool = false,
+        now: Date = Date()
+    ) -> (outcome: FSRSScheduleOutcome, decision: ARTSRatingMapper.MappingDecision) {
+        memory.reviewVocabularyEntryBinary(
+            entryID,
+            remembered: remembered,
+            recallLatencyMs: recallLatencyMs,
+            hintLevelUsed: hintLevelUsed,
+            hadHandwrittenAttempt: hadHandwrittenAttempt,
+            allSavedEntries: lookup.translationEngine.savedEntries,
+            now: now
+        )
+    }
+
+    func exportOpenMemoryFile(format: MemoryOpenExportFormat) -> URL? {
+        let vocabCards: [MemoryCardRecord] = lookup.translationEngine.savedEntries.map { entry in
+            MemoryCardRecord(
+                id: entry.id,
+                title: entry.wordOrPhrase,
+                promptText: entry.contextSentence.isEmpty ? entry.wordOrPhrase : entry.contextSentence,
+                hints: entry.note.map { [$0] } ?? [],
+                answerText: entry.translation,
+                materialKind: .vocabulary,
+                targetDimension: .activeRecall,
+                fsrsState: memory.fsrsState(for: entry.id),
+                deckID: entry.documentFingerprint.isEmpty ? "vocab" : entry.documentFingerprint
+            )
+        }
+        let allCards = memory.memoryManager.cards + vocabCards
+        let allLogs = memory.memoryManager.reviewLogs + memory.vocabReviewLogs
+        let allImplicit = memory.memoryManager.implicitLedger + memory.vocabImplicitLedger
+        guard let data = try? MemoryOpenExporter.exportData(
+            cards: allCards,
+            reviewLogs: allLogs,
+            implicitLedger: allImplicit,
+            parameters: memory.currentFSRSParameters,
+            format: format
+        ) else {
+            return nil
+        }
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("yuewen_memory_export.\(format.fileExtension)")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
     }
 }

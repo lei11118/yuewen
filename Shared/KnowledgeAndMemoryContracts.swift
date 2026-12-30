@@ -289,6 +289,131 @@ public struct FSRSCardState: Hashable, Codable, Sendable {
     }
 }
 
+/// M4 帕累托目标留存率—每日耗时三档预设（省时长期 / 均衡 / 冲刺核心）。
+public enum RetentionParetoPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case timeSaverLongTerm = "timeSaverLongTerm"
+    case balanced = "balanced"
+    case examSprintCore = "examSprintCore"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .timeSaverLongTerm: return "省时长期档"
+        case .balanced: return "均衡档"
+        case .examSprintCore: return "冲刺核心档"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .timeSaverLongTerm: return "省时 83%"
+        case .balanced: return "均衡 87%"
+        case .examSprintCore: return "冲刺 91%"
+        }
+    }
+
+    public var targetRetention: Double {
+        switch self {
+        case .timeSaverLongTerm: return 0.83
+        case .balanced: return 0.87
+        case .examSprintCore: return 0.91
+        }
+    }
+
+    public var retentionRangeDescription: String {
+        switch self {
+        case .timeSaverLongTerm: return "82%–84%"
+        case .balanced: return "86%–88%"
+        case .examSprintCore: return "90%–92%"
+        }
+    }
+}
+
+/// 按牌组/考期独立配置的记忆目标留存率策略。
+public struct DeckMemoryPolicy: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var title: String
+    public var preset: RetentionParetoPreset
+    public var customTargetRetention: Double?
+    public var examDate: Date?
+    public var dailyNewCardLimit: Int
+
+    public init(
+        id: String = "default",
+        title: String = "默认牌组",
+        preset: RetentionParetoPreset = .balanced,
+        customTargetRetention: Double? = nil,
+        examDate: Date? = nil,
+        dailyNewCardLimit: Int = 20
+    ) {
+        self.id = id
+        self.title = title
+        self.preset = preset
+        self.customTargetRetention = customTargetRetention
+        self.examDate = examDate
+        self.dailyNewCardLimit = max(1, dailyNewCardLimit)
+    }
+
+    /// 结合显式预设与考期倒计时解析当前生效的目标留存率（考前 <= 21 天自动平滑提升至冲刺核心档）。
+    public func effectiveTargetRetention(asOf now: Date = Date()) -> Double {
+        if let custom = customTargetRetention {
+            return min(0.96, max(0.75, custom))
+        }
+        if let examDate {
+            let daysLeft = examDate.timeIntervalSince(now) / 86400.0
+            if daysLeft > 0 && daysLeft <= 21.0 {
+                return max(preset.targetRetention, RetentionParetoPreset.examSprintCore.targetRetention)
+            }
+        }
+        return preset.targetRetention
+    }
+}
+
+/// 确定性隐式复习双账本流水（独立审计，绝不与显式主动提取日志混淆）。
+public struct ImplicitReviewLedgerEntry: Identifiable, Hashable, Codable, Sendable {
+    public enum Channel: String, Codable, Hashable, Sendable {
+        case phraseToWord = "phraseToWord"
+        case siblingBurying = "siblingBurying"
+        case fluentReadingExposure = "fluentReadingExposure"
+    }
+
+    public let id: UUID
+    public let timestamp: Date
+    public let channel: Channel
+    public let sourceCardID: UUID?
+    public let targetCardID: UUID
+    public let targetTitle: String
+    public let discountFactor: Double
+    public let stabilityBefore: Double
+    public let stabilityAfter: Double
+    public let note: String
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        channel: Channel,
+        sourceCardID: UUID? = nil,
+        targetCardID: UUID,
+        targetTitle: String,
+        discountFactor: Double,
+        stabilityBefore: Double,
+        stabilityAfter: Double,
+        note: String = ""
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.channel = channel
+        self.sourceCardID = sourceCardID
+        self.targetCardID = targetCardID
+        self.targetTitle = targetTitle
+        self.discountFactor = discountFactor
+        self.stabilityBefore = stabilityBefore
+        self.stabilityAfter = stabilityAfter
+        self.note = note
+    }
+}
+
 public struct MemoryCardRecord: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public var title: String
@@ -303,6 +428,17 @@ public struct MemoryCardRecord: Identifiable, Hashable, Codable, Sendable {
     public var revision: Int
     public let createdAt: Date
     public var updatedAt: Date
+    public var deckID: String
+    public var siblingGroupKey: String?
+    public var buriedUntil: Date?
+    public var implicitConsolidationCount: Int
+    public var lastImplicitConsolidationAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, promptText, hints, answerText, materialKind, targetDimension
+        case sourceSnapshot, linkedNodeID, fsrsState, revision, createdAt, updatedAt
+        case deckID, siblingGroupKey, buriedUntil, implicitConsolidationCount, lastImplicitConsolidationAt
+    }
 
     public init(
         id: UUID = UUID(),
@@ -317,7 +453,12 @@ public struct MemoryCardRecord: Identifiable, Hashable, Codable, Sendable {
         fsrsState: FSRSCardState = FSRSCardState(),
         revision: Int = 1,
         createdAt: Date = Date(),
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        deckID: String = "default",
+        siblingGroupKey: String? = nil,
+        buriedUntil: Date? = nil,
+        implicitConsolidationCount: Int = 0,
+        lastImplicitConsolidationAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -332,6 +473,33 @@ public struct MemoryCardRecord: Identifiable, Hashable, Codable, Sendable {
         self.revision = revision
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.deckID = deckID
+        self.siblingGroupKey = siblingGroupKey
+        self.buriedUntil = buriedUntil
+        self.implicitConsolidationCount = implicitConsolidationCount
+        self.lastImplicitConsolidationAt = lastImplicitConsolidationAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        promptText = try c.decode(String.self, forKey: .promptText)
+        hints = try c.decodeIfPresent([String].self, forKey: .hints) ?? []
+        answerText = try c.decode(String.self, forKey: .answerText)
+        materialKind = try c.decodeIfPresent(MemoryMaterialKind.self, forKey: .materialKind) ?? .concept
+        targetDimension = try c.decodeIfPresent(MemoryAbilityDimension.self, forKey: .targetDimension) ?? .activeRecall
+        sourceSnapshot = try c.decodeIfPresent(KnowledgeSourceSnapshot.self, forKey: .sourceSnapshot)
+        linkedNodeID = try c.decodeIfPresent(UUID.self, forKey: .linkedNodeID)
+        fsrsState = try c.decodeIfPresent(FSRSCardState.self, forKey: .fsrsState) ?? FSRSCardState()
+        revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        deckID = try c.decodeIfPresent(String.self, forKey: .deckID) ?? "default"
+        siblingGroupKey = try c.decodeIfPresent(String.self, forKey: .siblingGroupKey)
+        buriedUntil = try c.decodeIfPresent(Date.self, forKey: .buriedUntil)
+        implicitConsolidationCount = try c.decodeIfPresent(Int.self, forKey: .implicitConsolidationCount) ?? 0
+        lastImplicitConsolidationAt = try c.decodeIfPresent(Date.self, forKey: .lastImplicitConsolidationAt)
     }
 }
 
@@ -376,8 +544,11 @@ public struct FreeOcclusionMask: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// 第 13.14 节：独立不可变的原始记忆训练日志记录。
+/// 第 13.14 节 + M4：独立不可变的原始记忆训练日志记录（含单卡净回忆耗时 `recallLatencyMs` 与隐式账本标记）。
 public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable {
+    /// 挂机离群时延截断阈值：超过 30 秒的回忆耗时视为离群挂机时间，在统计与 ARTS 建模中自动剔除。
+    public static let maxValidRecallLatencyMs: Int = 30_000
+
     public let id: UUID
     public let cardID: UUID
     public let cardRevision: Int
@@ -392,6 +563,26 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
     public let algorithmVersion: String
     public let parameterVersion: String
     public let evaluatedDimension: MemoryAbilityDimension
+    /// 单卡净回忆耗时（毫秒）；自动剔除 > 30,000ms 的挂机离群时间，nil 表示未采集或已剔除。
+    public let recallLatencyMs: Int?
+    /// 是否由隐式巩固账本写入（与显式主动提取严格分离，不参与 FSRS 拟合与独立提取率虚增）。
+    public let isImplicitReview: Bool
+    public let deckID: String?
+    public let materialKind: MemoryMaterialKind?
+
+    enum CodingKeys: String, CodingKey {
+        case id, cardID, cardRevision, reviewedAt, trainingMode, recalledSuccessfully
+        case hintLevelUsed, userRating, hadHandwrittenAttempt, actualElapsedDays
+        case scheduledNextDays, algorithmVersion, parameterVersion, evaluatedDimension
+        case recallLatencyMs, isImplicitReview, deckID, materialKind
+    }
+
+    public static func sanitizeLatencyMs(_ rawMs: Int?) -> Int? {
+        guard let rawMs, rawMs >= 150, rawMs <= maxValidRecallLatencyMs else {
+            return nil
+        }
+        return rawMs
+    }
 
     public init(
         id: UUID = UUID(),
@@ -405,9 +596,13 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
         hadHandwrittenAttempt: Bool,
         actualElapsedDays: Double,
         scheduledNextDays: Double,
-        algorithmVersion: String = "FSRS-5.0",
-        parameterVersion: String = "default-19w",
-        evaluatedDimension: MemoryAbilityDimension
+        algorithmVersion: String = "FSRS-6.0",
+        parameterVersion: String = "fsrs6-default-21w",
+        evaluatedDimension: MemoryAbilityDimension,
+        recallLatencyMs: Int? = nil,
+        isImplicitReview: Bool = false,
+        deckID: String? = nil,
+        materialKind: MemoryMaterialKind? = nil
     ) {
         self.id = id
         self.cardID = cardID
@@ -423,6 +618,33 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
         self.algorithmVersion = algorithmVersion
         self.parameterVersion = parameterVersion
         self.evaluatedDimension = evaluatedDimension
+        self.recallLatencyMs = Self.sanitizeLatencyMs(recallLatencyMs)
+        self.isImplicitReview = isImplicitReview
+        self.deckID = deckID
+        self.materialKind = materialKind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        cardID = try c.decode(UUID.self, forKey: .cardID)
+        cardRevision = try c.decode(Int.self, forKey: .cardRevision)
+        reviewedAt = try c.decode(Date.self, forKey: .reviewedAt)
+        trainingMode = try c.decode(String.self, forKey: .trainingMode)
+        recalledSuccessfully = try c.decode(Bool.self, forKey: .recalledSuccessfully)
+        hintLevelUsed = try c.decode(HintDisclosureLevel.self, forKey: .hintLevelUsed)
+        userRating = try c.decode(MemoryReviewRating.self, forKey: .userRating)
+        hadHandwrittenAttempt = try c.decode(Bool.self, forKey: .hadHandwrittenAttempt)
+        actualElapsedDays = try c.decode(Double.self, forKey: .actualElapsedDays)
+        scheduledNextDays = try c.decode(Double.self, forKey: .scheduledNextDays)
+        algorithmVersion = try c.decodeIfPresent(String.self, forKey: .algorithmVersion) ?? "FSRS-5.0"
+        parameterVersion = try c.decodeIfPresent(String.self, forKey: .parameterVersion) ?? "default-19w"
+        evaluatedDimension = try c.decode(MemoryAbilityDimension.self, forKey: .evaluatedDimension)
+        let rawLatency = try c.decodeIfPresent(Int.self, forKey: .recallLatencyMs)
+        recallLatencyMs = Self.sanitizeLatencyMs(rawLatency)
+        isImplicitReview = try c.decodeIfPresent(Bool.self, forKey: .isImplicitReview) ?? false
+        deckID = try c.decodeIfPresent(String.self, forKey: .deckID)
+        materialKind = try c.decodeIfPresent(MemoryMaterialKind.self, forKey: .materialKind)
     }
 }
 

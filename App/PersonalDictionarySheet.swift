@@ -48,9 +48,15 @@ struct PersonalDictionarySheet: View {
     @State private var revealedEntryIDs: Set<UUID> = []
     @State private var manuallyMaskedEntryIDs: Set<UUID> = []
 
-    // FSRS-5 间隔记忆复习状态
+    // FSRS-6 间隔记忆复习状态（ARTS 二键极简 + 手写默写闭环 + 帕累托耗时控制）
     @State private var isReviewAnswerRevealed: Bool = false
     @State private var includeAheadCards: Bool = false
+    @State private var reviewCardShownAt: Date = Date()
+    @State private var capturedLatencyMs: Int?
+    @State private var isScratchpadExpanded: Bool = false
+    @State private var hadHandwrittenAttempt: Bool = false
+    @State private var scratchpadResetToken: UUID = UUID()
+    @State private var exportFeedbackMessage: String?
 
     @State private var editingEntry: SavedDictionaryEntry?
     @State private var editedTranslation: String = ""
@@ -863,14 +869,89 @@ struct PersonalDictionarySheet: View {
     }
 
     private func fsrsDeckStatusHeader(dueCount: Int) -> some View {
-        HStack(spacing: 8) {
-            Text("FSRS-5 间隔记忆调度")
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-            Spacer()
-            Text("待巩固 \(dueCount) · 今日已复习 \(model.vocabReviewedTodayCount)")
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(YuewenTheme.Colors.secondaryText)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("FSRS-6 · 21参数自适应记忆")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                Spacer()
+                Text("待巩固 \(dueCount) · 今日 \(model.vocabReviewedTodayCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+
+                Menu {
+                    ForEach(MemoryOpenExportFormat.allCases) { fmt in
+                        Button(fmt.displayTitle) {
+                            if let url = model.exportOpenMemoryFile(format: fmt) {
+                                exportFeedbackMessage = "已导出开放格式：\(url.lastPathComponent)"
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .frame(width: 28, height: 24)
+                }
+                .accessibilityIdentifier("dict.review.exportMenu")
+            }
+
+            // 三档帕累托目标留存率—每日耗时控制器
+            HStack(spacing: 6) {
+                ForEach(RetentionParetoPreset.allCases) { preset in
+                    let selected = (model.memory.activeParetoPreset == preset)
+                    let simPt = model.memory.paretoProjection?.point(for: preset)
+                    let chipShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+
+                    Button {
+                        withAnimation(YuewenMotion.snappyTap) {
+                            model.memory.activeParetoPreset = preset
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(preset.shortLabel)
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(selected ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
+                            if let pt = simPt {
+                                let savingPct = Int((pt.timeSavingRatioVs90Percent * 100.0).rounded())
+                                let sub = savingPct > 4
+                                    ? String(format: "%.1f分/日 · 省%d%%", pt.estimatedDailyMinutes, savingPct)
+                                    : String(format: "%.1f分/日", pt.estimatedDailyMinutes)
+                                Text(sub)
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(selected ? YuewenAtelierTokens.warmApricotPaper.opacity(0.86) : YuewenTheme.Colors.secondaryText)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            chipShape
+                                .fill(selected ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil.opacity(0.65))
+                                .overlay(
+                                    chipShape.strokeBorder(
+                                        selected ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder,
+                                        lineWidth: selected ? 1.1 : 0.8
+                                    )
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dict.review.pareto.\(preset.rawValue)")
+                }
+            }
+
+            if let decision = model.memory.lastVocabARTSDecision {
+                Text("ARTS 判定：\(decision.rationale)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+            }
+
+            if let exportMsg = exportFeedbackMessage {
+                Text(exportMsg)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+            }
         }
     }
 
@@ -894,7 +975,7 @@ struct PersonalDictionarySheet: View {
             badge: "EMPTY",
             accentTint: YuewenTheme.Colors.botanicalEmerald
         ) {
-            Text("在 PDF 或 EPUB 阅读页中划词或用 Pencil 悬停查词后轻点收藏，即可自动编入 FSRS-5 科学间隔记忆队列。")
+            Text("在 PDF 或 EPUB 阅读页中划词或用 Pencil 悬停查词后轻点收藏，即可自动编入 FSRS-6 科学间隔记忆队列。")
                 .font(YuewenFonts.humanistUI(size: 13, weight: .regular))
                 .foregroundStyle(YuewenTheme.Colors.secondaryText)
         }
@@ -929,8 +1010,41 @@ struct PersonalDictionarySheet: View {
                     )
             }
 
+            if isScratchpadExpanded {
+                HandwritingRecallScratchpadView(
+                    hasHandwrittenAttempt: $hadHandwrittenAttempt,
+                    resetToken: scratchpadResetToken,
+                    height: 138
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
             if !isReviewAnswerRevealed {
-                fsrsRevealAnswerButton
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(YuewenMotion.snappyTap) {
+                            isScratchpadExpanded.toggle()
+                        }
+                    } label: {
+                        Label(isScratchpadExpanded ? "收起默写板" : "手写默写", systemImage: "pencil.tip")
+                            .font(YuewenFonts.humanistUI(size: 12, weight: .semibold))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(
+                                ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                                    .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.75))
+                                    .overlay(
+                                        ArchitecturalChamferShape(topLeading: 0, topTrailing: 5, bottomTrailing: 0, bottomLeading: 3)
+                                            .strokeBorder(YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9)
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dict.review.scratchpadToggleBtn")
+
+                    fsrsRevealAnswerButton
+                }
             } else {
                 fsrsAnswerAndRatingSection(for: entry)
             }
@@ -942,12 +1056,15 @@ struct PersonalDictionarySheet: View {
                 .overlay(cardShape.strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.55), lineWidth: 1.0))
         )
         .contentShape(cardShape)
-        .onTapGesture {
-            if !isReviewAnswerRevealed {
-                withAnimation(YuewenMotion.snappyTap) {
-                    isReviewAnswerRevealed = true
-                }
-            }
+        .onAppear {
+            reviewCardShownAt = Date()
+            capturedLatencyMs = nil
+        }
+        .onChange(of: entry.id) { _, _ in
+            reviewCardShownAt = Date()
+            capturedLatencyMs = nil
+            hadHandwrittenAttempt = false
+            scratchpadResetToken = UUID()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dict.review.card")
@@ -984,6 +1101,8 @@ struct PersonalDictionarySheet: View {
     private var fsrsRevealAnswerButton: some View {
         Button {
             withAnimation(YuewenMotion.snappyTap) {
+                let rawMs = Int((Date().timeIntervalSince(reviewCardShownAt) * 1000.0).rounded())
+                capturedLatencyMs = ReviewTrainingLogRecord.sanitizeLatencyMs(rawMs)
                 isReviewAnswerRevealed = true
             }
         } label: {
@@ -1020,11 +1139,96 @@ struct PersonalDictionarySheet: View {
     }
 
     private func fsrsRatingButtonsRow(for entry: SavedDictionaryEntry) -> some View {
-        HStack(spacing: 8) {
-            ForEach(fsrsRatingSpecs) { spec in
-                fsrsRatingButton(spec: spec, entry: entry)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(model.memory.preferBinaryReviewMode ? "ARTS 极简二键（响应时延自动分级）" : "FSRS-6 四档手动评级")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                Spacer()
+                Button {
+                    withAnimation(YuewenMotion.snappyTap) {
+                        model.memory.preferBinaryReviewMode.toggle()
+                    }
+                } label: {
+                    Text(model.memory.preferBinaryReviewMode ? "切换 4 档" : "切换二键")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dict.review.modeToggleBtn")
+            }
+
+            if model.memory.preferBinaryReviewMode {
+                HStack(spacing: 10) {
+                    binaryRatingButton(
+                        title: "忘了",
+                        subtitle: model.previewFSRSIntervalText(for: entry.id, rating: .again),
+                        tint: Color(red: 0.78, green: 0.24, blue: 0.24),
+                        remembered: false,
+                        entry: entry,
+                        accessibilityID: "dict.review.binary.forgot"
+                    )
+                    binaryRatingButton(
+                        title: hadHandwrittenAttempt ? "记住 · 手写+" : "记住",
+                        subtitle: "ARTS 自动排期 · " + model.previewFSRSIntervalText(for: entry.id, rating: .good),
+                        tint: YuewenTheme.Colors.botanicalEmerald,
+                        remembered: true,
+                        entry: entry,
+                        accessibilityID: "dict.review.binary.remembered"
+                    )
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(fsrsRatingSpecs) { spec in
+                        fsrsRatingButton(spec: spec, entry: entry)
+                    }
+                }
             }
         }
+    }
+
+    private func binaryRatingButton(
+        title: String,
+        subtitle: String,
+        tint: Color,
+        remembered: Bool,
+        entry: SavedDictionaryEntry,
+        accessibilityID: String
+    ) -> some View {
+        let btnShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+        return Button {
+            withAnimation(YuewenMotion.snappyTap) {
+                model.reviewVocabularyEntryBinary(
+                    entry.id,
+                    remembered: remembered,
+                    recallLatencyMs: capturedLatencyMs,
+                    hintLevelUsed: .none,
+                    hadHandwrittenAttempt: hadHandwrittenAttempt
+                )
+                isReviewAnswerRevealed = false
+                hadHandwrittenAttempt = false
+                scratchpadResetToken = UUID()
+                reviewCardShownAt = Date()
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Text(title)
+                    .font(YuewenFonts.humanistUI(size: 14, weight: .bold))
+                    .foregroundStyle(remembered ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
+                Text(subtitle)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(remembered ? YuewenAtelierTokens.warmApricotPaper.opacity(0.88) : tint)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
+            .background(
+                btnShape
+                    .fill(remembered ? tint : YuewenTheme.Colors.botanicalVeil.opacity(0.70))
+                    .overlay(btnShape.strokeBorder(tint.opacity(0.85), lineWidth: 1.05))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityID)
     }
 
     private func fsrsRatingButton(spec: FSRSRatingSpec, entry: SavedDictionaryEntry) -> some View {

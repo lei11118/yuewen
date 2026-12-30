@@ -86,6 +86,9 @@ jobs:
       - name: Check architecture boundaries
         run: bash scripts/check_architecture.sh
 
+      - name: Verify YuewenCore Standalone Swift Package
+        run: swift build --target YuewenCore
+
       - name: Determine test mode
         id: mode
         env:

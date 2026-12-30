@@ -1,32 +1,113 @@
 import Foundation
 
-/// 正式验证版 FSRS-5（Free Spaced Repetition Scheduler v5）算法核心（第 13.4 / 13.5 节）：
-/// 采用开源 FSRS-5 标准 19 参数权重与时间衰减忘却曲线：
-/// `R(t, S) = (1 + FACTOR * t / S)^DECAY`，其中在 `t == S` 时可提取概率 `R == 0.90`。
+/// M4 升级版 FSRS-6（Free Spaced Repetition Scheduler v6，21 参数）算法核心：
+/// - 引入用户独立遗忘曲线幂指数 `w[20]`（`decay = -w[20]`，`factor = 0.9^(1/decay) - 1`），
+///   保证对任意 `w[20] > 0` 在 `t == S` 处严格满足提取概率恒等式 `R(S, S) == 0.90`；
+/// - 引入改进同日复习公式 `S' = S * exp(w[17] * (G - 3 + w[18])) * S^(-w[19])`；
+/// - 完整向后兼容旧版 19 参数权重（解码或构造 19 权重时自动平滑补全 `w[19], w[20]`）。
 public struct FSRSParameters: Hashable, Codable, Sendable {
-    public static let decay: Double = -0.5
-    public static let factor: Double = 19.0 / 81.0
+    /// 保留旧版 FSRS-5 静态常量供外部历史兼容与基准对比使用。
+    public static let legacyFSRS5Weights: [Double] = [
+        0.40255, 1.18385, 3.17300, 15.69105,
+        7.19490, 0.53450, 1.46040, 0.00460,
+        1.54575, 0.11920, 1.01925, 1.93950,
+        0.11000, 0.29605, 2.26980, 0.23150,
+        2.98980, 0.51655, 0.66210
+    ]
+
+    /// 官方 FSRS-6 默认 21 参数权重（含 `w[19]` 同日阻尼与 `w[20]` 独立遗忘曲线幂指数）。
+    public static let defaultFSRS6Weights: [Double] = [
+        0.21200, 1.29310, 2.30650, 8.29560,
+        6.41330, 0.83340, 3.01940, 0.00100,
+        1.87220, 0.16660, 0.79600, 1.48350,
+        0.06140, 0.26290, 1.64830, 0.60140,
+        1.87290, 0.54250, 0.09120, 0.06580,
+        0.15420
+    ]
+
+    public static let defaultDecay: Double = -0.15420
+    public static var decay: Double { defaultDecay }
+    public static var factor: Double { pow(0.9, 1.0 / defaultDecay) - 1.0 }
 
     public var requestRetention: Double
     public var maximumIntervalDays: Int
     public var weights: [Double]
+    public var parameterVersion: String
 
     public static let `default` = FSRSParameters(
-        requestRetention: 0.90,
+        requestRetention: 0.87,
         maximumIntervalDays: 36500,
-        weights: [
-            0.40255, 1.18385, 3.17300, 15.69105,
-            7.19490, 0.53450, 1.46040, 0.00460,
-            1.54575, 0.11920, 1.01925, 1.93950,
-            0.11000, 0.29605, 2.26980, 0.23150,
-            2.98980, 0.51655, 0.66210
-        ]
+        weights: defaultFSRS6Weights,
+        parameterVersion: "fsrs6-default-21w"
     )
 
-    public init(requestRetention: Double, maximumIntervalDays: Int, weights: [Double]) {
+    /// 兼容旧版 19 参数对照基线（用于拟合前后 LogLoss 对比验证）。
+    public static let legacyFSRS5Baseline = FSRSParameters(
+        requestRetention: 0.90,
+        maximumIntervalDays: 36500,
+        weights: legacyFSRS5Weights + [0.0, 0.5],
+        parameterVersion: "legacy-fsrs5-19w"
+    )
+
+    enum CodingKeys: String, CodingKey {
+        case requestRetention, maximumIntervalDays, weights, parameterVersion
+    }
+
+    public init(
+        requestRetention: Double,
+        maximumIntervalDays: Int = 36500,
+        weights: [Double] = FSRSParameters.defaultFSRS6Weights,
+        parameterVersion: String = "fsrs6-default-21w"
+    ) {
         self.requestRetention = max(0.70, min(0.99, requestRetention))
         self.maximumIntervalDays = max(1, maximumIntervalDays)
-        self.weights = weights.count == 19 ? weights : Self.default.weights
+        self.weights = Self.normalizeWeights(weights)
+        self.parameterVersion = parameterVersion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let retention = try c.decodeIfPresent(Double.self, forKey: .requestRetention) ?? 0.87
+        let maxInterval = try c.decodeIfPresent(Int.self, forKey: .maximumIntervalDays) ?? 36500
+        let rawWeights = try c.decodeIfPresent([Double].self, forKey: .weights) ?? Self.defaultFSRS6Weights
+        let version = try c.decodeIfPresent(String.self, forKey: .parameterVersion) ?? "fsrs6-default-21w"
+        self.init(
+            requestRetention: retention,
+            maximumIntervalDays: maxInterval,
+            weights: rawWeights,
+            parameterVersion: version
+        )
+    }
+
+    /// 遗忘曲线幂指数 `decay = -w[20]`。
+    public var curveDecay: Double {
+        let w20 = weights.count >= 21 ? weights[20] : 0.15420
+        return -max(0.05, min(0.85, w20))
+    }
+
+    /// 保证 `R(S, S) == 0.90` 的归一化因子 `factor = 0.9^(1/decay) - 1`。
+    public var curveFactor: Double {
+        pow(0.9, 1.0 / curveDecay) - 1.0
+    }
+
+    public func withRequestRetention(_ targetRetention: Double) -> FSRSParameters {
+        FSRSParameters(
+            requestRetention: targetRetention,
+            maximumIntervalDays: maximumIntervalDays,
+            weights: weights,
+            parameterVersion: parameterVersion
+        )
+    }
+
+    public static func normalizeWeights(_ raw: [Double]) -> [Double] {
+        if raw.count == 21 {
+            return raw
+        }
+        if raw.count == 19 {
+            // 平滑升级旧 19 权重至 21 参数（保留 w19=0.0658, w20=0.5 兼容旧 FSRS-5 曲线特性）
+            return raw + [0.06580, 0.50000]
+        }
+        return defaultFSRS6Weights
     }
 }
 
@@ -38,25 +119,44 @@ public struct FSRSScheduleOutcome: Hashable, Sendable {
 }
 
 public enum FSRSScheduler {
-    public static let algorithmVersion = "FSRS-5.0"
-    public static let parameterVersion = "default-19w"
+    public static let algorithmVersion = "FSRS-6.0"
+    public static let parameterVersion = "fsrs6-default-21w"
 
+    /// 计算 FSRS-6 提取概率 `R(t, S) = (1 + factor * t / S)^(-w[20])`，恒满足 `R(S, S) == 0.90`。
     public static func currentRetrievability(
         stability: Double,
-        elapsedDays: Double
+        elapsedDays: Double,
+        parameters: FSRSParameters = .default
     ) -> Double {
         guard stability > 0.0 else { return 0.0 }
         let safeElapsed = max(0.0, elapsedDays)
-        return pow(1.0 + FSRSParameters.factor * safeElapsed / stability, FSRSParameters.decay)
+        let decay = parameters.curveDecay
+        let factor = parameters.curveFactor
+        return pow(1.0 + factor * safeElapsed / stability, decay)
+    }
+
+    /// 按 21 参数数组直接计算提取概率（供端侧拟合器零分配高频热路径调用）。
+    @inline(__always)
+    public static func retrievability(
+        stability: Double,
+        elapsedDays: Double,
+        w20: Double
+    ) -> Double {
+        guard stability > 0.0 else { return 0.0 }
+        let safeElapsed = max(0.0, elapsedDays)
+        let decay = -max(0.05, min(0.85, w20))
+        let factor = pow(0.9, 1.0 / decay) - 1.0
+        return pow(1.0 + factor * safeElapsed / stability, decay)
     }
 
     public static func schedule(
         state: FSRSCardState,
         rating: MemoryReviewRating,
         now: Date = Date(),
-        parameters: FSRSParameters = .default
+        parameters: FSRSParameters = .default,
+        handwrittenActiveBonus: Bool = false
     ) -> FSRSScheduleOutcome {
-        let w = parameters.weights
+        let w = FSRSParameters.normalizeWeights(parameters.weights)
         let elapsedDays: Double
         if let lastReviewed = state.lastReviewedAt {
             elapsedDays = max(0.0, now.timeIntervalSince(lastReviewed) / 86400.0)
@@ -66,15 +166,18 @@ public enum FSRSScheduler {
 
         let g = Double(rating.rawValue)
 
-        // 首次学习或尚未建立记忆状态的新卡片
+        // 1. 首次学习或尚未建立记忆状态的新卡片
         if state.phase == .new || state.stability <= 0.0 {
-            let s0 = max(0.05, initialStability(rating: rating, weights: w))
+            var s0 = max(0.05, initialStability(rating: rating, weights: w))
+            // 手写主动提取编码加成：独立无提示手写回忆成功时给予 +14% 初始稳定性修正
+            if handwrittenActiveBonus && rating.isRecallSuccess {
+                s0 *= 1.14
+            }
             let d0 = clampDifficulty(w[4] - exp(w[5] * (g - 1.0)) + 1.0)
             let nextDays: Double
             let nextPhase: FSRSCardPhase
             let dueDate: Date
             if rating == .again {
-                // 连续再学习：失败后在 10 分钟后再次提取练习，不欺骗性拉长间隔
                 nextDays = 0
                 nextPhase = .learning
                 dueDate = now.addingTimeInterval(600)
@@ -103,23 +206,32 @@ public enum FSRSScheduler {
             )
         }
 
-        let retrievability = currentRetrievability(stability: state.stability, elapsedDays: elapsedDays)
+        let retrievability = currentRetrievability(
+            stability: state.stability,
+            elapsedDays: elapsedDays,
+            parameters: parameters
+        )
         let d0Easy = clampDifficulty(w[4] - exp(w[5] * (4.0 - 1.0)) + 1.0)
         let nextD = nextDifficulty(current: state.difficulty, rating: rating, d0Easy: d0Easy, weights: w)
 
-        let nextS: Double
-        if elapsedDays < 1.0 && state.phase != .review {
-            // 同日短时再学习更新公式 S * exp(w17 * (G - 3 + w18))
-            nextS = max(0.05, state.stability * exp(w[17] * (g - 3.0 + w[18])))
+        var nextS: Double
+        if elapsedDays < 1.0 {
+            // FSRS-6 改进同日短时复习公式：S' = S * exp(w17 * (G - 3 + w18)) * S^(-w19)
+            let sameDayFactor = exp(w[17] * (g - 3.0 + w[18])) * pow(max(0.05, state.stability), -w[19])
+            if rating == .good || rating == .easy {
+                nextS = max(state.stability, state.stability * max(1.0, sameDayFactor))
+            } else {
+                nextS = max(0.05, state.stability * sameDayFactor)
+            }
         } else if rating == .again {
-            // 遗忘衰落更新（FSRS-5 forgetting curve）
+            // FSRS-6 遗忘后稳定性重算
             let forgetS = w[11]
                 * pow(nextD, -w[12])
                 * max(0.01, pow(state.stability + 1.0, w[13]) - 1.0)
                 * exp(w[14] * (1.0 - retrievability))
             nextS = max(0.05, min(state.stability, forgetS))
         } else {
-            // 间隔回忆成功增强
+            // FSRS-6 间隔回忆成功增强
             let hardPenalty = (rating == .hard) ? w[15] : 1.0
             let easyBonus = (rating == .easy) ? w[16] : 1.0
             let growth = 1.0
@@ -130,6 +242,11 @@ public enum FSRSScheduler {
                 * hardPenalty
                 * easyBonus
             nextS = max(0.05, state.stability * max(1.0, growth))
+        }
+
+        // 早期阶段独立手写提取成功额外巩固（最多 +8% 封顶，不破坏长期收敛）
+        if handwrittenActiveBonus && rating.isRecallSuccess && state.reps <= 3 && elapsedDays >= 1.0 {
+            nextS *= 1.08
         }
 
         let nextDays: Double
@@ -176,6 +293,14 @@ public enum FSRSScheduler {
         return result
     }
 
+    public static func nextIntervalDays(stability: Double, parameters: FSRSParameters) -> Int {
+        let decay = parameters.curveDecay
+        let factor = parameters.curveFactor
+        guard factor > 1e-9 else { return 1 }
+        let raw = (stability / factor) * (pow(parameters.requestRetention, 1.0 / decay) - 1.0)
+        return max(1, min(parameters.maximumIntervalDays, Int(raw.rounded())))
+    }
+
     private static func initialStability(rating: MemoryReviewRating, weights w: [Double]) -> Double {
         let idx = max(0, min(3, rating.rawValue - 1))
         return w[idx]
@@ -190,10 +315,5 @@ public enum FSRSScheduler {
 
     private static func clampDifficulty(_ d: Double) -> Double {
         min(10.0, max(1.0, d))
-    }
-
-    private static func nextIntervalDays(stability: Double, parameters: FSRSParameters) -> Int {
-        let raw = (stability / FSRSParameters.factor) * (pow(parameters.requestRetention, 1.0 / FSRSParameters.decay) - 1.0)
-        return max(1, min(parameters.maximumIntervalDays, Int(raw.rounded())))
     }
 }
