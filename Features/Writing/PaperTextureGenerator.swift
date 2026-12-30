@@ -11,8 +11,12 @@ public enum PaperTextureGenerator {
     public static let textureDimension: Int = 512
     public static let expectedByteSize: Int = textureDimension * textureDimension
 
+    private struct UncheckedTextureBox: @unchecked Sendable {
+        let texture: MTLTexture
+    }
+
     private final class CacheState: @unchecked Sendable {
-        var texturesByDevice: [ObjectIdentifier: MTLTexture] = [:]
+        var texturesByDevice: [ObjectIdentifier: UncheckedTextureBox] = [:]
         var cachedHeightBytes: [UInt8]?
     }
 
@@ -22,7 +26,7 @@ public enum PaperTextureGenerator {
     public static func sharedPaperHeightTexture(for device: MTLDevice) -> MTLTexture? {
         let key = ObjectIdentifier(device)
         if let existing = lock.withLock({ $0.texturesByDevice[key] }) {
-            return existing
+            return existing.texture
         }
 
         let bytes = heightmapBytes()
@@ -44,8 +48,9 @@ public enum PaperTextureGenerator {
             texture.replace(region: region, mipmapLevel: 0, withBytes: base, bytesPerRow: textureDimension)
         }
 
+        let boxed = UncheckedTextureBox(texture: texture)
         lock.withLock { state in
-            state.texturesByDevice[key] = texture
+            state.texturesByDevice[key] = boxed
         }
         return texture
     }

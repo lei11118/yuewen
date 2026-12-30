@@ -153,6 +153,7 @@ public struct AppleFoundationModelsDisambiguator: L2JointDisambiguationProviding
 // MARK: - OpenAI 兼容 API 联合消歧回退提供方
 
 public struct OpenAIJointDisambiguator: L2JointDisambiguationProviding {
+    public static let defaultAPIKeyAccount = "default_openai_compatible_key"
     public let providerKind: L2DisambiguationProviderKind = .openAICompatible
     private let client: OpenAICompatibleClient
     private let configProvider: @Sendable () -> OpenAIAPIConfiguration
@@ -162,7 +163,7 @@ public struct OpenAIJointDisambiguator: L2JointDisambiguationProviding {
         client: OpenAICompatibleClient = OpenAICompatibleClient(),
         configProvider: @escaping @Sendable () -> OpenAIAPIConfiguration,
         apiKeyProvider: @escaping @Sendable () -> String? = {
-            KeychainStore.readSecret(account: ContextTranslationEngine.apiKeyAccount)
+            KeychainStore.readSecret(account: OpenAIJointDisambiguator.defaultAPIKeyAccount)
         }
     ) {
         self.client = client
