@@ -901,9 +901,9 @@ struct PersonalDictionarySheet: View {
                         if report.adoptedPersonalWeights {
                             exportFeedbackMessage = String(
                                 format: "FSRS-6 个人权重已更新（%d 条日志 · %.0fms · LogLoss %.3f → %.3f）",
-                                report.logCount,
+                                report.sampleCount,
                                 report.elapsedMs,
-                                report.prior21LogLoss,
+                                report.priorFSRS6LogLoss,
                                 report.fittedLogLoss
                             )
                         } else if report.evaluatedTransitions < 16 {
@@ -912,7 +912,7 @@ struct PersonalDictionarySheet: View {
                             exportFeedbackMessage = String(
                                 format: "当前默认先验已最优（%.0fms · LogLoss %.3f）",
                                 report.elapsedMs,
-                                report.prior21LogLoss
+                                report.priorFSRS6LogLoss
                             )
                         }
                     }
