@@ -1,7 +1,9 @@
 #ifndef StrokeShaderTypes_h
 #define StrokeShaderTypes_h
 
+#ifndef __METAL_VERSION__
 #include <stdint.h>
+#endif
 #include <simd/simd.h>
 
 enum {
