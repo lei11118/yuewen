@@ -133,6 +133,9 @@ public final class PrototypeWorkspaceModel {
             guard fingerprint == self.reading.currentDocumentFingerprint else { return }
             await self.lookup.loadPageLayer(pageIndex: activePage)
         }
+        reading.onCompletedFluentPageDwell = { [weak self] previousPage, dwellSeconds in
+            self?.handleCompletedFluentPageDwell(pageIndex: previousPage, dwellSeconds: dwellSeconds)
+        }
         reading.onPageChanged = { [weak self] clampedPage, pdfURL in
             guard let self else { return }
             Task { await self.lookup.loadPageLayer(pageIndex: clampedPage) }
@@ -286,7 +289,47 @@ public final class PrototypeWorkspaceModel {
         writing.canvasRevisionToken += 1
     }
 
+    /// 阅读态流畅停留未查词闭环（传导 ③）：
+    /// 离开已停留 `>= 6s` 的页面时，比对当前页词元与已查词集合，为页内出现且未查词的到期词记入 0.15 保守隐式巩固。
+    @discardableResult
+    public func handleCompletedFluentPageDwell(
+        pageIndex: Int,
+        dwellSeconds: TimeInterval,
+        now: Date = Date()
+    ) -> [ImplicitReviewLedgerEntry] {
+        guard dwellSeconds >= 6.0,
+              let layer = lookup.currentPageLayer,
+              layer.pageIndex == pageIndex else {
+            return []
+        }
+        let tokens = Set(
+            layer.normalizedText.lowercased()
+                .split(whereSeparator: { !($0.isLetter || $0 == "-" || $0 == "'") })
+                .map(String.init)
+                .filter { $0.count >= 2 }
+        )
+        guard !tokens.isEmpty else { return [] }
+        let lookedUp = lookup.lookedUpWordsOnCurrentPage
+        let cardEntries = memory.memoryManager.recordFluentReadingExposure(
+            documentFingerprint: reading.currentDocumentFingerprint,
+            pageIndex: pageIndex,
+            visibleTokens: tokens,
+            lookedUpWords: lookedUp,
+            dwellSeconds: dwellSeconds,
+            now: now
+        )
+        let vocabEntries = memory.recordFluentVocabReadingExposure(
+            allEntries: lookup.translationEngine.savedEntries,
+            visibleTokens: tokens,
+            lookedUpWords: lookedUp,
+            dwellSeconds: dwellSeconds,
+            now: now
+        )
+        return cardEntries + vocabEntries
+    }
+
     public func returnHome() {
+        reading.flushCurrentPageFluentDwellIfNeeded()
         writing.arcController.close()
         lookup.clearTransientOverlaysOnHomeReturn()
         isEdgeDrawerOpen = false

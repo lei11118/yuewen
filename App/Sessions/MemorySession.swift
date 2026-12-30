@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// M4 升级版独立记忆会话状态机：
 /// - 托管 FSRS-6（21 参数）生词调度队列、个人正则化拟合与帕累托三档目标留存率；
@@ -20,11 +21,14 @@ public final class MemorySession {
         }
     }
     public var preferBinaryReviewMode: Bool = true
+    public var autoPersonalFitEnabled: Bool = true
     public private(set) var paretoProjection: ParetoRetentionSimulator.SimulationReport?
     public private(set) var lastVocabARTSDecision: ARTSRatingMapper.MappingDecision?
 
     private let shouldPersistDefaults: Bool
     private var lastVocabImplicitAt: [UUID: Date] = [:]
+    private var lastCombinedFittedExplicitCount: Int = 0
+    @ObservationIgnored private nonisolated let vocabFitTaskLock = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
     private static let keyFSRSVocabStates = "yuewen.fsrs_vocab_states.v1"
     private static let keyFSRS6Parameters = "yuewen.fsrs6_parameters.v1"
     private static let keyParetoPreset = "yuewen.pareto_preset.v1"
@@ -39,6 +43,13 @@ public final class MemorySession {
             bootstrapFromDefaults()
         }
         refreshParetoProjection()
+    }
+
+    deinit {
+        vocabFitTaskLock.withLock { task in
+            task?.cancel()
+            task = nil
+        }
     }
 
     public var currentFSRSParameters: FSRSParameters {
@@ -223,7 +234,58 @@ public final class MemorySession {
         }
 
         persistVocabFSRSStates()
+        scheduleVocabBackgroundPersonalFitIfNeeded()
         return outcome
+    }
+
+    /// 每新增 50 条显式复习日志（含生词与全知识卡）后台静默拟合 FSRS-6 个人权重并落盘。
+    public func scheduleVocabBackgroundPersonalFitIfNeeded() {
+        guard autoPersonalFitEnabled else { return }
+        let combinedExplicit = (vocabReviewLogs + memoryManager.reviewLogs).filter { !$0.isImplicitReview }
+        guard combinedExplicit.count >= MemoryManager.autoFitLogStride,
+              combinedExplicit.count - lastCombinedFittedExplicitCount >= MemoryManager.autoFitLogStride else {
+            return
+        }
+        lastCombinedFittedExplicitCount = combinedExplicit.count
+        let snapshotLogs = combinedExplicit
+        let initialParams = memoryManager.parameters
+
+        let newTask = Task.detached(priority: .utility) { [weak self] in
+            let report = FSRS6Optimizer.fitPersonalParameters(
+                logs: snapshotLogs,
+                initialParameters: initialParams
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.memoryManager.applyOptimizationReport(report, explicitLogCount: snapshotLogs.count)
+                if report.adoptedPersonalWeights {
+                    self.persistVocabFSRSStates()
+                    self.refreshParetoProjection()
+                }
+            }
+        }
+        vocabFitTaskLock.withLock { existing in
+            existing?.cancel()
+            existing = newTask
+        }
+    }
+
+    /// 手动立即执行端侧 FSRS-6 个人权重拟合（汇总生词复习与全知识卡片日志）。
+    @discardableResult
+    public func runPersonalFitNow() -> FSRS6Optimizer.OptimizationReport {
+        let combinedExplicit = (vocabReviewLogs + memoryManager.reviewLogs).filter { !$0.isImplicitReview }
+        let report = FSRS6Optimizer.fitPersonalParameters(
+            logs: combinedExplicit,
+            initialParameters: memoryManager.parameters
+        )
+        lastCombinedFittedExplicitCount = combinedExplicit.count
+        memoryManager.applyOptimizationReport(report, explicitLogCount: combinedExplicit.count)
+        if report.adoptedPersonalWeights {
+            persistVocabFSRSStates()
+            refreshParetoProjection()
+        }
+        return report
     }
 
     /// 阅读态检测到页内出现到期生词且用户流畅停留未查词 -> 注入 0.15 保守隐式巩固（不跳过到期）。

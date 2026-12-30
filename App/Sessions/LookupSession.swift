@@ -129,6 +129,9 @@ public final class LookupSession {
         guard prewarmTask == nil else { return }
         prewarmTask = Task(priority: .utility) {
             await DictionaryDatabaseService.shared.prewarmAsync()
+            await Task.detached(priority: .utility) {
+                SentenceMorphAnalyzer.prewarmIfNeeded()
+            }.value
         }
     }
 
@@ -141,6 +144,8 @@ public final class LookupSession {
         prewarmTask = nil
         taskBag.cancelAll()
     }
+
+    public private(set) var lookedUpWordsOnCurrentPage: Set<String> = []
 
     public func resetForNewDocument() {
         hoverLookupToken &+= 1
@@ -156,6 +161,17 @@ public final class LookupSession {
         isSelectionEditSheetOpen = false
         savedHighlights = []
         ocrCorrectionsByPage = [:]
+        lookedUpWordsOnCurrentPage.removeAll()
+    }
+
+    public func recordLookedUpTerm(_ rawText: String) {
+        let tokens = rawText.lowercased()
+            .split(whereSeparator: { !($0.isLetter || $0 == "-" || $0 == "'") })
+            .map(String.init)
+            .filter { $0.count >= 2 }
+        for tok in tokens {
+            lookedUpWordsOnCurrentPage.insert(tok)
+        }
     }
 
     public func clearTransientOverlaysOnHomeReturn() {
@@ -213,6 +229,9 @@ public final class LookupSession {
         }
         guard docFP == contextSnapshot().fingerprint else { return }
         if pageIndex == contextSnapshot().activePageIndex || currentPageLayer == nil {
+            if currentPageLayer?.pageIndex != layer?.pageIndex {
+                lookedUpWordsOnCurrentPage.removeAll()
+            }
             currentPageLayer = layer
         }
     }
@@ -447,6 +466,7 @@ public final class LookupSession {
     }
 
     private func applyHoverLookupResultIfChanged(_ candidate: HoverLookupResult) {
+        recordLookedUpTerm(candidate.spokenText)
         if hoverLookupTarget?.spokenText != candidate.spokenText
             || hoverLookupTarget?.pageIndex != candidate.pageIndex
             || hoverLookupTarget?.primaryPageRect != candidate.primaryPageRect
@@ -605,6 +625,7 @@ public final class LookupSession {
                 return
             }
             activeSelection = selection
+            recordLookedUpTerm(selection.selectedNormalizedText)
             hoverLookupTarget = nil
             onRequestCanvasRevisionBump?()
             await translateCurrentSelection()
@@ -631,6 +652,7 @@ public final class LookupSession {
                 return
             }
             activeSelection = selection
+            recordLookedUpTerm(selection.selectedNormalizedText)
             hoverLookupTarget = nil
             onRequestCanvasRevisionBump?()
             if isFinal {
@@ -712,6 +734,7 @@ public final class LookupSession {
             surroundingParagraph: contextSentence,
             sourceKind: .nativePDF
         )
+        recordLookedUpTerm(trimmed)
         isFloatingTranslatorOpen = true
         Task { await translateCurrentSelection() }
     }

@@ -28,6 +28,7 @@ struct PersonalDictionarySheet: View {
         }
     }
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var model: PrototypeWorkspaceModel
 
     @State private var selectedTab: DictionaryTab = .packs
@@ -221,7 +222,22 @@ struct PersonalDictionarySheet: View {
             case .saved:
                 savedVocabularyContent
             case .review:
-                fsrsReviewDeckView
+                if horizontalSizeClass == .compact {
+                    CompactFragmentReviewView(
+                        memory: model.memory,
+                        savedEntries: model.translationEngine.savedEntries,
+                        onSpeak: { text, lang in
+                            model.speakSelectionText(text, languageCode: lang)
+                        },
+                        onExportFormat: { fmt in
+                            if let url = model.exportOpenMemoryFile(format: fmt) {
+                                exportFeedbackMessage = "已导出开放格式：\(url.lastPathComponent)"
+                            }
+                        }
+                    )
+                } else {
+                    fsrsReviewDeckView
+                }
             }
         }
         .atelierSheetSurface(showsTopAccentBar: false)
@@ -880,6 +896,27 @@ struct PersonalDictionarySheet: View {
                     .foregroundStyle(YuewenTheme.Colors.secondaryText)
 
                 Menu {
+                    Button("端侧拟合 FSRS-6 个人权重") {
+                        let report = model.memory.runPersonalFitNow()
+                        if report.adoptedPersonalWeights {
+                            exportFeedbackMessage = String(
+                                format: "FSRS-6 个人权重已更新（%d 条日志 · %.0fms · LogLoss %.3f → %.3f）",
+                                report.logCount,
+                                report.elapsedMs,
+                                report.prior21LogLoss,
+                                report.fittedLogLoss
+                            )
+                        } else if report.evaluatedTransitions < 16 {
+                            exportFeedbackMessage = "当前显式复习样本 \(report.evaluatedTransitions) 条，累计满 16 条后启用个人拟合（每 +50 条自动静默更新）"
+                        } else {
+                            exportFeedbackMessage = String(
+                                format: "当前默认先验已最优（%.0fms · LogLoss %.3f）",
+                                report.elapsedMs,
+                                report.prior21LogLoss
+                            )
+                        }
+                    }
+                    Divider()
                     ForEach(MemoryOpenExportFormat.allCases) { fmt in
                         Button(fmt.displayTitle) {
                             if let url = model.exportOpenMemoryFile(format: fmt) {

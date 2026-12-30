@@ -495,4 +495,75 @@ final class M4MemoryEngineTests: XCTestCase {
         XCTAssertEqual(decoded.reviewLogs.count, 1)
         XCTAssertEqual(decoded.reviewLogs[0].recallLatencyMs, 2400)
     }
+
+    // MARK: - 7. 生产接线闭环：阅读态流畅停留自动触发隐式巩固（已查词排除）
+
+    func testLiveWorkspaceFluentReadingDwellConsolidationExcludesLookedUpWords() async throws {
+        let tmpDB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yuewen_m4_live_dwell_\(UUID().uuidString).sqlite")
+        let tmpAssets = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yuewen_m4_assets_\(UUID().uuidString)", isDirectory: true)
+        let store = UserDatabaseStore(databaseURL: tmpDB)
+        let model = PrototypeWorkspaceModel(
+            databaseStore: store,
+            assetsDirectory: tmpAssets,
+            shouldLoadDefaults: false
+        )
+        model.memory.autoPersonalFitEnabled = false
+        model.memory.memoryManager.autoPersonalFitEnabled = false
+
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        let cardFluent = model.memory.memoryManager.createCard(
+            title: "gradient",
+            promptText: "gradient",
+            answerText: "梯度",
+            materialKind: .vocabulary
+        )
+        let cardLookedUp = model.memory.memoryManager.createCard(
+            title: "manifold",
+            promptText: "manifold",
+            answerText: "流形",
+            materialKind: .vocabulary
+        )
+        _ = model.memory.memoryManager.recordReview(cardID: cardFluent.id, rating: .good, hintLevelUsed: .none, hadHandwrittenAttempt: false, now: t0)
+        _ = model.memory.memoryManager.recordReview(cardID: cardLookedUp.id, rating: .good, hintLevelUsed: .none, hadHandwrittenAttempt: false, now: t0)
+
+        let fluentBefore = try XCTUnwrap(model.memory.memoryManager.cards.first(where: { $0.id == cardFluent.id })?.fsrsState.stability)
+        let lookedUpBefore = try XCTUnwrap(model.memory.memoryManager.cards.first(where: { $0.id == cardLookedUp.id })?.fsrsState.stability)
+
+        // 注入当前阅读页文本层，并模拟用户仅查了 "manifold" 未查 "gradient"
+        let pageText = "The gradient vector field flows smoothly over the Riemannian manifold."
+        let fullRange = UTF16Range(location: 0, length: (pageText as NSString).length)
+        model.lookup.currentPageLayer = PageTextLayer(
+            pageIndex: 0,
+            sourceKind: .nativePDF,
+            originalRuns: [
+                OriginalTextRun(
+                    pageIndex: 0,
+                    text: pageText,
+                    bounds: PDFPageRect(x: 40, y: 600, width: 420, height: 18),
+                    readingRange: fullRange
+                )
+            ],
+            readingText: pageText,
+            normalizedText: pageText,
+            mappingEntries: [NormalizedMappingEntry(normalizedRange: fullRange, readingRange: fullRange, isHyphenJoin: false)]
+        )
+        model.lookup.recordLookedUpTerm("manifold")
+
+        let dueDay = t0.addingTimeInterval(10 * 86400.0)
+        let entries = model.handleCompletedFluentPageDwell(pageIndex: 0, dwellSeconds: 14.0, now: dueDay)
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries[0].targetCardID, cardFluent.id)
+        XCTAssertEqual(entries[0].discountFactor, 0.15, accuracy: 0.001)
+
+        let fluentAfter = try XCTUnwrap(model.memory.memoryManager.cards.first(where: { $0.id == cardFluent.id })?.fsrsState.stability)
+        let lookedUpAfter = try XCTUnwrap(model.memory.memoryManager.cards.first(where: { $0.id == cardLookedUp.id })?.fsrsState.stability)
+        XCTAssertEqual(fluentAfter, fluentBefore * 1.15, accuracy: 0.001)
+        XCTAssertEqual(lookedUpAfter, lookedUpBefore, accuracy: 0.001)
+
+        await model.shutdownForTeardown()
+        try? FileManager.default.removeItem(at: tmpDB)
+        try? FileManager.default.removeItem(at: tmpAssets)
+    }
 }

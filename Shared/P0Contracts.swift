@@ -323,7 +323,7 @@ public enum DictionaryPackKind: String, CaseIterable, Codable, Identifiable, Sen
 
     public var subtitle: String {
         switch self {
-        case .general: return "29.8万+ 开源全量英汉词条与高频短语"
+        case .general: return "50万+ 开源统一英汉词条与 15万+ 高频短语"
         case .academic: return "雅思 · 托福 · GRE · 考研 · 四六级学术精选"
         case .stem: return "微积分 · 物理 · 化学 · 电子与工程术语优先"
         case .computerScience: return "算法 · 系统架构 · 人工智能术语前置"
@@ -331,5 +331,61 @@ public enum DictionaryPackKind: String, CaseIterable, Codable, Identifiable, Sen
         case .medical: return "临床医学 · 解剖 · 生化与药学词汇优先"
         case .law: return "双语民商刑法典与国际条约术语优先"
         }
+    }
+}
+
+/// 个人生词本与记忆卡片共享词条契约（独立归属 Shared/，支持 `YuewenCore` 跨端复用）。
+public struct SavedDictionaryEntry: Identifiable, Hashable, Codable, Sendable {
+    public let id: UUID
+    public var wordOrPhrase: String
+    public var translation: String
+    public var contextSentence: String
+    public let sourceLanguage: String
+    public let targetLanguage: String
+    public let documentFingerprint: String
+    public let pageIndex: Int
+    public var note: String?
+    public let savedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        wordOrPhrase: String,
+        translation: String,
+        contextSentence: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        documentFingerprint: String,
+        pageIndex: Int,
+        note: String? = nil,
+        savedAt: Date = Date()
+    ) {
+        self.id = id
+        self.wordOrPhrase = wordOrPhrase
+        self.translation = translation
+        self.contextSentence = contextSentence
+        self.sourceLanguage = sourceLanguage
+        self.targetLanguage = targetLanguage
+        self.documentFingerprint = documentFingerprint
+        self.pageIndex = pageIndex
+        self.note = note
+        self.savedAt = savedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, wordOrPhrase, translation, contextSentence, sourceLanguage, targetLanguage, documentFingerprint, pageIndex, note, savedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.wordOrPhrase = try c.decode(String.self, forKey: .wordOrPhrase)
+        self.translation = try c.decode(String.self, forKey: .translation)
+        self.contextSentence = try c.decodeIfPresent(String.self, forKey: .contextSentence) ?? ""
+        self.sourceLanguage = try c.decodeIfPresent(String.self, forKey: .sourceLanguage) ?? "en"
+        self.targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? "zh-Hans"
+        self.documentFingerprint = try c.decodeIfPresent(String.self, forKey: .documentFingerprint) ?? ""
+        self.pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        self.note = try c.decodeIfPresent(String.self, forKey: .note)
+        self.savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
     }
 }

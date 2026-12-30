@@ -131,60 +131,7 @@ public struct ContextTranslationResult: Hashable, Sendable {
     }
 }
 
-public struct SavedDictionaryEntry: Identifiable, Hashable, Codable, Sendable {
-    public let id: UUID
-    public var wordOrPhrase: String
-    public var translation: String
-    public var contextSentence: String
-    public let sourceLanguage: String
-    public let targetLanguage: String
-    public let documentFingerprint: String
-    public let pageIndex: Int
-    public var note: String?
-    public let savedAt: Date
-
-    public init(
-        id: UUID = UUID(),
-        wordOrPhrase: String,
-        translation: String,
-        contextSentence: String,
-        sourceLanguage: String,
-        targetLanguage: String,
-        documentFingerprint: String,
-        pageIndex: Int,
-        note: String? = nil,
-        savedAt: Date = Date()
-    ) {
-        self.id = id
-        self.wordOrPhrase = wordOrPhrase
-        self.translation = translation
-        self.contextSentence = contextSentence
-        self.sourceLanguage = sourceLanguage
-        self.targetLanguage = targetLanguage
-        self.documentFingerprint = documentFingerprint
-        self.pageIndex = pageIndex
-        self.note = note
-        self.savedAt = savedAt
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, wordOrPhrase, translation, contextSentence, sourceLanguage, targetLanguage, documentFingerprint, pageIndex, note, savedAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        self.wordOrPhrase = try c.decode(String.self, forKey: .wordOrPhrase)
-        self.translation = try c.decode(String.self, forKey: .translation)
-        self.contextSentence = try c.decodeIfPresent(String.self, forKey: .contextSentence) ?? ""
-        self.sourceLanguage = try c.decodeIfPresent(String.self, forKey: .sourceLanguage) ?? "en"
-        self.targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? "zh-Hans"
-        self.documentFingerprint = try c.decodeIfPresent(String.self, forKey: .documentFingerprint) ?? ""
-        self.pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
-        self.note = try c.decodeIfPresent(String.self, forKey: .note)
-        self.savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
-    }
-}
+// `SavedDictionaryEntry` 已提升至 `Shared/P0Contracts.swift`，供主应用与 `YuewenCore` 独立 Swift Package 共享。
 
 public protocol DictionaryPersisting: Sendable {
     func loadDictionaryEntries() async -> [SavedDictionaryEntry]

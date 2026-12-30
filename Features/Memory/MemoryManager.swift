@@ -525,12 +525,21 @@ public final class MemoryManager {
             logs: explicitLogs,
             initialParameters: parameters
         )
+        applyOptimizationReport(report, explicitLogCount: explicitLogs.count)
+        return report
+    }
+
+    public func applyOptimizationReport(
+        _ report: FSRS6Optimizer.OptimizationReport,
+        explicitLogCount: Int? = nil
+    ) {
         lastOptimizationReport = report
-        lastFittedExplicitLogCount = explicitLogs.count
+        if let explicitLogCount {
+            lastFittedExplicitLogCount = explicitLogCount
+        }
         if report.adoptedPersonalWeights {
             parameters = report.fittedParameters
         }
-        return report
     }
 
     // MARK: - 自由遮挡管理（自动归入同文档同页兄弟组，启用 Sibling Burying）

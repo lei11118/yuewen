@@ -1132,7 +1132,6 @@ public final class DictionaryDatabaseService: @unchecked Sendable {
                 self.lock.withLock {
                     self.ensureOpenLocked()
                 }
-                SentenceMorphAnalyzer.prewarmIfNeeded()
             }
             prewarmTask = created
             return created

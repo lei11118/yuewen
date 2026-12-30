@@ -89,6 +89,7 @@ public final class ReadingSession {
     @ObservationIgnored public var onWillCommitDocument: ((_ fingerprint: String) -> Void)?
     @ObservationIgnored public var onDidCommitDocumentAsync: ((_ fingerprint: String, _ activePage: Int) async -> Void)?
     @ObservationIgnored public var onPageChanged: ((_ pageIndex: Int, _ pdfURL: URL?) -> Void)?
+    @ObservationIgnored public var onCompletedFluentPageDwell: ((_ previousPageIndex: Int, _ dwellSeconds: TimeInterval) -> Void)?
     @ObservationIgnored public var onResetReaderFloatingPanels: (() -> Void)?
     @ObservationIgnored public var onResetWritingToEmpty: (() -> Void)?
     @ObservationIgnored public var onBumpCanvasRevision: (() -> Void)?
@@ -1307,18 +1308,34 @@ public final class ReadingSession {
         return LocalPDFImporter.verifyIntegrity(of: url, expectedSHA256: asset.sha256)
     }
 
+    public func flushCurrentPageFluentDwellIfNeeded(now: Date = Date()) {
+        guard let prevTs = lastPageTurnTimestamp else { return }
+        let delta = now.timeIntervalSince(prevTs)
+        if delta >= 6.0 && delta <= 240.0 {
+            estimatedSecondsPerPage = estimatedSecondsPerPage * 0.7 + delta * 0.3
+            onCompletedFluentPageDwell?(activePageIndex, delta)
+        }
+        lastPageTurnTimestamp = now
+    }
+
     public func updateReadingPosition(pageIndex: Int, zoomScale: CGFloat) {
         let clampedPage = max(0, min(currentDocumentPageCount - 1, pageIndex))
-        let pageChanged = clampedPage != activePageIndex
+        let previousPage = activePageIndex
+        let pageChanged = clampedPage != previousPage
+        var completedFluentDwell: (pageIndex: Int, seconds: TimeInterval)?
         if pageChanged {
             let now = Date()
             if let prevTs = lastPageTurnTimestamp {
                 let delta = now.timeIntervalSince(prevTs)
                 if delta >= 6.0 && delta <= 240.0 {
                     estimatedSecondsPerPage = estimatedSecondsPerPage * 0.7 + delta * 0.3
+                    completedFluentDwell = (previousPage, delta)
                 }
             }
             lastPageTurnTimestamp = now
+        }
+        if let dwell = completedFluentDwell {
+            onCompletedFluentPageDwell?(dwell.pageIndex, dwell.seconds)
         }
         activePageIndex = clampedPage
         currentZoomScale = zoomScale
