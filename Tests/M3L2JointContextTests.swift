@@ -180,7 +180,7 @@ final class M3L2JointContextTests: XCTestCase {
         XCTAssertEqual(unwrappedFirstA.provider, .appleFoundationModels)
         XCTAssertFalse(unwrappedFirstA.fromCache)
         XCTAssertEqual(unwrappedFirstA.phraseContextualMeaning, "河岸")
-        XCTAssertEqual(unwrappedFirstA.wordContextualMeaning, "岸边，堤岸")
+        XCTAssertEqual(unwrappedFirstA.wordContextualMeaning, "岸边；堤岸")
         XCTAssertEqual(onDeviceMock.callCount, 1)
         XCTAssertEqual(remoteUnusedMock.callCount, 0)
 
@@ -303,8 +303,8 @@ final class M3L2JointContextTests: XCTestCase {
         )
         let updated = HoverLookupEngine.applyingL2Disambiguation(validL2, to: baseline)
         let updatedDetails = try XCTUnwrap(updated.structuredDetails)
-        XCTAssertEqual(updated.contextualTranslation, "计入，考量")
-        XCTAssertEqual(updatedDetails.primarySense, "计入，考量")
+        XCTAssertEqual(updated.contextualTranslation, "计入；考量")
+        XCTAssertEqual(updatedDetails.primarySense, "计入；考量")
         XCTAssertEqual(updatedDetails.matchedPhrase?.meaning, "将摩擦纳入考量")
         XCTAssertEqual(updatedDetails.ipa, "/əˈkaʊnt/", "L2 刷新必须保留原有音标")
         XCTAssertNil(updatedDetails.phonetic, "严守 R2 音标唯一槽位，phonetic 保持为 nil")
@@ -381,13 +381,29 @@ final class M3L2JointContextTests: XCTestCase {
 
         let applied = await session.refineCurrentHoverWithL2(debounceNanoseconds: 0)
         XCTAssertTrue(applied)
-        XCTAssertEqual(session.hoverLookupTarget?.contextualTranslation, "涌出，跃起")
-        XCTAssertEqual(session.hoverLookupTarget?.structuredDetails?.matchedPhrase?.meaning, "涌现，突然出现")
+        XCTAssertEqual(session.hoverLookupTarget?.contextualTranslation, "涌出；跃起")
+        XCTAssertEqual(session.hoverLookupTarget?.structuredDetails?.matchedPhrase?.meaning, "涌现；突然出现")
 
-        // 模拟笔尖快速移开：clearHoverLookup 递增 token 后，旧的异步刷新不得回写污染 UI
-        session.hoverLookupTarget = baseline
+        // 模拟笔尖悬停到未缓存新词后快速移开：clearHoverLookup 递增 token，防抖中的旧 L2 任务必须取消且绝不回写污染 UI
+        let uncachedHover = HoverLookupResult(
+            kind: .singleWord,
+            pageIndex: 0,
+            spokenText: "current",
+            sourceLanguage: "en",
+            primaryPageRect: CGRect(x: 120, y: 120, width: 42, height: 14),
+            contextSentence: "The electric current flows through the superconductor without resistance.",
+            contextualTranslation: "当前的",
+            dictionaryTranslation: "当前的；电流；水流",
+            structuredDetails: StructuredDictionaryDetails(
+                headword: "current",
+                primarySense: "当前的",
+                secondarySenses: ["电流", "水流"],
+                ipa: "/ˈkʌrənt/"
+            )
+        )
+        session.hoverLookupTarget = uncachedHover
         let staleTask = Task { @MainActor in
-            await session.refineCurrentHoverWithL2(debounceNanoseconds: 120_000_000)
+            await session.refineCurrentHoverWithL2(debounceNanoseconds: 140_000_000)
         }
         try? await Task.sleep(nanoseconds: 15_000_000)
         session.clearHoverLookup()

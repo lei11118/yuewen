@@ -243,6 +243,7 @@ public final class StrokeTilePool {
                 && Self.needsZoomRebake(currentPixelsPerPagePoint: targetDensity, bakedPixelsPerPagePoint: entry.bakedPixelsPerPagePoint)
         }
         if !missingOrDriftedSlots.isEmpty && !fallbackOldTiles.isEmpty {
+            // 仅对包含笔画的目标槽派发异步重烘（空白槽无需分配瓦片）
             for slot in missingOrDriftedSlots {
                 scheduleAsyncRebake(
                     coord: slot.coord,
@@ -253,10 +254,18 @@ public final class StrokeTilePool {
                     contentSignature: contentSignature
                 )
             }
-            // 若新分辨率已全部就绪则使用新瓦片，否则继续平滑 blit 旧瓦片（无闪烁）
+            let pageStillRebaking = inFlightRebakeKeys.contains(where: { $0.pageIndex == pageIndex })
+                || readyAsyncPayloads.keys.contains(where: { $0.pageIndex == pageIndex })
+
+            // 当本页所有有笔画的新分辨率瓦片均已就绪时，立即无缝切换并清理旧分辨率瓦片
             let drawList: [VisibleTileDrawItem]
-            if matchedFreshCount > 0 && targetDrawItems.count == desiredSlots.count {
+            if matchedFreshCount > 0 && !pageStillRebaking {
                 drawList = targetDrawItems
+                for oldEntry in fallbackOldTiles {
+                    if let removed = tiles.removeValue(forKey: oldEntry.coord) {
+                        recycleTexture(removed.texture)
+                    }
+                }
             } else {
                 var items: [VisibleTileDrawItem] = []
                 for oldEntry in fallbackOldTiles {
@@ -447,9 +456,11 @@ public final class StrokeTilePool {
     }
 
     private static func quantizedTilePageSpan(for pixelsPerPagePoint: CGFloat) -> CGFloat {
+        // 1× 常规全页阅读（~2.0–2.8 px/pt）落在 512pt 档，整页仅需 4 块 1024×1024 瓦片（16MB 显存，<0.25ms blit）；
+        // 放大超过 1.5× 时自动细分至 256pt / 128pt 档保持原生视网膜锐度
         let ideal = CGFloat(tilePixelSize) / max(1.0, pixelsPerPagePoint)
-        if ideal >= 420 { return 512.0 }
-        if ideal >= 210 { return 256.0 }
+        if ideal >= 340 { return 512.0 }
+        if ideal >= 180 { return 256.0 }
         return 128.0
     }
 

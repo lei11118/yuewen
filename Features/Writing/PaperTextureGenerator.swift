@@ -79,8 +79,8 @@ public enum PaperTextureGenerator {
         let g32 = makeLattice(period: 32, seed: 0xBF58_476D_1CE4_E5B9)
         let g64 = makeLattice(period: 64, seed: 0x94D0_49BB_1331_11EB)
         let g128 = makeLattice(period: 128, seed: 0xD6E8_FEB8_6659_FD93)
-        let gFiberX = makeLattice(period: 64, seed: 0xA24B_AED4_963E_E407)
-        let gFiberY = makeLattice(period: 64, seed: 0x517C_C1B7_2722_0A95)
+        let gFiberX = makeLattice(period: 32, seed: 0xA24B_AED4_963E_E407)
+        let gFiberY = makeLattice(period: 32, seed: 0x517C_C1B7_2722_0A95)
 
         let invDim = 1.0 / Double(dimension)
         let twoPi = Double.pi * 2.0
@@ -100,9 +100,9 @@ public enum PaperTextureGenerator {
                 let n3 = samplePeriodicBilinear(lattice: g64, period: 64, u: u, v: v)
                 let n4 = samplePeriodicBilinear(lattice: g128, period: 128, u: u, v: v)
 
-                // 各向异性长短植物纤维（横向 4:1、纵向 1:4 拉伸但仍严格满足 u,v∈[0,1) 周期衔接）
-                let fiberH = samplePeriodicBilinear(lattice: gFiberX, period: 64, u: (u * 0.5).truncatingRemainder(dividingBy: 1.0), v: (v * 2.0).truncatingRemainder(dividingBy: 1.0))
-                let fiberV = samplePeriodicBilinear(lattice: gFiberY, period: 64, u: (u * 2.0).truncatingRemainder(dividingBy: 1.0), v: (v * 0.5).truncatingRemainder(dividingBy: 1.0))
+                // 各向异性长短植物纤维（1:4 与 4:1 整数周期拉伸，保证 u,v ∈ [0,1) 严格环面无缝衔接）
+                let fiberH = samplePeriodicBilinear(lattice: gFiberX, period: 32, u: u, v: (v * 4.0).truncatingRemainder(dividingBy: 1.0))
+                let fiberV = samplePeriodicBilinear(lattice: gFiberY, period: 32, u: (u * 4.0).truncatingRemainder(dividingBy: 1.0), v: v)
 
                 // 细颗粒牙纹（最高频棉浆微孔）
                 let micro = hashUnit(x: x & (dimension - 1), y: y & (dimension - 1), seed: 0x2545_F491_4F6C_DD1D)

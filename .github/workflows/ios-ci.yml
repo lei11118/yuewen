@@ -10,7 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       run_ui_tests:
-        description: "Run UI & screenshot regression suite (defaults to false for ~4m unit-test + IPA runs)"
+        description: "Run UI & screenshot regression suite"
+        required: false
+        type: boolean
+        default: false
+      skip_ipa:
+        description: "Skip Release Archive & IPA packaging for ~2-3m fast unit-test feedback"
         required: false
         type: boolean
         default: false
@@ -29,7 +34,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26
+      - name: Select Xcode 26 & Pre-Select iPad Simulator
+        id: envsetup
         run: |
           XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$XCODE_APP" ]; then
@@ -40,7 +46,42 @@ jobs:
           echo "Selecting $XCODE_APP"
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
-          xcrun simctl list runtimes available
+
+          SIM_UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+          data = json.loads(raw)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if not dev.get("isAvailable"):
+                      continue
+                  name = dev.get("name", "")
+                  if "iPad" in name:
+                      score = 0
+                      if "iPad Pro 11-inch" in name or "iPad Air 11-inch" in name:
+                          score = 4
+                      elif "iPad Air" in name:
+                          score = 3
+                      elif "iPad Pro" in name and "13-inch" not in name:
+                          score = 2
+                      elif "iPad Pro 13-inch" in name:
+                          score = 1
+                      candidates.append((score, runtime, name, dev["udid"]))
+          candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+          if not candidates:
+              raise SystemExit("No available iPad simulator found.")
+          best = candidates[0]
+          print(f"Selected simulator: {best[2]} ({best[1]}) [{best[3]}]", file=sys.stderr, flush=True)
+          print(best[3])
+          PY
+          )
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+          # Kick off Simulator cold boot in background immediately so it warms up during Archive/Build
+          xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1 || true
 
       - name: Check architecture boundaries
         run: bash scripts/check_architecture.sh
@@ -50,9 +91,11 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_UI: ${{ inputs.run_ui_tests }}
+          INPUT_SKIP_IPA: ${{ inputs.skip_ipa }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           ONLY_UNIT="true"
+          SKIP_IPA="false"
           TEST_MODE="unit"
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_UI" = "true" ]; then
             ONLY_UNIT="false"
@@ -60,10 +103,17 @@ jobs:
           elif echo "$COMMIT_MSG" | grep -qE '\[(ui|full-ui)\]'; then
             ONLY_UNIT="false"
             TEST_MODE="full-ui"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_SKIP_IPA" = "true" ]; then
+            SKIP_IPA="true"
+            TEST_MODE="fast-unit"
+          elif echo "$COMMIT_MSG" | grep -qE '\[(fast|skip-ipa)\]'; then
+            SKIP_IPA="true"
+            TEST_MODE="fast-unit"
           fi
           echo "only_unit=$ONLY_UNIT" >> "$GITHUB_OUTPUT"
+          echo "skip_ipa=$SKIP_IPA" >> "$GITHUB_OUTPUT"
           echo "test_mode=$TEST_MODE" >> "$GITHUB_OUTPUT"
-          echo "Test mode: test_mode=$TEST_MODE only_unit=$ONLY_UNIT"
+          echo "Test mode: test_mode=$TEST_MODE only_unit=$ONLY_UNIT skip_ipa=$SKIP_IPA"
 
       - name: Unpack M2 Unified Dictionary Fixture
         run: |
@@ -84,30 +134,35 @@ jobs:
               with open(db_path, "wb") as f:
                   f.write(raw)
               os.remove(z_path)
+              # Pin deterministic mtime so Xcode incremental copy-bundle-resources keeps DerivedData cache warm
+              os.utime(db_path, (1767225600, 1767225600))
               print(f"Unpacked {db_path}: {len(raw):,} bytes from {len(comp):,}-byte zlib (sha256={actual_sha256})")
           assert os.path.exists(db_path), f"Missing required fixture {db_path}"
           assert not os.path.exists(z_path), f"Compressed fixture must be removed before xcodegen: {z_path}"
           PY
 
-      - name: Install XcodeGen
+      - name: Install XcodeGen (No Auto-Update)
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 brew install xcodegen
           fi
           xcodegen --version
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: xcodegen generate --use-cache
 
       - name: Cache Release DerivedData
+        if: steps.mode.outputs.skip_ipa != 'true'
         uses: actions/cache@v4
         with:
           path: build/DerivedData-Release
-          key: macos15-x26-release-dd-${{ hashFiles('project.yml', 'App/**', 'Shared/**', 'Features/**', 'Infrastructure/**') }}
+          key: macos26-x26-release-dd-${{ hashFiles('project.yml', 'App/**', 'Shared/**', 'Features/**', 'Infrastructure/**') }}
           restore-keys: |
+            macos26-x26-release-dd-
             macos15-x26-release-dd-
 
       - name: Archive iPadOS App (Unsigned)
+        if: steps.mode.outputs.skip_ipa != 'true'
         run: |
           set -o pipefail
           mkdir -p build
@@ -123,14 +178,17 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Package Unsigned IPA
+      - name: Package Unsigned IPA (Fast Zip)
+        if: steps.mode.outputs.skip_ipa != 'true'
         run: |
           mkdir -p build/ipa_stage/Payload
           cp -R build/YuewenPrototype.xcarchive/Products/Applications/YuewenPrototype.app build/ipa_stage/Payload/
-          (cd build/ipa_stage && zip -r ../YuewenPrototype-unsigned.ipa Payload)
+          # Store pre-compressed .sqlite payloads without wasteful level-6 re-deflation (~10x faster packaging)
+          (cd build/ipa_stage && zip -1 -q -r -n .sqlite:.pdf:.epub:.png:.jpg ../YuewenPrototype-unsigned.ipa Payload)
           ls -lh build/YuewenPrototype-unsigned.ipa
 
       - name: Verify IPA Dictionary Integrity
+        if: steps.mode.outputs.skip_ipa != 'true'
         run: |
           python3 - <<'PY'
           import json, os, re, sqlite3, tempfile, zipfile, zlib
@@ -199,68 +257,32 @@ jobs:
 
       - name: Upload Unsigned IPA
         uses: actions/upload-artifact@v4
-        if: success()
+        if: success() && steps.mode.outputs.skip_ipa != 'true'
         with:
           name: yuewen-prototype-unsigned-ipa
           path: build/YuewenPrototype-unsigned.ipa
           if-no-files-found: error
 
       - name: Clean Release Staging Before Simulator Tests
+        if: steps.mode.outputs.skip_ipa != 'true'
         run: rm -rf build/YuewenPrototype.xcarchive build/ipa_stage
-
-      - name: Select available iPad Simulator
-        id: sim
-        run: |
-          SIM_ID=$(python3 - <<'PY'
-          import json, subprocess, sys
-
-          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
-          data = json.loads(raw)
-          candidates = []
-          for runtime, devices in data.get("devices", {}).items():
-              if "iOS" not in runtime:
-                  continue
-              for dev in devices:
-                  if not dev.get("isAvailable"):
-                      continue
-                  name = dev.get("name", "")
-                  if "iPad" in name:
-                      score = 0
-                      if "iPad Pro 11-inch" in name or "iPad Air 11-inch" in name:
-                          score = 4
-                      elif "iPad Air" in name:
-                          score = 3
-                      elif "iPad Pro" in name and "13-inch" not in name:
-                          score = 2
-                      elif "iPad Pro 13-inch" in name:
-                          score = 1
-                      candidates.append((score, runtime, name, dev["udid"]))
-          candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-          if not candidates:
-              raise SystemExit("No available iPad simulator found.")
-          best = candidates[0]
-          print(f"Selected simulator: {best[2]} ({best[1]}) [{best[3]}]", file=sys.stderr, flush=True)
-          print(best[3])
-          PY
-          )
-          SIM_UDID=$(echo "$SIM_ID" | tail -n 1)
-          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
 
       - name: Cache Simulator DerivedData
         uses: actions/cache@v4
         with:
           path: build/DerivedData-Sim
-          key: macos15-x26-sim-dd-${{ hashFiles('project.yml', '**/*.swift', '**/*.h', '**/*.metal') }}
+          key: macos26-x26-sim-dd-${{ hashFiles('project.yml', '**/*.swift', '**/*.h', '**/*.metal') }}
           restore-keys: |
+            macos26-x26-sim-dd-
             macos15-x26-sim-dd-
 
-      - name: Build tests while booting Simulator in parallel
+      - name: Build tests while finishing Simulator boot
         run: |
-          SIM_UDID="${{ steps.sim.outputs.udid }}"
+          SIM_UDID="${{ steps.envsetup.outputs.udid }}"
           mkdir -p build build/screenshots
           (
-            xcrun simctl boot "$SIM_UDID" || true
-            xcrun simctl bootstatus "$SIM_UDID" -b || true
+            xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1 || true
+            xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
           ) &
           BOOT_PID=$!
 
@@ -276,39 +298,46 @@ jobs:
           wait "$BOOT_PID" || true
           exit "$BUILD_RC"
 
-      - name: Run XCTest suite on booted iPad Simulator
+      - name: Run Unit Tests on booted iPad Simulator
         run: |
-          SIM_UDID="${{ steps.sim.outputs.udid }}"
+          SIM_UDID="${{ steps.envsetup.outputs.udid }}"
+          set -o pipefail
+          rm -rf build/UnitTestResults.xcresult
+          xcodebuild test-without-building \
+            -project YuewenPrototype.xcodeproj \
+            -scheme YuewenPrototype \
+            -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData-Sim \
+            -destination-timeout 120 \
+            -resultBundlePath build/UnitTestResults.xcresult \
+            -only-testing:YuewenPrototypeTests \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run UI Tests on booted iPad Simulator
+        if: steps.mode.outputs.only_unit != 'true'
+        run: |
+          SIM_UDID="${{ steps.envsetup.outputs.udid }}"
           set -o pipefail
           rm -rf build/TestResults.xcresult
-          if [ "${{ steps.mode.outputs.only_unit }}" = "true" ]; then
-            xcodebuild test-without-building \
-              -project YuewenPrototype.xcodeproj \
-              -scheme YuewenPrototype \
-              -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
-              -derivedDataPath build/DerivedData-Sim \
-              -destination-timeout 120 \
-              -resultBundlePath build/TestResults.xcresult \
-              -only-testing:YuewenPrototypeTests \
-              CODE_SIGNING_ALLOWED=NO
-          else
-            xcodebuild test-without-building \
-              -project YuewenPrototype.xcodeproj \
-              -scheme YuewenPrototype \
-              -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
-              -derivedDataPath build/DerivedData-Sim \
-              -destination-timeout 120 \
-              -retry-tests-on-failure \
-              -test-iterations 2 \
-              -resultBundlePath build/TestResults.xcresult \
-              CODE_SIGNING_ALLOWED=NO
-          fi
+          xcodebuild test-without-building \
+            -project YuewenPrototype.xcodeproj \
+            -scheme YuewenPrototype \
+            -destination "platform=iOS Simulator,arch=$(uname -m),id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData-Sim \
+            -destination-timeout 120 \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
+            -resultBundlePath build/TestResults.xcresult \
+            -only-testing:YuewenUITests \
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Extract UI Screenshots from xcresult
         if: always() && steps.mode.outputs.only_unit != 'true'
         run: |
           mkdir -p build/screenshots/named
-          xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/screenshots || true
+          if [ -d build/TestResults.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/screenshots || true
+          fi
           python3 - << 'PY'
           import json, os, shutil, re
           manifest = "build/screenshots/manifest.json"
@@ -341,5 +370,7 @@ jobs:
         if: failure()
         with:
           name: yuewen-test-results
-          path: build/TestResults.xcresult
+          path: |
+            build/UnitTestResults.xcresult
+            build/TestResults.xcresult
           if-no-files-found: warn
