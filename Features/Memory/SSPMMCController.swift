@@ -13,7 +13,7 @@ public enum SSPMMCController {
     public static let difficultyGridSize: Int = 20
     public static let stabilityGridSize: Int = 64
     public static let minGridStability: Double = 0.1
-    public static let candidateRetentions: [Double] = (0..<14).map { 0.70 + 0.02 * Double($0) }
+    public static let candidateRetentions: [Double] = (0..<27).map { 0.70 + 0.01 * Double($0) }
     public static let convergenceToleranceSeconds: Double = 0.001
     public static let maxValueIterationRounds: Int = 1000
     public static let minGroupLogsForPersonalCost: Int = 50
@@ -715,7 +715,8 @@ public enum SSPMMCController {
             }
         }
 
-        // 2. 分材料组执行 ACT-R 时延耦合 + 帕累托遗忘惩罚 β 的 Gauss-Seidel 值迭代
+        // 2. 分材料组执行 ACT-R 时延耦合 + 帕累托 (α, β) 的 Gauss-Seidel 值迭代
+        let reviewAlpha = paretoPreset.reviewEffortWeight
         let lapseBeta = paretoPreset.lapsePenaltyWeight
         var surfaces: [MemoryMaterialGroup: GroupPolicySurface] = [:]
         surfaces.reserveCapacity(MemoryMaterialGroup.allCases.count)
@@ -726,9 +727,9 @@ public enum SSPMMCController {
                 recallSeconds: group.coldStartRecallSeconds,
                 lapseSeconds: group.coldStartLapseSeconds
             )
-            let recallCostsByAction = candidateRetentions.map { profile.recallCostSeconds(atRetrievability: $0) }
-            let effectiveLapse = max(profile.recallSeconds * 1.35, profile.lapseSeconds * lapseBeta)
-            let vCap = max(3600.0, 100.0 * effectiveLapse)
+            let recallCostsByAction = candidateRetentions.map { reviewAlpha * profile.recallCostSeconds(atRetrievability: $0) }
+            let effectiveLapse = max(profile.recallSeconds * 0.5, profile.lapseSeconds * lapseBeta)
+            let vCap = max(3600.0, 100.0 * max(profile.lapseSeconds, effectiveLapse))
 
             var valueGrid = [Double](repeating: 0.0, count: nd * ns)
             var policyGrid = [Double](repeating: 0.88, count: nd * ns)

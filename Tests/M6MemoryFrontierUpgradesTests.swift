@@ -147,12 +147,18 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
             parameters: FSRSParameters.default.withRequestRetention(RetentionParetoPreset.timeSaverLongTerm.targetRetention),
             materialKind: .vocabulary, policyTable: saverTable
         ).scheduledIntervalDays
+        let balancedDays = FSRSScheduler.schedule(
+            state: cardState, rating: .good, now: now,
+            parameters: FSRSParameters.default.withRequestRetention(RetentionParetoPreset.balanced.targetRetention),
+            materialKind: .vocabulary, policyTable: balancedTable
+        ).scheduledIntervalDays
         let sprintDays = FSRSScheduler.schedule(
             state: cardState, rating: .good, now: now,
             parameters: FSRSParameters.default.withRequestRetention(RetentionParetoPreset.examSprintCore.targetRetention),
             materialKind: .vocabulary, policyTable: sprintTable
         ).scheduledIntervalDays
-        XCTAssertGreaterThan(saverDays, sprintDays, "切换省时档 vs 冲刺档必须在 SSP-MMC 开启时真实拉开下次间隔")
+        XCTAssertGreaterThan(saverDays, balancedDays, "省时长期档间隔必须严格长于均衡档")
+        XCTAssertGreaterThan(balancedDays, sprintDays, "均衡档间隔必须严格长于冲刺核心档")
     }
 
     // MARK: - Test 3: P0 FSRS6Optimizer 本地时区自然日切分 + 二键 ARTS 解耦（w15/w16 零自激偏移）
@@ -520,16 +526,17 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
 
         // 2) 生词复习与全知识卡共享同一疲劳追踪器（计数连续累加不归零）
         _ = session.reviewVocabularyEntry(w1.id, rating: .good, recallLatencyMs: 2500, allSavedEntries: entries, now: t0)
-        XCTAssertEqual(session.unifiedFatigueState.sessionReviewedCount, 1)
-        _ = session.reviewKnowledgeCard(formulaCard.id, rating: .good, recallLatencyMs: 8000, now: t0.addingTimeInterval(30))
-        XCTAssertEqual(session.unifiedFatigueState.sessionReviewedCount, 2, "生词与全知识卡必须共享同一套疲劳追踪器")
+        XCTAssertEqual(session.unifiedFatigueState(asOf: t0).sessionReviewedCount, 1)
+        let t1 = t0.addingTimeInterval(30)
+        _ = session.reviewKnowledgeCard(formulaCard.id, rating: .good, recallLatencyMs: 8000, now: t1)
+        XCTAssertEqual(session.unifiedFatigueState(asOf: t1).sessionReviewedCount, 2, "生词与全知识卡必须共享同一套疲劳追踪器")
 
         // 3) 对全知识卡执行 1 步撤销 -> 卡片状态、日志数、今日计数与 SQLite 全部无损回滚
         XCTAssertTrue(session.canUndoLastReview)
         XCTAssertTrue(session.undoLastReview())
         XCTAssertFalse(session.canUndoLastReview)
         XCTAssertEqual(session.knowledgeReviewedTodayCount, 0)
-        XCTAssertEqual(session.unifiedFatigueState.sessionReviewedCount, 1)
+        XCTAssertEqual(session.unifiedFatigueState(asOf: t1).sessionReviewedCount, 1)
         XCTAssertEqual(session.memoryManager.reviewLogs.count, 0)
         XCTAssertEqual(session.memoryManager.cards.first(where: { $0.id == formulaCard.id })?.fsrsState.reps, 0)
 

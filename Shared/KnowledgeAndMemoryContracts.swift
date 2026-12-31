@@ -356,9 +356,18 @@ public enum RetentionParetoPreset: String, CaseIterable, Codable, Identifiable, 
     /// 省时档适度放宽遗忘惩罚让 SSP-MMC 降低 R* 换取更长间隔；冲刺档提高遗忘惩罚拉升 R*。
     public var lapsePenaltyWeight: Double {
         switch self {
-        case .timeSaverLongTerm: return 0.58
+        case .timeSaverLongTerm: return 0.40
         case .balanced: return 1.00
-        case .examSprintCore: return 1.65
+        case .examSprintCore: return 2.40
+        }
+    }
+
+    /// 统一帕累托三档与 SSP-MMC 的单次回忆负担权重 α（均衡档严格 1.00 保持纯最短时间最优解）。
+    public var reviewEffortWeight: Double {
+        switch self {
+        case .timeSaverLongTerm: return 1.45
+        case .balanced: return 1.00
+        case .examSprintCore: return 0.70
         }
     }
 }

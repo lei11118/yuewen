@@ -146,6 +146,10 @@ public final class MemorySession {
         memoryManager.fatigueState
     }
 
+    public func unifiedFatigueState(asOf now: Date) -> MemorySessionFatigueState {
+        memoryManager.fatigueTracker.effectiveSnapshot(asOf: now).state
+    }
+
     private var lastUndoPayload: SingleStepUndoPayload? {
         didSet {
             canUndoLastReview = (lastUndoPayload != nil)
