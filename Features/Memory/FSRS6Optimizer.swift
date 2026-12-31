@@ -1,11 +1,12 @@
+import Dispatch
 import Foundation
+import os
 
 /// M5 第 2 层：FSRS-6（21 参数）端侧个人参数拟合器（含扩展窗口时序验证 + 按自然日 Block Bootstrap 防过拟合门控）：
 /// - 拟合目标向官方默认 21 参数 `w^0` 做 L2 先验收缩（绝不向 0 收缩）：
 ///   `L(w) = sum_i LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2`；
-/// - 采用按卡片精确反向传播（Reverse-Mode Backprop Through Time）与零边界检查 `UnsafeBufferPointer` 热路径，
-///   一次前向+反向同时求全部 21 维解析梯度，保证 1,000 条日志在 5 折扩展窗口验证 + 终拟合全流程下
-///   即使在 Debug 模拟器也稳压 <= 200ms CI 红线；
+/// - 采用按卡片精确反向传播（Reverse-Mode Backprop Through Time）、24 字节纯标量 `HotEvent` 紧凑热路径
+///   与 `DispatchQueue.concurrentPerform` 4 折并行验证，保证 1,000 条日志即使在 Debug 模拟器也稳定远低于 200ms CI 红线；
 /// - 严格执行四重防过拟合门控：
 ///   1. 有效间隔转移数 `< 400` 或验证区（后 4 块）覆盖独立自然日数 `< 10` 天时，不拟合，沿用 `w^0`；
 ///   2. 剔除区间 `(prevReviewDate, curReviewDate)` 内存在 `stabilityAfter > stabilityBefore` 隐式传导的转移
@@ -69,7 +70,7 @@ public enum FSRS6Optimizer {
         }
     }
 
-    /// 紧凑无分配复习事件（按卡片分组顺序平铺存储，供高速前向/反向传播热路径使用）。
+    /// 紧凑复习事件元数据（含日志 ID、时间戳与隐式剔除状态）。
     public struct CompactReviewEvent: Sendable {
         public let logID: UUID
         public let cardIndex: Int
@@ -85,6 +86,15 @@ public enum FSRS6Optimizer {
         public var isValidEvaluatedTransition: Bool {
             !isFirstForCard && elapsedDays > 0.001 && !isExcludedByImplicitConsolidation
         }
+    }
+
+    /// 24 字节纯标量热路径事件（消除 Debug `-Onone` 下每步拷贝 `UUID`/`Date` 的开销）。
+    private struct HotEvent: Sendable {
+        let elapsedDays: Double
+        let recalled: Double
+        let ratingRaw: Int32
+        let calendarDayKey: Int32
+        let isValid: Bool
     }
 
     public struct CompactDataset: Sendable {
@@ -383,6 +393,11 @@ public enum FSRS6Optimizer {
 
     // MARK: - 主入口：M5 防过拟合门控 FSRS-6 个人参数拟合
 
+    private struct FoldResult: Sendable {
+        var dayDeltas: [(day: Int, delta: Double)] = []
+        var selectedLambda: Double = FSRS6Optimizer.fallbackLambda
+    }
+
     public static func fitPersonalParameters(
         logs: [ReviewTrainingLogRecord],
         implicitLedger: [ImplicitReviewLedgerEntry] = [],
@@ -402,24 +417,42 @@ public enum FSRS6Optimizer {
             parameterVersion: FSRSParameters.default.parameterVersion
         )
 
-        let baselineEval = evaluateWeightedLogLoss(
-            weights: FSRSParameters.legacyFSRS5Baseline.weights,
-            events: dataset.events,
-            cardCount: dataset.cardCount
-        )
-        var priorPerEvent = [Double](repeating: 0.0, count: dataset.events.count)
-        evaluatePerEventLogLosses(weights: prior, dataset: dataset, into: &priorPerEvent)
+        // 构建 24 字节纯标量 HotEvent 数组，供全部前向/反向/验证热路径使用
+        let hotEvents: [HotEvent] = dataset.events.map { ev in
+            HotEvent(
+                elapsedDays: ev.elapsedDays,
+                recalled: ev.recalled,
+                ratingRaw: Int32(ev.ratingRaw),
+                calendarDayKey: Int32(ev.calendarDayKey),
+                isValid: ev.isValidEvaluatedTransition
+            )
+        }
+        let cardRanges = dataset.cardRanges
+        let maxCardLength = dataset.maxCardLength
 
-        // 收集所有有效间隔转移并按 reviewedAt 升序排列
+        var priorPerEvent = [Double](repeating: 0.0, count: hotEvents.count)
+        evaluatePerEventLogLosses(weights: prior, hotEvents: hotEvents, cardRanges: cardRanges, into: &priorPerEvent)
+
+        var baselinePerEvent = [Double](repeating: 0.0, count: hotEvents.count)
+        evaluatePerEventLogLosses(
+            weights: FSRSParameters.legacyFSRS5Baseline.weights,
+            hotEvents: hotEvents,
+            cardRanges: cardRanges,
+            into: &baselinePerEvent
+        )
+
         var validIndices: [Int] = []
-        validIndices.reserveCapacity(dataset.events.count)
+        validIndices.reserveCapacity(hotEvents.count)
         var priorLossSum = 0.0
-        for idx in dataset.events.indices where dataset.events[idx].isValidEvaluatedTransition {
+        var baselineLossSum = 0.0
+        for idx in hotEvents.indices where hotEvents[idx].isValid {
             validIndices.append(idx)
             priorLossSum += priorPerEvent[idx]
+            baselineLossSum += baselinePerEvent[idx]
         }
         let validCount = validIndices.count
         let priorMeanLoss = validCount > 0 ? (priorLossSum / Double(validCount)) : 0.0
+        let baselineMeanLoss = validCount > 0 ? (baselineLossSum / Double(validCount)) : 0.0
 
         // 门控 1：有效间隔转移数 < 400 -> 不拟合，沿用 w^0
         guard validCount >= minimumEvaluatedTransitions else {
@@ -430,7 +463,7 @@ public enum FSRS6Optimizer {
                 evaluatedTransitions: validCount,
                 excludedImplicitTransitions: dataset.excludedImplicitTransitions,
                 validationDistinctDays: 0,
-                baselineFSRS5LogLoss: baselineEval.logLoss,
+                baselineFSRS5LogLoss: baselineMeanLoss,
                 priorFSRS6LogLoss: priorMeanLoss,
                 fittedLogLoss: priorMeanLoss,
                 elapsedMs: elapsedMs,
@@ -458,7 +491,7 @@ public enum FSRS6Optimizer {
         var validationDaySet = Set<Int>()
         for b in 1..<expandingWindowBlockCount {
             for evIdx in blocks[b] {
-                validationDaySet.insert(dataset.events[evIdx].calendarDayKey)
+                validationDaySet.insert(Int(hotEvents[evIdx].calendarDayKey))
             }
         }
         let distinctValidationDays = validationDaySet.count
@@ -470,7 +503,7 @@ public enum FSRS6Optimizer {
                 evaluatedTransitions: validCount,
                 excludedImplicitTransitions: dataset.excludedImplicitTransitions,
                 validationDistinctDays: distinctValidationDays,
-                baselineFSRS5LogLoss: baselineEval.logLoss,
+                baselineFSRS5LogLoss: baselineMeanLoss,
                 priorFSRS6LogLoss: priorMeanLoss,
                 fittedLogLoss: priorMeanLoss,
                 elapsedMs: elapsedMs,
@@ -479,67 +512,87 @@ public enum FSRS6Optimizer {
             )
         }
 
-        // 3. 扩展窗口时序验证：k = 1...4（对应第 2...5 块），用前 k 块拟合，在第 k 块上记录逐条 Delta_i
+        // 3. 4 折扩展窗口时序验证并发执行（k = 1...4 相互完全独立，结果按折序确定性归并）
+        let clampedIters = max(10, min(32, maxIterations))
+        let immutableBlocks = blocks
+        let immutablePrior = priorPerEvent
+        let foldResultsLock = OSAllocatedUnfairLock<[FoldResult]>(
+            initialState: [FoldResult](repeating: FoldResult(), count: expandingWindowBlockCount - 1)
+        )
+
+        DispatchQueue.concurrentPerform(iterations: expandingWindowBlockCount - 1) { foldOffset in
+            let k = foldOffset + 1
+            var trainPrefix: [Int] = []
+            var totalTrain = 0
+            for b in 0..<k { totalTrain += immutableBlocks[b].count }
+            trainPrefix.reserveCapacity(totalTrain)
+            for b in 0..<k { trainPrefix.append(contentsOf: immutableBlocks[b]) }
+
+            var localMask = [Bool](repeating: false, count: hotEvents.count)
+            var localSpans: [CardActiveSpan] = []
+            localSpans.reserveCapacity(cardRanges.count)
+            var localTrace = [BackwardStepTrace](repeating: .zero, count: maxCardLength + 1)
+            var localLosses = [Double](repeating: 0.0, count: hotEvents.count)
+
+            // 仅在各折训练前缀内部做 75%/25% 时序留出选取 lambda（绝对零验证块泄漏）
+            let chosenLam: Double
+            if (k == 2 || k == 4) && trainPrefix.count >= 160 {
+                chosenLam = selectLambdaInsideTrainPrefix(
+                    hotEvents: hotEvents,
+                    cardRanges: cardRanges,
+                    orderedTrainIndices: trainPrefix,
+                    activeMask: &localMask,
+                    cardSpans: &localSpans,
+                    traceScratch: &localTrace,
+                    lossScratch: &localLosses,
+                    learningRate: learningRate
+                )
+            } else {
+                chosenLam = fallbackLambda
+            }
+
+            buildActiveMaskAndSpans(
+                cardRanges: cardRanges,
+                indices: trainPrefix,
+                activeMask: &localMask,
+                cardSpans: &localSpans
+            )
+            let foldWeights = runAnalyticAdam(
+                hotEvents: hotEvents,
+                activeMask: localMask,
+                cardSpans: localSpans,
+                l2Lambda: chosenLam,
+                maxIterations: clampedIters,
+                learningRate: learningRate,
+                traceScratch: &localTrace
+            )
+
+            evaluatePerEventLogLosses(weights: foldWeights, hotEvents: hotEvents, cardRanges: cardRanges, into: &localLosses)
+            var deltas: [(day: Int, delta: Double)] = []
+            deltas.reserveCapacity(immutableBlocks[k].count)
+            for evIdx in immutableBlocks[k] {
+                deltas.append((Int(hotEvents[evIdx].calendarDayKey), localLosses[evIdx] - immutablePrior[evIdx]))
+            }
+
+            foldResultsLock.withLock { box in
+                box[foldOffset] = FoldResult(dayDeltas: deltas, selectedLambda: chosenLam)
+            }
+        }
+
+        let foldResults = foldResultsLock.withLock { $0 }
         var dayDeltaSums: [Int: Double] = [:]
         var dayDeltaCounts: [Int: Int] = [:]
         var totalDeltaSum = 0.0
         var totalDeltaCount = 0
-        var trainPrefixIndices: [Int] = []
-        trainPrefixIndices.reserveCapacity(validCount)
-
-        // 复用单一平铺缓冲，消除迭代内所有内存分配
-        var traceScratch = [BackwardStepTrace](repeating: .zero, count: dataset.maxCardLength + 1)
-        var activeMask = [Bool](repeating: false, count: dataset.events.count)
-        var foldLosses = [Double](repeating: 0.0, count: dataset.events.count)
-        var cardSpans: [CardActiveSpan] = []
-        cardSpans.reserveCapacity(dataset.cardCount)
-
-        let clampedIters = max(10, min(32, maxIterations))
-        var currentLambda = fallbackLambda
-
-        for k in 1..<expandingWindowBlockCount {
-            trainPrefixIndices.append(contentsOf: blocks[k - 1])
-
-            // 仅在训练前缀内部做 75%/25% 时序留出选取 lambda（在 k=2 与 k=4 更新，绝对零验证块泄漏）
-            if (k == 2 || k == 4) && trainPrefixIndices.count >= 160 {
-                currentLambda = selectLambdaInsideTrainPrefix(
-                    dataset: dataset,
-                    orderedTrainIndices: trainPrefixIndices,
-                    activeMask: &activeMask,
-                    cardSpans: &cardSpans,
-                    traceScratch: &traceScratch,
-                    lossScratch: &foldLosses,
-                    learningRate: learningRate
-                )
-            }
-
-            buildActiveMaskAndSpans(
-                dataset: dataset,
-                indices: trainPrefixIndices,
-                activeMask: &activeMask,
-                cardSpans: &cardSpans
-            )
-            let foldWeights = runAnalyticAdam(
-                dataset: dataset,
-                activeMask: activeMask,
-                cardSpans: cardSpans,
-                l2Lambda: currentLambda,
-                maxIterations: clampedIters,
-                learningRate: learningRate,
-                traceScratch: &traceScratch
-            )
-
-            evaluatePerEventLogLosses(weights: foldWeights, dataset: dataset, into: &foldLosses)
-            for evIdx in blocks[k] {
-                let delta = foldLosses[evIdx] - priorPerEvent[evIdx]
-                let dayKey = dataset.events[evIdx].calendarDayKey
+        for result in foldResults {
+            for (dayKey, delta) in result.dayDeltas {
                 dayDeltaSums[dayKey, default: 0.0] += delta
                 dayDeltaCounts[dayKey, default: 0] += 1
                 totalDeltaSum += delta
                 totalDeltaCount += 1
             }
         }
-
+        let finalLambda = foldResults.last?.selectedLambda ?? fallbackLambda
         let cvMeanDelta = totalDeltaCount > 0 ? (totalDeltaSum / Double(totalDeltaCount)) : 0.0
 
         // 4. 合并后 4 块的 Delta_i，按自然日做 Block Bootstrap，仅当 95% CI 上界 < 0 才采纳
@@ -558,7 +611,7 @@ public enum FSRS6Optimizer {
                 evaluatedTransitions: validCount,
                 excludedImplicitTransitions: dataset.excludedImplicitTransitions,
                 validationDistinctDays: distinctValidationDays,
-                baselineFSRS5LogLoss: baselineEval.logLoss,
+                baselineFSRS5LogLoss: baselineMeanLoss,
                 priorFSRS6LogLoss: priorMeanLoss,
                 fittedLogLoss: priorMeanLoss,
                 cvMeanDeltaLogLoss: cvMeanDelta,
@@ -570,24 +623,30 @@ public enum FSRS6Optimizer {
         }
 
         // 5. 通过门控：沿用严格在训练区内选定的 lambda，使用全部可用有效转移重拟合
+        var fullMask = [Bool](repeating: false, count: hotEvents.count)
+        var fullSpans: [CardActiveSpan] = []
+        fullSpans.reserveCapacity(cardRanges.count)
+        var fullTrace = [BackwardStepTrace](repeating: .zero, count: maxCardLength + 1)
+        var finalLosses = [Double](repeating: 0.0, count: hotEvents.count)
+
         buildActiveMaskAndSpans(
-            dataset: dataset,
+            cardRanges: cardRanges,
             indices: validIndices,
-            activeMask: &activeMask,
-            cardSpans: &cardSpans
+            activeMask: &fullMask,
+            cardSpans: &fullSpans
         )
         let finalWeights = runAnalyticAdam(
-            dataset: dataset,
-            activeMask: activeMask,
-            cardSpans: cardSpans,
-            l2Lambda: currentLambda,
+            hotEvents: hotEvents,
+            activeMask: fullMask,
+            cardSpans: fullSpans,
+            l2Lambda: finalLambda,
             maxIterations: clampedIters,
             learningRate: learningRate,
-            traceScratch: &traceScratch
+            traceScratch: &fullTrace
         )
-        evaluatePerEventLogLosses(weights: finalWeights, dataset: dataset, into: &foldLosses)
+        evaluatePerEventLogLosses(weights: finalWeights, hotEvents: hotEvents, cardRanges: cardRanges, into: &finalLosses)
         var finalSum = 0.0
-        for evIdx in validIndices { finalSum += foldLosses[evIdx] }
+        for evIdx in validIndices { finalSum += finalLosses[evIdx] }
         let finalMeanLoss = validCount > 0 ? (finalSum / Double(validCount)) : priorMeanLoss
 
         let adoptFinal = finalMeanLoss < priorMeanLoss - 1e-5
@@ -605,12 +664,12 @@ public enum FSRS6Optimizer {
                 evaluatedTransitions: validCount,
                 excludedImplicitTransitions: dataset.excludedImplicitTransitions,
                 validationDistinctDays: distinctValidationDays,
-                baselineFSRS5LogLoss: baselineEval.logLoss,
+                baselineFSRS5LogLoss: baselineMeanLoss,
                 priorFSRS6LogLoss: priorMeanLoss,
                 fittedLogLoss: finalMeanLoss,
                 cvMeanDeltaLogLoss: cvMeanDelta,
                 bootstrapCIUpperBound: upperBound95,
-                selectedLambda: currentLambda,
+                selectedLambda: finalLambda,
                 elapsedMs: elapsedMs,
                 adoptedPersonalWeights: true,
                 evaluatedTransitionLogIDs: evaluatedLogIDs
@@ -622,12 +681,12 @@ public enum FSRS6Optimizer {
                 evaluatedTransitions: validCount,
                 excludedImplicitTransitions: dataset.excludedImplicitTransitions,
                 validationDistinctDays: distinctValidationDays,
-                baselineFSRS5LogLoss: baselineEval.logLoss,
+                baselineFSRS5LogLoss: baselineMeanLoss,
                 priorFSRS6LogLoss: priorMeanLoss,
                 fittedLogLoss: priorMeanLoss,
                 cvMeanDeltaLogLoss: cvMeanDelta,
                 bootstrapCIUpperBound: upperBound95,
-                selectedLambda: currentLambda,
+                selectedLambda: finalLambda,
                 elapsedMs: elapsedMs,
                 adoptedPersonalWeights: false,
                 evaluatedTransitionLogIDs: evaluatedLogIDs
@@ -652,7 +711,7 @@ public enum FSRS6Optimizer {
 
     private struct BackwardStepTrace {
         var mode: StepMode
-        var ratingRaw: Int
+        var ratingRaw: Int32
         var elapsedDays: Double
         var curS: Double
         var curD: Double
@@ -678,7 +737,7 @@ public enum FSRS6Optimizer {
     }
 
     private static func buildActiveMaskAndSpans(
-        dataset: CompactDataset,
+        cardRanges: [Range<Int>],
         indices: [Int],
         activeMask: inout [Bool],
         cardSpans: inout [CardActiveSpan]
@@ -690,7 +749,7 @@ public enum FSRS6Optimizer {
             for idx in indices { mPtr[idx] = true }
 
             cardSpans.removeAll(keepingCapacity: true)
-            for range in dataset.cardRanges {
+            for range in cardRanges {
                 var lastActive = -1
                 var i = range.upperBound - 1
                 while i > range.lowerBound {
@@ -709,7 +768,8 @@ public enum FSRS6Optimizer {
 
     /// 严格在 `orderedTrainIndices` 内部划分 75%/25% 时序留出选取 `lambda`（零验证集泄漏）。
     private static func selectLambdaInsideTrainPrefix(
-        dataset: CompactDataset,
+        hotEvents: [HotEvent],
+        cardRanges: [Range<Int>],
         orderedTrainIndices: [Int],
         activeMask: inout [Bool],
         cardSpans: inout [CardActiveSpan],
@@ -720,13 +780,13 @@ public enum FSRS6Optimizer {
         let n = orderedTrainIndices.count
         let split = (n * 3) / 4
         let subTrain = Array(orderedTrainIndices[0..<split])
-        buildActiveMaskAndSpans(dataset: dataset, indices: subTrain, activeMask: &activeMask, cardSpans: &cardSpans)
+        buildActiveMaskAndSpans(cardRanges: cardRanges, indices: subTrain, activeMask: &activeMask, cardSpans: &cardSpans)
 
         var bestLam = fallbackLambda
         var bestValLoss = Double.infinity
         for lam in candidateLambdas {
             let candidateW = runAnalyticAdam(
-                dataset: dataset,
+                hotEvents: hotEvents,
                 activeMask: activeMask,
                 cardSpans: cardSpans,
                 l2Lambda: lam,
@@ -734,7 +794,7 @@ public enum FSRS6Optimizer {
                 learningRate: learningRate,
                 traceScratch: &traceScratch
             )
-            evaluatePerEventLogLosses(weights: candidateW, dataset: dataset, into: &lossScratch)
+            evaluatePerEventLogLosses(weights: candidateW, hotEvents: hotEvents, cardRanges: cardRanges, into: &lossScratch)
             var valLoss = 0.0
             for i in split..<n {
                 valLoss += lossScratch[orderedTrainIndices[i]]
@@ -749,7 +809,7 @@ public enum FSRS6Optimizer {
 
     /// 在指定 `activeMask` / `cardSpans` 上最小化 `sum_{active} LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2`。
     private static func runAnalyticAdam(
-        dataset: CompactDataset,
+        hotEvents: [HotEvent],
         activeMask: [Bool],
         cardSpans: [CardActiveSpan],
         l2Lambda: Double,
@@ -771,7 +831,7 @@ public enum FSRS6Optimizer {
         for step in 1...maxIterations {
             let eval = forwardAndAnalyticGrad(
                 weights: w,
-                dataset: dataset,
+                hotEvents: hotEvents,
                 activeMask: activeMask,
                 cardSpans: cardSpans,
                 l2Lambda: l2Lambda,
@@ -819,7 +879,7 @@ public enum FSRS6Optimizer {
     /// 零边界检查指针热路径：精确反向传播求总目标函数与 21 维解析梯度。
     private static func forwardAndAnalyticGrad(
         weights w: [Double],
-        dataset: CompactDataset,
+        hotEvents: [HotEvent],
         activeMask: [Bool],
         cardSpans: [CardActiveSpan],
         l2Lambda: Double,
@@ -850,7 +910,7 @@ public enum FSRS6Optimizer {
         var lossSum = 0.0
         var activeCount = 0
 
-        dataset.events.withUnsafeBufferPointer { evBuf in
+        hotEvents.withUnsafeBufferPointer { evBuf in
             activeMask.withUnsafeBufferPointer { mBuf in
                 cardSpans.withUnsafeBufferPointer { spanBuf in
                     traceScratch.withUnsafeMutableBufferPointer { trBuf in
@@ -1006,7 +1066,7 @@ public enum FSRS6Optimizer {
 
                                     if st.mode == .initial {
                                         if st.curS > 0.05 {
-                                            let initIdx = max(0, min(3, st.ratingRaw - 1))
+                                            let initIdx = max(0, min(3, Int(st.ratingRaw) - 1))
                                             gPtr[initIdx] += adjS
                                         }
                                         if st.curD > 1.0 && st.curD < 10.0 {
@@ -1158,10 +1218,11 @@ public enum FSRS6Optimizer {
 
     private static func evaluatePerEventLogLosses(
         weights w: [Double],
-        dataset: CompactDataset,
+        hotEvents: [HotEvent],
+        cardRanges: [Range<Int>],
         into losses: inout [Double]
     ) {
-        guard !dataset.events.isEmpty else { return }
+        guard !hotEvents.isEmpty else { return }
 
         let w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3]
         let w4 = w[4], w5 = w[5], w6 = w[6], w7 = w[7]
@@ -1175,10 +1236,10 @@ public enum FSRS6Optimizer {
         let d0Easy = min(10.0, max(1.0, w4 - exp(w5 * 3.0) + 1.0))
         let expW8 = exp(w8)
 
-        dataset.events.withUnsafeBufferPointer { evBuf in
+        hotEvents.withUnsafeBufferPointer { evBuf in
             losses.withUnsafeMutableBufferPointer { lBuf in
                 guard let evPtr = evBuf.baseAddress, let lPtr = lBuf.baseAddress else { return }
-                for range in dataset.cardRanges {
+                for range in cardRanges {
                     var s = 0.0
                     var d = 5.0
                     var idx = range.lowerBound
@@ -1201,7 +1262,7 @@ public enum FSRS6Optimizer {
 
                         let t = max(0.0, ev.elapsedDays)
                         let r = pow(1.0 + factor * t / s, decay)
-                        if ev.isValidEvaluatedTransition {
+                        if ev.isValid {
                             let p = min(1.0 - 1e-6, max(1e-6, r))
                             lPtr[idx] = -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
                         } else {
