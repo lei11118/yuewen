@@ -501,48 +501,64 @@ public enum SSPMMCController {
             var rounds = 0
             var lastResidual = Double.infinity
 
-            for round in 1...maxValueIterationRounds {
-                var maxDiff = 0.0
-                for i in 0..<nd {
-                    let rowBase = i * ns
-                    let transRowBase = i * nonTerminalSCount
-                    var j = nonTerminalSCount - 1
-                    while j >= 0 {
-                        let gridIdx = rowBase + j
-                        let tStartIdx = (transRowBase + j) * actionCount
-                        var bestVal = vCap
-                        var bestR = 0.88
+            transitions.withUnsafeBufferPointer { trBuf in
+                valueGrid.withUnsafeMutableBufferPointer { vBuf in
+                    policyGrid.withUnsafeMutableBufferPointer { pBuf in
+                        guard let trPtr = trBuf.baseAddress,
+                              let vPtr = vBuf.baseAddress,
+                              let pPtr = pBuf.baseAddress else { return }
 
-                        for a in 0..<actionCount {
-                            let tr = transitions[tStartIdx + a]
-                            let r = tr.retention
-                            let vOk = tr.okTarget.evaluate(valueGrid)
-                            let vFail = tr.failTarget.evaluate(valueGrid)
-                            let candidateVal = r * (cRecall + vOk) + (1.0 - r) * (cLapse + vFail)
-                            if candidateVal < bestVal {
-                                bestVal = candidateVal
-                                bestR = r
+                        for round in 1...maxValueIterationRounds {
+                            var maxDiff = 0.0
+                            for i in 0..<nd {
+                                let rowBase = i * ns
+                                let transRowBase = i * nonTerminalSCount
+                                var j = nonTerminalSCount - 1
+                                while j >= 0 {
+                                    let gridIdx = rowBase + j
+                                    let tStartIdx = (transRowBase + j) * actionCount
+                                    var bestVal = vCap
+                                    var bestR = 0.88
+
+                                    for a in 0..<actionCount {
+                                        let tr = trPtr[tStartIdx + a]
+                                        let r = tr.retention
+                                        let ok = tr.okTarget
+                                        let vOk = ok.isTerminal
+                                            ? 0.0
+                                            : (ok.w00 * vPtr[ok.idx00] + ok.w01 * vPtr[ok.idx01] + ok.w10 * vPtr[ok.idx10] + ok.w11 * vPtr[ok.idx11])
+                                        let fail = tr.failTarget
+                                        let vFail = fail.isTerminal
+                                            ? 0.0
+                                            : (fail.w00 * vPtr[fail.idx00] + fail.w01 * vPtr[fail.idx01] + fail.w10 * vPtr[fail.idx10] + fail.w11 * vPtr[fail.idx11])
+                                        let candidateVal = r * (cRecall + vOk) + (1.0 - r) * (cLapse + vFail)
+                                        if candidateVal < bestVal {
+                                            bestVal = candidateVal
+                                            bestR = r
+                                        }
+                                    }
+
+                                    if bestVal > vCap {
+                                        bestVal = vCap
+                                    }
+                                    let diff = abs(bestVal - vPtr[gridIdx])
+                                    if diff > maxDiff {
+                                        maxDiff = diff
+                                    }
+                                    vPtr[gridIdx] = bestVal
+                                    pPtr[gridIdx] = bestR
+                                    j -= 1
+                                }
+                            }
+
+                            rounds = round
+                            lastResidual = maxDiff
+                            if maxDiff < convergenceToleranceSeconds {
+                                converged = true
+                                break
                             }
                         }
-
-                        if bestVal > vCap {
-                            bestVal = vCap
-                        }
-                        let diff = abs(bestVal - valueGrid[gridIdx])
-                        if diff > maxDiff {
-                            maxDiff = diff
-                        }
-                        valueGrid[gridIdx] = bestVal
-                        policyGrid[gridIdx] = bestR
-                        j -= 1
                     }
-                }
-
-                rounds = round
-                lastResidual = maxDiff
-                if maxDiff < convergenceToleranceSeconds {
-                    converged = true
-                    break
                 }
             }
 

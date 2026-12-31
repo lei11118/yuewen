@@ -249,6 +249,7 @@ public final class PrototypeWorkspaceModel {
         reading.cancelPendingTasks()
         writing.cancelPendingTasks()
         lookup.cancelPendingTasks()
+        memory.cancelPendingTasks()
         bootstrapTask?.cancel()
         bootstrapTask = nil
         taskBag.cancelAll()

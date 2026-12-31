@@ -82,9 +82,24 @@ public final class MemorySession {
             isBootstrapping = true
             bootstrapFromDefaults()
             isBootstrapping = false
+            scheduleParetoProjectionRefresh()
+            scheduleSSPMMCPolicyTableRefresh()
         }
-        scheduleParetoProjectionRefresh()
-        scheduleSSPMMCPolicyTableRefresh()
+    }
+
+    public func cancelPendingTasks() {
+        vocabFitTaskLock.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+        paretoTaskLock.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+        policyTaskLock.withLock { task in
+            task?.cancel()
+            task = nil
+        }
     }
 
     deinit {

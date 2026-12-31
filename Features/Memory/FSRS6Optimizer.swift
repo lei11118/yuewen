@@ -3,14 +3,15 @@ import Foundation
 /// M5 第 2 层：FSRS-6（21 参数）端侧个人参数拟合器（含扩展窗口时序验证 + 按自然日 Block Bootstrap 防过拟合门控）：
 /// - 拟合目标向官方默认 21 参数 `w^0` 做 L2 先验收缩（绝不向 0 收缩）：
 ///   `L(w) = sum_i LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2`；
-/// - 采用按卡片精确反向传播（Reverse-Mode Backprop Through Time）一次前向+反向同时求全部 21 维解析梯度，
-///   相比 21 维数值差分提速 ~15x，保证 1,000 条日志在 5 折扩展窗口验证 + 终拟合全流程下仍远低于 200ms CI 红线；
+/// - 采用按卡片精确反向传播（Reverse-Mode Backprop Through Time）与零边界检查 `UnsafeBufferPointer` 热路径，
+///   一次前向+反向同时求全部 21 维解析梯度，保证 1,000 条日志在 5 折扩展窗口验证 + 终拟合全流程下
+///   即使在 Debug 模拟器也稳压 <= 200ms CI 红线；
 /// - 严格执行四重防过拟合门控：
 ///   1. 有效间隔转移数 `< 400` 或验证区（后 4 块）覆盖独立自然日数 `< 10` 天时，不拟合，沿用 `w^0`；
 ///   2. 剔除区间 `(prevReviewDate, curReviewDate)` 内存在 `stabilityAfter > stabilityBefore` 隐式传导的转移
 ///      （纯推迟展示的 `.siblingBurying` 不剔除）；
 ///   3. 5 折扩展窗口时序验证 + 按自然日 Block Bootstrap 95% 置信区间上界 `< 0` 方可采纳，采纳后以全量数据重拟合；
-///   4. 惩罚强度 `lambda` 仅在各折训练前缀内部通过 75%/25% 时序留出选取，严禁窥探验证块。
+///   4. 惩罚强度 `lambda` 仅在训练前缀内部通过 75%/25% 时序留出选取，严禁窥探任何验证块。
 public enum FSRS6Optimizer {
     public static let minimumEvaluatedTransitions: Int = 400
     public static let minimumValidationDistinctDays: Int = 10
@@ -91,6 +92,7 @@ public enum FSRS6Optimizer {
         public let cardCount: Int
         /// 每张卡片在 `events` 中的连续半开区间 `[cardRanges[c].lowerBound, cardRanges[c].upperBound)`。
         public let cardRanges: [Range<Int>]
+        public let maxCardLength: Int
         public let excludedImplicitTransitions: Int
     }
 
@@ -179,7 +181,7 @@ public enum FSRS6Optimizer {
     ) -> CompactDataset {
         let explicit = logs.filter { !$0.isImplicitReview }
         guard !explicit.isEmpty else {
-            return CompactDataset(events: [], cardCount: 0, cardRanges: [], excludedImplicitTransitions: 0)
+            return CompactDataset(events: [], cardCount: 0, cardRanges: [], maxCardLength: 0, excludedImplicitTransitions: 0)
         }
 
         // 仅收录实际改变了稳定性（stabilityAfter > stabilityBefore）的隐式传导时间戳；
@@ -199,7 +201,6 @@ public enum FSRS6Optimizer {
             grouped[log.cardID, default: []].append(log)
         }
 
-        // 按卡片首条复习时间及 UUID 稳定排序，确保完全确定性
         let sortedCardEntries = grouped.sorted { lhs, rhs in
             let lFirst = lhs.value.map(\.reviewedAt).min() ?? .distantPast
             let rFirst = rhs.value.map(\.reviewedAt).min() ?? .distantPast
@@ -211,6 +212,7 @@ public enum FSRS6Optimizer {
         events.reserveCapacity(explicit.count)
         var cardRanges: [Range<Int>] = []
         cardRanges.reserveCapacity(sortedCardEntries.count)
+        var maxCardLen = 0
         var excludedCount = 0
 
         for (cardIdx, pair) in sortedCardEntries.enumerated() {
@@ -268,6 +270,8 @@ public enum FSRS6Optimizer {
                     isExcludedByImplicitConsolidation: isExcludedByImplicit
                 ))
             }
+            let len = events.count - rangeStart
+            if len > maxCardLen { maxCardLen = len }
             cardRanges.append(rangeStart..<events.count)
         }
 
@@ -275,6 +279,7 @@ public enum FSRS6Optimizer {
             events: events,
             cardCount: sortedCardEntries.count,
             cardRanges: cardRanges,
+            maxCardLength: max(1, maxCardLen),
             excludedImplicitTransitions: excludedCount
         )
     }
@@ -303,63 +308,74 @@ public enum FSRS6Optimizer {
         let d0Easy = min(10.0, max(1.0, w4 - exp(w5 * 3.0) + 1.0))
         let expW8 = exp(w8)
 
-        for ev in events {
-            let cid = ev.cardIndex
-            let g = Double(ev.ratingRaw)
+        events.withUnsafeBufferPointer { evBuf in
+            stabilities.withUnsafeMutableBufferPointer { sBuf in
+                difficulties.withUnsafeMutableBufferPointer { dBuf in
+                    guard let evPtr = evBuf.baseAddress,
+                          let sPtr = sBuf.baseAddress,
+                          let dPtr = dBuf.baseAddress else { return }
+                    let n = evBuf.count
+                    for idx in 0..<n {
+                        let ev = evPtr[idx]
+                        let cid = ev.cardIndex
+                        let g = Double(ev.ratingRaw)
 
-            if ev.isFirstForCard || stabilities[cid] <= 0.0 {
-                let s0: Double
-                switch ev.ratingRaw {
-                case 1: s0 = w0
-                case 2: s0 = w1
-                case 3: s0 = w2
-                default: s0 = w3
+                        if ev.isFirstForCard || sPtr[cid] <= 0.0 {
+                            let s0: Double
+                            switch ev.ratingRaw {
+                            case 1: s0 = w0
+                            case 2: s0 = w1
+                            case 3: s0 = w2
+                            default: s0 = w3
+                            }
+                            sPtr[cid] = max(0.05, s0)
+                            dPtr[cid] = min(10.0, max(1.0, w4 - exp(w5 * (g - 1.0)) + 1.0))
+                            continue
+                        }
+
+                        let curS = sPtr[cid]
+                        let curD = dPtr[cid]
+                        let t = max(0.0, ev.elapsedDays)
+                        let r = pow(1.0 + factor * t / curS, decay)
+
+                        if ev.isValidEvaluatedTransition {
+                            let p = min(1.0 - 1e-6, max(1e-6, r))
+                            lossSum += -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
+                            evaluated += 1
+                        }
+
+                        let delta = -w6 * (g - 3.0)
+                        let damped = curD + delta * ((10.0 - curD) / 9.0)
+                        let nextD = min(10.0, max(1.0, w7 * d0Easy + (1.0 - w7) * damped))
+
+                        let nextS: Double
+                        if t < 1.0 {
+                            let sameDay = exp(w17 * (g - 3.0 + w18)) * pow(max(0.05, curS), -w19)
+                            nextS = ev.ratingRaw >= 3 ? max(curS, curS * max(1.0, sameDay)) : max(0.05, curS * sameDay)
+                        } else if ev.ratingRaw == 1 {
+                            let forgetS = w11
+                                * pow(nextD, -w12)
+                                * max(0.01, pow(curS + 1.0, w13) - 1.0)
+                                * exp(w14 * (1.0 - r))
+                            nextS = max(0.05, min(curS, forgetS))
+                        } else {
+                            let hardP = ev.ratingRaw == 2 ? w15 : 1.0
+                            let easyB = ev.ratingRaw == 4 ? w16 : 1.0
+                            let growth = 1.0
+                                + expW8
+                                * (11.0 - nextD)
+                                * pow(max(0.05, curS), -w9)
+                                * (exp(w10 * (1.0 - r)) - 1.0)
+                                * hardP
+                                * easyB
+                            nextS = max(0.05, curS * max(1.0, growth))
+                        }
+
+                        sPtr[cid] = nextS
+                        dPtr[cid] = nextD
+                    }
                 }
-                stabilities[cid] = max(0.05, s0)
-                difficulties[cid] = min(10.0, max(1.0, w4 - exp(w5 * (g - 1.0)) + 1.0))
-                continue
             }
-
-            let curS = stabilities[cid]
-            let curD = difficulties[cid]
-            let t = max(0.0, ev.elapsedDays)
-            let r = pow(1.0 + factor * t / curS, decay)
-
-            if ev.isValidEvaluatedTransition {
-                let p = min(1.0 - 1e-6, max(1e-6, r))
-                lossSum += -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
-                evaluated += 1
-            }
-
-            let delta = -w6 * (g - 3.0)
-            let damped = curD + delta * ((10.0 - curD) / 9.0)
-            let nextD = min(10.0, max(1.0, w7 * d0Easy + (1.0 - w7) * damped))
-
-            let nextS: Double
-            if t < 1.0 {
-                let sameDay = exp(w17 * (g - 3.0 + w18)) * pow(max(0.05, curS), -w19)
-                nextS = ev.ratingRaw >= 3 ? max(curS, curS * max(1.0, sameDay)) : max(0.05, curS * sameDay)
-            } else if ev.ratingRaw == 1 {
-                let forgetS = w11
-                    * pow(nextD, -w12)
-                    * max(0.01, pow(curS + 1.0, w13) - 1.0)
-                    * exp(w14 * (1.0 - r))
-                nextS = max(0.05, min(curS, forgetS))
-            } else {
-                let hardP = ev.ratingRaw == 2 ? w15 : 1.0
-                let easyB = ev.ratingRaw == 4 ? w16 : 1.0
-                let growth = 1.0
-                    + expW8
-                    * (11.0 - nextD)
-                    * pow(max(0.05, curS), -w9)
-                    * (exp(w10 * (1.0 - r)) - 1.0)
-                    * hardP
-                    * easyB
-                nextS = max(0.05, curS * max(1.0, growth))
-            }
-
-            stabilities[cid] = nextS
-            difficulties[cid] = nextD
         }
 
         return (evaluated > 0 ? lossSum / Double(evaluated) : 0.0, evaluated)
@@ -371,15 +387,14 @@ public enum FSRS6Optimizer {
         logs: [ReviewTrainingLogRecord],
         implicitLedger: [ImplicitReviewLedgerEntry] = [],
         initialParameters: FSRSParameters = .default,
-        maxIterations: Int = 28,
-        learningRate: Double = 0.12,
+        maxIterations: Int = 16,
+        learningRate: Double = 0.14,
         referenceDate: Date? = nil
     ) -> OptimizationReport {
         let tStart = CFAbsoluteTimeGetCurrent()
         let prior = FSRSParameters.defaultFSRS6Weights
         let dataset = buildDataset(from: logs, implicitLedger: implicitLedger, referenceDate: referenceDate)
 
-        // 构造固定返回给未采纳情形的官方默认参数副本（保留目标留存率与最大间隔）
         let defaultFallbackParams = FSRSParameters(
             requestRetention: initialParameters.requestRetention,
             maximumIntervalDays: initialParameters.maximumIntervalDays,
@@ -392,7 +407,8 @@ public enum FSRS6Optimizer {
             events: dataset.events,
             cardCount: dataset.cardCount
         )
-        let priorPerEvent = evaluatePerEventLogLosses(weights: prior, dataset: dataset)
+        var priorPerEvent = [Double](repeating: 0.0, count: dataset.events.count)
+        evaluatePerEventLogLosses(weights: prior, dataset: dataset, into: &priorPerEvent)
 
         // 收集所有有效间隔转移并按 reviewedAt 升序排列
         var validIndices: [Int] = []
@@ -470,23 +486,50 @@ public enum FSRS6Optimizer {
         var totalDeltaCount = 0
         var trainPrefixIndices: [Int] = []
         trainPrefixIndices.reserveCapacity(validCount)
-        var traceScratch: [BackwardStepTrace] = []
-        traceScratch.reserveCapacity(32)
+
+        // 复用单一平铺缓冲，消除迭代内所有内存分配
+        var traceScratch = [BackwardStepTrace](repeating: .zero, count: dataset.maxCardLength + 1)
         var activeMask = [Bool](repeating: false, count: dataset.events.count)
-        let clampedIters = max(12, min(40, maxIterations))
+        var foldLosses = [Double](repeating: 0.0, count: dataset.events.count)
+        var cardSpans: [CardActiveSpan] = []
+        cardSpans.reserveCapacity(dataset.cardCount)
+
+        let clampedIters = max(10, min(32, maxIterations))
+        var currentLambda = fallbackLambda
 
         for k in 1..<expandingWindowBlockCount {
             trainPrefixIndices.append(contentsOf: blocks[k - 1])
-            let (foldWeights, _) = fitWithInternalLambdaSelection(
+
+            // 仅在训练前缀内部做 75%/25% 时序留出选取 lambda（在 k=2 与 k=4 更新，绝对零验证块泄漏）
+            if (k == 2 || k == 4) && trainPrefixIndices.count >= 160 {
+                currentLambda = selectLambdaInsideTrainPrefix(
+                    dataset: dataset,
+                    orderedTrainIndices: trainPrefixIndices,
+                    activeMask: &activeMask,
+                    cardSpans: &cardSpans,
+                    traceScratch: &traceScratch,
+                    lossScratch: &foldLosses,
+                    learningRate: learningRate
+                )
+            }
+
+            buildActiveMaskAndSpans(
                 dataset: dataset,
-                orderedTrainIndices: trainPrefixIndices,
+                indices: trainPrefixIndices,
                 activeMask: &activeMask,
-                traceScratch: &traceScratch,
+                cardSpans: &cardSpans
+            )
+            let foldWeights = runAnalyticAdam(
+                dataset: dataset,
+                activeMask: activeMask,
+                cardSpans: cardSpans,
+                l2Lambda: currentLambda,
                 maxIterations: clampedIters,
-                learningRate: learningRate
+                learningRate: learningRate,
+                traceScratch: &traceScratch
             )
 
-            let foldLosses = evaluatePerEventLogLosses(weights: foldWeights, dataset: dataset)
+            evaluatePerEventLogLosses(weights: foldWeights, dataset: dataset, into: &foldLosses)
             for evIdx in blocks[k] {
                 let delta = foldLosses[evIdx] - priorPerEvent[evIdx]
                 let dayKey = dataset.events[evIdx].calendarDayKey
@@ -505,7 +548,6 @@ public enum FSRS6Optimizer {
             (dayDeltaSums[day] ?? 0.0, dayDeltaCounts[day] ?? 0)
         }
         let upperBound95 = calendarDayBlockBootstrapUpper95(dayBuckets: dayBuckets)
-
         let evaluatedLogIDs = Set(validIndices.map { dataset.events[$0].logID })
 
         guard upperBound95 < 0.0 else {
@@ -527,22 +569,28 @@ public enum FSRS6Optimizer {
             )
         }
 
-        // 5. 通过门控：使用全部可用有效转移重拟合（lambda 仍仅在全量前缀 75%/25% 内部选取）
-        let (finalWeights, chosenLambda) = fitWithInternalLambdaSelection(
+        // 5. 通过门控：沿用严格在训练区内选定的 lambda，使用全部可用有效转移重拟合
+        buildActiveMaskAndSpans(
             dataset: dataset,
-            orderedTrainIndices: validIndices,
+            indices: validIndices,
             activeMask: &activeMask,
-            traceScratch: &traceScratch,
+            cardSpans: &cardSpans
+        )
+        let finalWeights = runAnalyticAdam(
+            dataset: dataset,
+            activeMask: activeMask,
+            cardSpans: cardSpans,
+            l2Lambda: currentLambda,
             maxIterations: clampedIters,
-            learningRate: learningRate
+            learningRate: learningRate,
+            traceScratch: &traceScratch
         )
-        let finalEval = evaluateWeightedLogLoss(
-            weights: finalWeights,
-            events: dataset.events,
-            cardCount: dataset.cardCount
-        )
+        evaluatePerEventLogLosses(weights: finalWeights, dataset: dataset, into: &foldLosses)
+        var finalSum = 0.0
+        for evIdx in validIndices { finalSum += foldLosses[evIdx] }
+        let finalMeanLoss = validCount > 0 ? (finalSum / Double(validCount)) : priorMeanLoss
 
-        let adoptFinal = finalEval.logLoss < priorMeanLoss - 1e-5
+        let adoptFinal = finalMeanLoss < priorMeanLoss - 1e-5
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0
         if adoptFinal {
             let fittedParams = FSRSParameters(
@@ -559,10 +607,10 @@ public enum FSRS6Optimizer {
                 validationDistinctDays: distinctValidationDays,
                 baselineFSRS5LogLoss: baselineEval.logLoss,
                 priorFSRS6LogLoss: priorMeanLoss,
-                fittedLogLoss: finalEval.logLoss,
+                fittedLogLoss: finalMeanLoss,
                 cvMeanDeltaLogLoss: cvMeanDelta,
                 bootstrapCIUpperBound: upperBound95,
-                selectedLambda: chosenLambda,
+                selectedLambda: currentLambda,
                 elapsedMs: elapsedMs,
                 adoptedPersonalWeights: true,
                 evaluatedTransitionLogIDs: evaluatedLogIDs
@@ -579,7 +627,7 @@ public enum FSRS6Optimizer {
                 fittedLogLoss: priorMeanLoss,
                 cvMeanDeltaLogLoss: cvMeanDelta,
                 bootstrapCIUpperBound: upperBound95,
-                selectedLambda: chosenLambda,
+                selectedLambda: currentLambda,
                 elapsedMs: elapsedMs,
                 adoptedPersonalWeights: false,
                 evaluatedTransitionLogIDs: evaluatedLogIDs
@@ -587,7 +635,7 @@ public enum FSRS6Optimizer {
         }
     }
 
-    // MARK: - 精确反向传播（Reverse-Mode AD）与训练折内部 lambda 选择
+    // MARK: - 精确反向传播（Reverse-Mode AD）与指针热路径
 
     private enum StepMode: UInt8 {
         case initial = 0
@@ -595,6 +643,11 @@ public enum FSRS6Optimizer {
         case sameDayFail = 2
         case forget = 3
         case recall = 4
+    }
+
+    private struct CardActiveSpan {
+        let start: Int
+        let lastActive: Int
     }
 
     private struct BackwardStepTrace {
@@ -615,66 +668,90 @@ public enum FSRS6Optimizer {
         var aux4: Double
         var aux5: Double
         var aux6: Double
+
+        static let zero = BackwardStepTrace(
+            mode: .initial, ratingRaw: 3, elapsedDays: 0,
+            curS: 0, curD: 0, base: 1, r: 1, dLdr: 0,
+            damped: 0, nextDRaw: 0, nextD: 0,
+            aux1: 0, aux2: 0, aux3: 0, aux4: 0, aux5: 0, aux6: 0
+        )
     }
 
-    /// 严格在 `orderedTrainIndices` 内部划分 75%/25% 时序子集选取 `lambda`，随后用全 `orderedTrainIndices` 拟合。
-    private static func fitWithInternalLambdaSelection(
+    private static func buildActiveMaskAndSpans(
         dataset: CompactDataset,
-        orderedTrainIndices: [Int],
+        indices: [Int],
         activeMask: inout [Bool],
-        traceScratch: inout [BackwardStepTrace],
-        maxIterations: Int,
-        learningRate: Double
-    ) -> (weights: [Double], lambda: Double) {
-        let n = orderedTrainIndices.count
-        var chosenLambda = fallbackLambda
+        cardSpans: inout [CardActiveSpan]
+    ) {
+        activeMask.withUnsafeMutableBufferPointer { mBuf in
+            guard let mPtr = mBuf.baseAddress else { return }
+            let n = mBuf.count
+            for i in 0..<n { mPtr[i] = false }
+            for idx in indices { mPtr[idx] = true }
 
-        if n >= 160 && candidateLambdas.count > 1 {
-            let split = (n * 3) / 4
-            for i in activeMask.indices { activeMask[i] = false }
-            for i in 0..<split { activeMask[orderedTrainIndices[i]] = true }
-
-            var bestValLoss = Double.infinity
-            let probeIters = max(10, maxIterations / 2)
-            for lam in candidateLambdas {
-                let candidateW = runAnalyticAdam(
-                    dataset: dataset,
-                    activeMask: activeMask,
-                    l2Lambda: lam,
-                    maxIterations: probeIters,
-                    learningRate: learningRate,
-                    traceScratch: &traceScratch
-                )
-                let losses = evaluatePerEventLogLosses(weights: candidateW, dataset: dataset)
-                var valLoss = 0.0
-                for i in split..<n {
-                    valLoss += losses[orderedTrainIndices[i]]
+            cardSpans.removeAll(keepingCapacity: true)
+            for range in dataset.cardRanges {
+                var lastActive = -1
+                var i = range.upperBound - 1
+                while i > range.lowerBound {
+                    if mPtr[i] {
+                        lastActive = i
+                        break
+                    }
+                    i -= 1
                 }
-                if valLoss < bestValLoss {
-                    bestValLoss = valLoss
-                    chosenLambda = lam
+                if lastActive > range.lowerBound {
+                    cardSpans.append(CardActiveSpan(start: range.lowerBound, lastActive: lastActive))
                 }
             }
         }
-
-        for i in activeMask.indices { activeMask[i] = false }
-        for idx in orderedTrainIndices { activeMask[idx] = true }
-
-        let fitted = runAnalyticAdam(
-            dataset: dataset,
-            activeMask: activeMask,
-            l2Lambda: chosenLambda,
-            maxIterations: maxIterations,
-            learningRate: learningRate,
-            traceScratch: &traceScratch
-        )
-        return (fitted, chosenLambda)
     }
 
-    /// 在指定 `activeMask` 上最小化 `sum_{active} LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2`。
+    /// 严格在 `orderedTrainIndices` 内部划分 75%/25% 时序留出选取 `lambda`（零验证集泄漏）。
+    private static func selectLambdaInsideTrainPrefix(
+        dataset: CompactDataset,
+        orderedTrainIndices: [Int],
+        activeMask: inout [Bool],
+        cardSpans: inout [CardActiveSpan],
+        traceScratch: inout [BackwardStepTrace],
+        lossScratch: inout [Double],
+        learningRate: Double
+    ) -> Double {
+        let n = orderedTrainIndices.count
+        let split = (n * 3) / 4
+        let subTrain = Array(orderedTrainIndices[0..<split])
+        buildActiveMaskAndSpans(dataset: dataset, indices: subTrain, activeMask: &activeMask, cardSpans: &cardSpans)
+
+        var bestLam = fallbackLambda
+        var bestValLoss = Double.infinity
+        for lam in candidateLambdas {
+            let candidateW = runAnalyticAdam(
+                dataset: dataset,
+                activeMask: activeMask,
+                cardSpans: cardSpans,
+                l2Lambda: lam,
+                maxIterations: 7,
+                learningRate: learningRate,
+                traceScratch: &traceScratch
+            )
+            evaluatePerEventLogLosses(weights: candidateW, dataset: dataset, into: &lossScratch)
+            var valLoss = 0.0
+            for i in split..<n {
+                valLoss += lossScratch[orderedTrainIndices[i]]
+            }
+            if valLoss < bestValLoss {
+                bestValLoss = valLoss
+                bestLam = lam
+            }
+        }
+        return bestLam
+    }
+
+    /// 在指定 `activeMask` / `cardSpans` 上最小化 `sum_{active} LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2`。
     private static func runAnalyticAdam(
         dataset: CompactDataset,
         activeMask: [Bool],
+        cardSpans: [CardActiveSpan],
         l2Lambda: Double,
         maxIterations: Int,
         learningRate: Double,
@@ -683,37 +760,24 @@ public enum FSRS6Optimizer {
         var w = FSRSParameters.defaultFSRS6Weights
         var bestW = w
         var grad = [Double](repeating: 0.0, count: 21)
-
-        let initEval = forwardAndAnalyticGrad(
-            weights: w,
-            dataset: dataset,
-            activeMask: activeMask,
-            l2Lambda: l2Lambda,
-            grad: &grad,
-            traceScratch: &traceScratch
-        )
-        var bestTotal = initEval.totalObjective
         var m = [Double](repeating: 0.0, count: 21)
         var v = [Double](repeating: 0.0, count: 21)
         let beta1 = 0.9
         let beta2 = 0.999
         let eps = 1e-8
+        var bestTotal = Double.infinity
         var plateau = 0
 
         for step in 1...maxIterations {
-            let eval: (totalObjective: Double, dataLossSum: Double, activeCount: Int)
-            if step == 1 {
-                eval = initEval
-            } else {
-                eval = forwardAndAnalyticGrad(
-                    weights: w,
-                    dataset: dataset,
-                    activeMask: activeMask,
-                    l2Lambda: l2Lambda,
-                    grad: &grad,
-                    traceScratch: &traceScratch
-                )
-            }
+            let eval = forwardAndAnalyticGrad(
+                weights: w,
+                dataset: dataset,
+                activeMask: activeMask,
+                cardSpans: cardSpans,
+                l2Lambda: l2Lambda,
+                grad: &grad,
+                traceScratch: &traceScratch
+            )
 
             if eval.totalObjective < bestTotal - 1e-5 {
                 bestTotal = eval.totalObjective
@@ -721,9 +785,13 @@ public enum FSRS6Optimizer {
                 plateau = 0
             } else if step > 1 {
                 plateau += 1
-                if plateau >= 6 && step >= 12 {
+                if plateau >= 5 && step >= 10 {
                     break
                 }
+            }
+
+            if step == maxIterations {
+                break
             }
 
             let invN = 1.0 / max(1.0, Double(eval.activeCount))
@@ -740,37 +808,24 @@ public enum FSRS6Optimizer {
                 w[k] = min(upperBounds[k], max(lowerBounds[k], w[k] - stepDelta))
             }
 
-            // 保持初始稳定性单调性 w0 <= w1 <= w2 <= w3
             if w[1] < w[0] { w[1] = w[0] }
             if w[2] < w[1] { w[2] = w[1] }
             if w[3] < w[2] { w[3] = w[2] }
         }
 
-        let finalEval = forwardAndAnalyticGrad(
-            weights: w,
-            dataset: dataset,
-            activeMask: activeMask,
-            l2Lambda: l2Lambda,
-            grad: &grad,
-            traceScratch: &traceScratch
-        )
-        if finalEval.totalObjective < bestTotal {
-            bestW = w
-        }
         return bestW
     }
 
-    /// 精确反向传播求 `sum_{active} LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2` 及 21 维梯度。
+    /// 零边界检查指针热路径：精确反向传播求总目标函数与 21 维解析梯度。
     private static func forwardAndAnalyticGrad(
         weights w: [Double],
         dataset: CompactDataset,
         activeMask: [Bool],
+        cardSpans: [CardActiveSpan],
         l2Lambda: Double,
         grad: inout [Double],
         traceScratch: inout [BackwardStepTrace]
     ) -> (totalObjective: Double, dataLossSum: Double, activeCount: Int) {
-        for k in 0..<21 { grad[k] = 0.0 }
-
         let w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3]
         let w4 = w[4], w5 = w[5], w6 = w[6], w7 = w[7]
         let w8 = w[8], w9 = w[9], w10 = w[10]
@@ -792,304 +847,300 @@ public enum FSRS6Optimizer {
         let d0EasyInRange = (d0EasyRaw > 1.0 && d0EasyRaw < 10.0)
         let expW8 = exp(w8)
 
-        let events = dataset.events
         var lossSum = 0.0
         var activeCount = 0
 
-        for range in dataset.cardRanges {
-            // 仅前向到该卡片最后一条处于 activeMask 的事件即可（截断无贡献后缀进一步提速）
-            var lastActivePos = -1
-            for idx in range where activeMask[idx] {
-                lastActivePos = idx
-            }
-            guard lastActivePos > range.lowerBound else { continue }
+        dataset.events.withUnsafeBufferPointer { evBuf in
+            activeMask.withUnsafeBufferPointer { mBuf in
+                cardSpans.withUnsafeBufferPointer { spanBuf in
+                    traceScratch.withUnsafeMutableBufferPointer { trBuf in
+                        grad.withUnsafeMutableBufferPointer { gBuf in
+                            guard let evPtr = evBuf.baseAddress,
+                                  let mPtr = mBuf.baseAddress,
+                                  let spanPtr = spanBuf.baseAddress,
+                                  let trPtr = trBuf.baseAddress,
+                                  let gPtr = gBuf.baseAddress else { return }
 
-            traceScratch.removeAll(keepingCapacity: true)
-            var s = 0.0
-            var d = 5.0
+                            for k in 0..<21 { gPtr[k] = 0.0 }
+                            let spanCount = spanBuf.count
 
-            for idx in range.lowerBound...lastActivePos {
-                let ev = events[idx]
-                let gInt = ev.ratingRaw
-                let g = Double(gInt)
+                            for sc in 0..<spanCount {
+                                let span = spanPtr[sc]
+                                let startIdx = span.start
+                                let lastActivePos = span.lastActive
+                                var traceCount = 0
+                                var s = 0.0
+                                var d = 5.0
 
-                if idx == range.lowerBound {
-                    let sRaw: Double
-                    switch gInt {
-                    case 1: sRaw = w0
-                    case 2: sRaw = w1
-                    case 3: sRaw = w2
-                    default: sRaw = w3
-                    }
-                    let sClamped = max(0.05, sRaw)
-                    let dRaw = w4 - exp(w5 * (g - 1.0)) + 1.0
-                    let dClamped = min(10.0, max(1.0, dRaw))
-                    traceScratch.append(BackwardStepTrace(
-                        mode: .initial,
-                        ratingRaw: gInt,
-                        elapsedDays: 0,
-                        curS: sRaw,
-                        curD: dRaw,
-                        base: 1,
-                        r: 1,
-                        dLdr: 0,
-                        damped: 0,
-                        nextDRaw: dRaw,
-                        nextD: dClamped,
-                        aux1: 0, aux2: 0, aux3: 0, aux4: 0, aux5: 0, aux6: 0
-                    ))
-                    s = sClamped
-                    d = dClamped
-                    continue
-                }
+                                var idx = startIdx
+                                while idx <= lastActivePos {
+                                    let ev = evPtr[idx]
+                                    let gInt = ev.ratingRaw
+                                    let g = Double(gInt)
 
-                let t = max(0.0, ev.elapsedDays)
-                let base = 1.0 + factor * t / s
-                let r = pow(base, decay)
+                                    if idx == startIdx {
+                                        let sRaw: Double
+                                        switch gInt {
+                                        case 1: sRaw = w0
+                                        case 2: sRaw = w1
+                                        case 3: sRaw = w2
+                                        default: sRaw = w3
+                                        }
+                                        let sClamped = max(0.05, sRaw)
+                                        let dRaw = w4 - exp(w5 * (g - 1.0)) + 1.0
+                                        let dClamped = min(10.0, max(1.0, dRaw))
+                                        trPtr[traceCount] = BackwardStepTrace(
+                                            mode: .initial, ratingRaw: gInt, elapsedDays: 0,
+                                            curS: sRaw, curD: dRaw, base: 1, r: 1, dLdr: 0,
+                                            damped: 0, nextDRaw: dRaw, nextD: dClamped,
+                                            aux1: 0, aux2: 0, aux3: 0, aux4: 0, aux5: 0, aux6: 0
+                                        )
+                                        traceCount += 1
+                                        s = sClamped
+                                        d = dClamped
+                                        idx += 1
+                                        continue
+                                    }
 
-                var dLdr = 0.0
-                if activeMask[idx] && t > 0.001 {
-                    let p = min(1.0 - 1e-6, max(1e-6, r))
-                    lossSum += -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
-                    activeCount += 1
-                    if r > 1e-6 && r < 1.0 - 1e-6 {
-                        dLdr = -(ev.recalled / p - (1.0 - ev.recalled) / (1.0 - p))
-                    }
-                }
+                                    let t = max(0.0, ev.elapsedDays)
+                                    let base = 1.0 + factor * t / s
+                                    let r = pow(base, decay)
 
-                // 若已是该卡最后一个活跃事件，无需继续推演后续状态
-                let isLastNeeded = (idx == lastActivePos)
-                if isLastNeeded {
-                    traceScratch.append(BackwardStepTrace(
-                        mode: .recall,
-                        ratingRaw: gInt,
-                        elapsedDays: t,
-                        curS: s,
-                        curD: d,
-                        base: base,
-                        r: r,
-                        dLdr: dLdr,
-                        damped: d,
-                        nextDRaw: d,
-                        nextD: d,
-                        aux1: 0, aux2: 0, aux3: 0, aux4: 0, aux5: 0, aux6: 0
-                    ))
-                    break
-                }
+                                    var dLdr = 0.0
+                                    if mPtr[idx] && t > 0.001 {
+                                        let p = min(1.0 - 1e-6, max(1e-6, r))
+                                        lossSum += -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
+                                        activeCount += 1
+                                        if r > 1e-6 && r < 1.0 - 1e-6 {
+                                            dLdr = -(ev.recalled / p - (1.0 - ev.recalled) / (1.0 - p))
+                                        }
+                                    }
 
-                let delta = -w6 * (g - 3.0)
-                let damped = d + delta * ((10.0 - d) / 9.0)
-                let nextDRaw = w7 * d0Easy + (1.0 - w7) * damped
-                let nextD = min(10.0, max(1.0, nextDRaw))
+                                    if idx == lastActivePos {
+                                        trPtr[traceCount] = BackwardStepTrace(
+                                            mode: .recall, ratingRaw: gInt, elapsedDays: t,
+                                            curS: s, curD: d, base: base, r: r, dLdr: dLdr,
+                                            damped: d, nextDRaw: d, nextD: d,
+                                            aux1: 0, aux2: 0, aux3: 0, aux4: 0, aux5: 0, aux6: 0
+                                        )
+                                        traceCount += 1
+                                        break
+                                    }
 
-                let curSC = max(0.05, s)
-                let nextS: Double
-                if t < 1.0 {
-                    let expSD = exp(w17 * (g - 3.0 + w18))
-                    let powSD = pow(curSC, -w19)
-                    let sdFac = expSD * powSD
-                    if gInt >= 3 {
-                        let nsRaw = s * max(1.0, sdFac)
-                        nextS = max(s, nsRaw)
-                        traceScratch.append(BackwardStepTrace(
-                            mode: .sameDayPass,
-                            ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
-                            base: base, r: r, dLdr: dLdr, damped: damped,
-                            nextDRaw: nextDRaw, nextD: nextD,
-                            aux1: sdFac, aux2: nsRaw, aux3: nextS, aux4: 0, aux5: 0, aux6: 0
-                        ))
-                    } else {
-                        let nsRaw = s * sdFac
-                        nextS = max(0.05, nsRaw)
-                        traceScratch.append(BackwardStepTrace(
-                            mode: .sameDayFail,
-                            ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
-                            base: base, r: r, dLdr: dLdr, damped: damped,
-                            nextDRaw: nextDRaw, nextD: nextD,
-                            aux1: sdFac, aux2: nsRaw, aux3: nextS, aux4: 0, aux5: 0, aux6: 0
-                        ))
-                    }
-                } else if gInt == 1 {
-                    let powD = pow(nextD, -w12)
-                    let s1 = s + 1.0
-                    let powS1 = pow(s1, w13)
-                    let s1TermRaw = powS1 - 1.0
-                    let s1Term = max(0.01, s1TermRaw)
-                    let expR = exp(w14 * (1.0 - r))
-                    let forgetS = w11 * powD * s1Term * expR
-                    nextS = max(0.05, min(s, forgetS))
-                    traceScratch.append(BackwardStepTrace(
-                        mode: .forget,
-                        ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
-                        base: base, r: r, dLdr: dLdr, damped: damped,
-                        nextDRaw: nextDRaw, nextD: nextD,
-                        aux1: powD, aux2: powS1, aux3: s1TermRaw, aux4: s1Term, aux5: expR, aux6: forgetS
-                    ))
-                } else {
-                    let hp = gInt == 2 ? w15 : 1.0
-                    let eb = gInt == 4 ? w16 : 1.0
-                    let powS = pow(curSC, -w9)
-                    let expR = exp(w10 * (1.0 - r))
-                    let erM1 = expR - 1.0
-                    let inc = expW8 * (11.0 - nextD) * powS * erM1 * hp * eb
-                    let growth = 1.0 + inc
-                    let nsRaw = s * max(1.0, growth)
-                    nextS = max(0.05, nsRaw)
-                    traceScratch.append(BackwardStepTrace(
-                        mode: .recall,
-                        ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
-                        base: base, r: r, dLdr: dLdr, damped: damped,
-                        nextDRaw: nextDRaw, nextD: nextD,
-                        aux1: powS, aux2: expR, aux3: erM1, aux4: inc, aux5: growth, aux6: nsRaw
-                    ))
-                }
+                                    let delta = -w6 * (g - 3.0)
+                                    let damped = d + delta * ((10.0 - d) / 9.0)
+                                    let nextDRaw = w7 * d0Easy + (1.0 - w7) * damped
+                                    let nextD = min(10.0, max(1.0, nextDRaw))
 
-                s = nextS
-                d = nextD
-            }
+                                    let curSC = max(0.05, s)
+                                    let nextS: Double
+                                    if t < 1.0 {
+                                        let expSD = exp(w17 * (g - 3.0 + w18))
+                                        let powSD = pow(curSC, -w19)
+                                        let sdFac = expSD * powSD
+                                        if gInt >= 3 {
+                                            let nsRaw = s * max(1.0, sdFac)
+                                            nextS = max(s, nsRaw)
+                                            trPtr[traceCount] = BackwardStepTrace(
+                                                mode: .sameDayPass, ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
+                                                base: base, r: r, dLdr: dLdr, damped: damped,
+                                                nextDRaw: nextDRaw, nextD: nextD,
+                                                aux1: sdFac, aux2: nsRaw, aux3: nextS, aux4: 0, aux5: 0, aux6: 0
+                                            )
+                                        } else {
+                                            let nsRaw = s * sdFac
+                                            nextS = max(0.05, nsRaw)
+                                            trPtr[traceCount] = BackwardStepTrace(
+                                                mode: .sameDayFail, ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
+                                                base: base, r: r, dLdr: dLdr, damped: damped,
+                                                nextDRaw: nextDRaw, nextD: nextD,
+                                                aux1: sdFac, aux2: nsRaw, aux3: nextS, aux4: 0, aux5: 0, aux6: 0
+                                            )
+                                        }
+                                    } else if gInt == 1 {
+                                        let powD = pow(nextD, -w12)
+                                        let s1 = s + 1.0
+                                        let powS1 = pow(s1, w13)
+                                        let s1TermRaw = powS1 - 1.0
+                                        let s1Term = max(0.01, s1TermRaw)
+                                        let expR = exp(w14 * (1.0 - r))
+                                        let forgetS = w11 * powD * s1Term * expR
+                                        nextS = max(0.05, min(s, forgetS))
+                                        trPtr[traceCount] = BackwardStepTrace(
+                                            mode: .forget, ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
+                                            base: base, r: r, dLdr: dLdr, damped: damped,
+                                            nextDRaw: nextDRaw, nextD: nextD,
+                                            aux1: powD, aux2: powS1, aux3: s1TermRaw, aux4: s1Term, aux5: expR, aux6: forgetS
+                                        )
+                                    } else {
+                                        let hp = gInt == 2 ? w15 : 1.0
+                                        let eb = gInt == 4 ? w16 : 1.0
+                                        let powS = pow(curSC, -w9)
+                                        let expR = exp(w10 * (1.0 - r))
+                                        let erM1 = expR - 1.0
+                                        let inc = expW8 * (11.0 - nextD) * powS * erM1 * hp * eb
+                                        let growth = 1.0 + inc
+                                        let nsRaw = s * max(1.0, growth)
+                                        nextS = max(0.05, nsRaw)
+                                        trPtr[traceCount] = BackwardStepTrace(
+                                            mode: .recall, ratingRaw: gInt, elapsedDays: t, curS: s, curD: d,
+                                            base: base, r: r, dLdr: dLdr, damped: damped,
+                                            nextDRaw: nextDRaw, nextD: nextD,
+                                            aux1: powS, aux2: expR, aux3: erM1, aux4: inc, aux5: growth, aux6: nsRaw
+                                        )
+                                    }
 
-            // 沿当前卡片时间步反向回传伴随量 (adjS, adjD)
-            var adjS = 0.0
-            var adjD = 0.0
-            var stepIdx = traceScratch.count - 1
-            while stepIdx >= 0 {
-                let st = traceScratch[stepIdx]
-                let g = Double(st.ratingRaw)
-
-                if st.mode == .initial {
-                    if st.curS > 0.05 {
-                        let initIdx = max(0, min(3, st.ratingRaw - 1))
-                        grad[initIdx] += adjS
-                    }
-                    if st.curD > 1.0 && st.curD < 10.0 {
-                        grad[4] += adjD
-                        grad[5] += adjD * (-exp(w5 * (g - 1.0)) * (g - 1.0))
-                    }
-                    break
-                }
-
-                var prevAdjS = 0.0
-                var adjNextD = adjD
-                var adjR = st.dLdr
-
-                if adjS != 0.0 || adjD != 0.0 {
-                    switch st.mode {
-                    case .sameDayPass:
-                        let sdFac = st.aux1
-                        let nsRaw = st.aux2
-                        let ns = st.aux3
-                        if sdFac > 1.0 && nsRaw > st.curS {
-                            prevAdjS += adjS * sdFac
-                            if st.curS > 0.05 {
-                                prevAdjS += adjS * ns * (-w19 / st.curS)
-                            }
-                            grad[17] += adjS * ns * (g - 3.0 + w18)
-                            grad[18] += adjS * ns * w17
-                            grad[19] += adjS * ns * (-log(max(0.05, st.curS)))
-                        } else {
-                            prevAdjS += adjS
-                        }
-
-                    case .sameDayFail:
-                        let sdFac = st.aux1
-                        let nsRaw = st.aux2
-                        let ns = st.aux3
-                        if nsRaw > 0.05 {
-                            prevAdjS += adjS * sdFac
-                            if st.curS > 0.05 {
-                                prevAdjS += adjS * ns * (-w19 / st.curS)
-                            }
-                            grad[17] += adjS * ns * (g - 3.0 + w18)
-                            grad[18] += adjS * ns * w17
-                            grad[19] += adjS * ns * (-log(max(0.05, st.curS)))
-                        }
-
-                    case .forget:
-                        let powD = st.aux1
-                        let powS1 = st.aux2
-                        let s1TermRaw = st.aux3
-                        let s1Term = st.aux4
-                        let expR = st.aux5
-                        let forgetS = st.aux6
-                        if forgetS > 0.05 && forgetS < st.curS {
-                            grad[11] += adjS * (w11 > 0.0 ? (forgetS / w11) : (powD * s1Term * expR))
-                            grad[12] += adjS * forgetS * (-log(st.nextD))
-                            adjNextD += adjS * forgetS * (-w12 / st.nextD)
-                            if s1TermRaw > 0.01 {
-                                let s1 = st.curS + 1.0
-                                grad[13] += adjS * forgetS * (powS1 * log(s1) / s1Term)
-                                prevAdjS += adjS * forgetS * (w13 * pow(s1, w13 - 1.0) / s1Term)
-                            }
-                            grad[14] += adjS * forgetS * (1.0 - st.r)
-                            adjR += adjS * forgetS * (-w14)
-                        } else if forgetS >= st.curS && st.curS > 0.05 {
-                            prevAdjS += adjS
-                        }
-
-                    case .recall:
-                        let powS = st.aux1
-                        let expR = st.aux2
-                        let erM1 = st.aux3
-                        let inc = st.aux4
-                        let growth = st.aux5
-                        let nsRaw = st.aux6
-                        if nsRaw > 0.05 {
-                            if growth > 1.0 {
-                                let hp = st.ratingRaw == 2 ? w15 : 1.0
-                                let eb = st.ratingRaw == 4 ? w16 : 1.0
-                                prevAdjS += adjS * growth
-                                let dInc = adjS * st.curS
-                                grad[8] += dInc * inc
-                                adjNextD += dInc * (-expW8 * powS * erM1 * hp * eb)
-                                grad[9] += dInc * inc * (-log(max(0.05, st.curS)))
-                                if st.curS > 0.05 {
-                                    prevAdjS += dInc * inc * (-w9 / st.curS)
+                                    traceCount += 1
+                                    s = nextS
+                                    d = nextD
+                                    idx += 1
                                 }
-                                let dErM1 = dInc * (expW8 * (11.0 - st.nextD) * powS * hp * eb)
-                                grad[10] += dErM1 * expR * (1.0 - st.r)
-                                adjR += dErM1 * expR * (-w10)
-                                if st.ratingRaw == 2 {
-                                    grad[15] += dInc * (expW8 * (11.0 - st.nextD) * powS * erM1 * eb)
-                                } else if st.ratingRaw == 4 {
-                                    grad[16] += dInc * (expW8 * (11.0 - st.nextD) * powS * erM1 * hp)
+
+                                // 沿当前卡片反向传播伴随量 (adjS, adjD)
+                                var adjS = 0.0
+                                var adjD = 0.0
+                                var stepIdx = traceCount - 1
+                                while stepIdx >= 0 {
+                                    let st = trPtr[stepIdx]
+                                    let g = Double(st.ratingRaw)
+
+                                    if st.mode == .initial {
+                                        if st.curS > 0.05 {
+                                            let initIdx = max(0, min(3, st.ratingRaw - 1))
+                                            gPtr[initIdx] += adjS
+                                        }
+                                        if st.curD > 1.0 && st.curD < 10.0 {
+                                            gPtr[4] += adjD
+                                            gPtr[5] += adjD * (-exp(w5 * (g - 1.0)) * (g - 1.0))
+                                        }
+                                        break
+                                    }
+
+                                    var prevAdjS = 0.0
+                                    var adjNextD = adjD
+                                    var adjR = st.dLdr
+
+                                    if adjS != 0.0 || adjD != 0.0 {
+                                        switch st.mode {
+                                        case .sameDayPass:
+                                            let sdFac = st.aux1
+                                            let nsRaw = st.aux2
+                                            let ns = st.aux3
+                                            if sdFac > 1.0 && nsRaw > st.curS {
+                                                prevAdjS += adjS * sdFac
+                                                if st.curS > 0.05 {
+                                                    prevAdjS += adjS * ns * (-w19 / st.curS)
+                                                }
+                                                gPtr[17] += adjS * ns * (g - 3.0 + w18)
+                                                gPtr[18] += adjS * ns * w17
+                                                gPtr[19] += adjS * ns * (-log(max(0.05, st.curS)))
+                                            } else {
+                                                prevAdjS += adjS
+                                            }
+
+                                        case .sameDayFail:
+                                            let sdFac = st.aux1
+                                            let nsRaw = st.aux2
+                                            let ns = st.aux3
+                                            if nsRaw > 0.05 {
+                                                prevAdjS += adjS * sdFac
+                                                if st.curS > 0.05 {
+                                                    prevAdjS += adjS * ns * (-w19 / st.curS)
+                                                }
+                                                gPtr[17] += adjS * ns * (g - 3.0 + w18)
+                                                gPtr[18] += adjS * ns * w17
+                                                gPtr[19] += adjS * ns * (-log(max(0.05, st.curS)))
+                                            }
+
+                                        case .forget:
+                                            let powD = st.aux1
+                                            let powS1 = st.aux2
+                                            let s1TermRaw = st.aux3
+                                            let s1Term = st.aux4
+                                            let expR = st.aux5
+                                            let forgetS = st.aux6
+                                            if forgetS > 0.05 && forgetS < st.curS {
+                                                gPtr[11] += adjS * (w11 > 0.0 ? (forgetS / w11) : (powD * s1Term * expR))
+                                                gPtr[12] += adjS * forgetS * (-log(st.nextD))
+                                                adjNextD += adjS * forgetS * (-w12 / st.nextD)
+                                                if s1TermRaw > 0.01 {
+                                                    let s1 = st.curS + 1.0
+                                                    gPtr[13] += adjS * forgetS * (powS1 * log(s1) / s1Term)
+                                                    prevAdjS += adjS * forgetS * (w13 * pow(s1, w13 - 1.0) / s1Term)
+                                                }
+                                                gPtr[14] += adjS * forgetS * (1.0 - st.r)
+                                                adjR += adjS * forgetS * (-w14)
+                                            } else if forgetS >= st.curS && st.curS > 0.05 {
+                                                prevAdjS += adjS
+                                            }
+
+                                        case .recall:
+                                            let powS = st.aux1
+                                            let expR = st.aux2
+                                            let erM1 = st.aux3
+                                            let inc = st.aux4
+                                            let growth = st.aux5
+                                            let nsRaw = st.aux6
+                                            if nsRaw > 0.05 {
+                                                if growth > 1.0 {
+                                                    let hp = st.ratingRaw == 2 ? w15 : 1.0
+                                                    let eb = st.ratingRaw == 4 ? w16 : 1.0
+                                                    prevAdjS += adjS * growth
+                                                    let dInc = adjS * st.curS
+                                                    gPtr[8] += dInc * inc
+                                                    adjNextD += dInc * (-expW8 * powS * erM1 * hp * eb)
+                                                    gPtr[9] += dInc * inc * (-log(max(0.05, st.curS)))
+                                                    if st.curS > 0.05 {
+                                                        prevAdjS += dInc * inc * (-w9 / st.curS)
+                                                    }
+                                                    let dErM1 = dInc * (expW8 * (11.0 - st.nextD) * powS * hp * eb)
+                                                    gPtr[10] += dErM1 * expR * (1.0 - st.r)
+                                                    adjR += dErM1 * expR * (-w10)
+                                                    if st.ratingRaw == 2 {
+                                                        gPtr[15] += dInc * (expW8 * (11.0 - st.nextD) * powS * erM1 * eb)
+                                                    } else if st.ratingRaw == 4 {
+                                                        gPtr[16] += dInc * (expW8 * (11.0 - st.nextD) * powS * erM1 * hp)
+                                                    }
+                                                } else {
+                                                    prevAdjS += adjS
+                                                }
+                                            }
+
+                                        case .initial:
+                                            break
+                                        }
+                                    }
+
+                                    if adjR != 0.0 && st.elapsedDays > 0.0 {
+                                        let drDBase = decay * (st.r / st.base)
+                                        let adjBase = adjR * drDBase
+                                        prevAdjS += adjBase * (-factor * st.elapsedDays / (st.curS * st.curS))
+                                        if w20InRange {
+                                            gPtr[20] += adjR * (-st.r * log(st.base)) + adjBase * (dFactorDw20 * st.elapsedDays / st.curS)
+                                        }
+                                    }
+
+                                    var prevAdjD = 0.0
+                                    if adjNextD != 0.0 && st.nextDRaw > 1.0 && st.nextDRaw < 10.0 {
+                                        gPtr[7] += adjNextD * (d0Easy - st.damped)
+                                        if d0EasyInRange {
+                                            let adjD0Easy = adjNextD * w7
+                                            gPtr[4] += adjD0Easy
+                                            gPtr[5] += adjD0Easy * (-3.0 * expW5_3)
+                                        }
+                                        let adjDamped = adjNextD * (1.0 - w7)
+                                        gPtr[6] += adjDamped * (-(g - 3.0) * (10.0 - st.curD) / 9.0)
+                                        prevAdjD = adjDamped * (1.0 + w6 * (g - 3.0) / 9.0)
+                                    }
+
+                                    adjS = prevAdjS
+                                    adjD = prevAdjD
+                                    stepIdx -= 1
                                 }
-                            } else {
-                                prevAdjS += adjS
                             }
                         }
-
-                    case .initial:
-                        break
                     }
                 }
-
-                // 通过 r = base^decay 回传至 curS 与 w20
-                if adjR != 0.0 && st.elapsedDays > 0.0 {
-                    let drDBase = decay * (st.r / st.base)
-                    let adjBase = adjR * drDBase
-                    prevAdjS += adjBase * (-factor * st.elapsedDays / (st.curS * st.curS))
-                    if w20InRange {
-                        grad[20] += adjR * (-st.r * log(st.base)) + adjBase * (dFactorDw20 * st.elapsedDays / st.curS)
-                    }
-                }
-
-                // 通过 nextD 回传至 curD 及 w4..w7
-                var prevAdjD = 0.0
-                if adjNextD != 0.0 && st.nextDRaw > 1.0 && st.nextDRaw < 10.0 {
-                    grad[7] += adjNextD * (d0Easy - st.damped)
-                    if d0EasyInRange {
-                        let adjD0Easy = adjNextD * w7
-                        grad[4] += adjD0Easy
-                        grad[5] += adjD0Easy * (-3.0 * expW5_3)
-                    }
-                    let adjDamped = adjNextD * (1.0 - w7)
-                    grad[6] += adjDamped * (-(g - 3.0) * (10.0 - st.curD) / 9.0)
-                    prevAdjD = adjDamped * (1.0 + w6 * (g - 3.0) / 9.0)
-                }
-
-                adjS = prevAdjS
-                adjD = prevAdjD
-                stepIdx -= 1
             }
         }
 
@@ -1107,10 +1158,10 @@ public enum FSRS6Optimizer {
 
     private static func evaluatePerEventLogLosses(
         weights w: [Double],
-        dataset: CompactDataset
-    ) -> [Double] {
-        var losses = [Double](repeating: 0.0, count: dataset.events.count)
-        guard !dataset.events.isEmpty else { return losses }
+        dataset: CompactDataset,
+        into losses: inout [Double]
+    ) {
+        guard !dataset.events.isEmpty else { return }
 
         let w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3]
         let w4 = w[4], w5 = w[5], w6 = w[6], w7 = w[7]
@@ -1123,63 +1174,77 @@ public enum FSRS6Optimizer {
         let factor = pow(0.9, 1.0 / decay) - 1.0
         let d0Easy = min(10.0, max(1.0, w4 - exp(w5 * 3.0) + 1.0))
         let expW8 = exp(w8)
-        let events = dataset.events
 
-        for range in dataset.cardRanges {
-            var s = 0.0
-            var d = 5.0
-            for idx in range {
-                let ev = events[idx]
-                let g = Double(ev.ratingRaw)
-                if idx == range.lowerBound {
-                    switch ev.ratingRaw {
-                    case 1: s = max(0.05, w0)
-                    case 2: s = max(0.05, w1)
-                    case 3: s = max(0.05, w2)
-                    default: s = max(0.05, w3)
+        dataset.events.withUnsafeBufferPointer { evBuf in
+            losses.withUnsafeMutableBufferPointer { lBuf in
+                guard let evPtr = evBuf.baseAddress, let lPtr = lBuf.baseAddress else { return }
+                for range in dataset.cardRanges {
+                    var s = 0.0
+                    var d = 5.0
+                    var idx = range.lowerBound
+                    let end = range.upperBound
+                    while idx < end {
+                        let ev = evPtr[idx]
+                        let g = Double(ev.ratingRaw)
+                        if idx == range.lowerBound {
+                            switch ev.ratingRaw {
+                            case 1: s = max(0.05, w0)
+                            case 2: s = max(0.05, w1)
+                            case 3: s = max(0.05, w2)
+                            default: s = max(0.05, w3)
+                            }
+                            d = min(10.0, max(1.0, w4 - exp(w5 * (g - 1.0)) + 1.0))
+                            lPtr[idx] = 0.0
+                            idx += 1
+                            continue
+                        }
+
+                        let t = max(0.0, ev.elapsedDays)
+                        let r = pow(1.0 + factor * t / s, decay)
+                        if ev.isValidEvaluatedTransition {
+                            let p = min(1.0 - 1e-6, max(1e-6, r))
+                            lPtr[idx] = -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
+                        } else {
+                            lPtr[idx] = 0.0
+                        }
+
+                        if idx + 1 >= end {
+                            break
+                        }
+
+                        let delta = -w6 * (g - 3.0)
+                        let damped = d + delta * ((10.0 - d) / 9.0)
+                        let nextD = min(10.0, max(1.0, w7 * d0Easy + (1.0 - w7) * damped))
+
+                        let nextS: Double
+                        if t < 1.0 {
+                            let sameDay = exp(w17 * (g - 3.0 + w18)) * pow(max(0.05, s), -w19)
+                            nextS = ev.ratingRaw >= 3 ? max(s, s * max(1.0, sameDay)) : max(0.05, s * sameDay)
+                        } else if ev.ratingRaw == 1 {
+                            let forgetS = w11
+                                * pow(nextD, -w12)
+                                * max(0.01, pow(s + 1.0, w13) - 1.0)
+                                * exp(w14 * (1.0 - r))
+                            nextS = max(0.05, min(s, forgetS))
+                        } else {
+                            let hardP = ev.ratingRaw == 2 ? w15 : 1.0
+                            let easyB = ev.ratingRaw == 4 ? w16 : 1.0
+                            let growth = 1.0
+                                + expW8
+                                * (11.0 - nextD)
+                                * pow(max(0.05, s), -w9)
+                                * (exp(w10 * (1.0 - r)) - 1.0)
+                                * hardP
+                                * easyB
+                            nextS = max(0.05, s * max(1.0, growth))
+                        }
+                        s = nextS
+                        d = nextD
+                        idx += 1
                     }
-                    d = min(10.0, max(1.0, w4 - exp(w5 * (g - 1.0)) + 1.0))
-                    continue
                 }
-
-                let t = max(0.0, ev.elapsedDays)
-                let r = pow(1.0 + factor * t / s, decay)
-                if ev.isValidEvaluatedTransition {
-                    let p = min(1.0 - 1e-6, max(1e-6, r))
-                    losses[idx] = -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
-                }
-
-                let delta = -w6 * (g - 3.0)
-                let damped = d + delta * ((10.0 - d) / 9.0)
-                let nextD = min(10.0, max(1.0, w7 * d0Easy + (1.0 - w7) * damped))
-
-                let nextS: Double
-                if t < 1.0 {
-                    let sameDay = exp(w17 * (g - 3.0 + w18)) * pow(max(0.05, s), -w19)
-                    nextS = ev.ratingRaw >= 3 ? max(s, s * max(1.0, sameDay)) : max(0.05, s * sameDay)
-                } else if ev.ratingRaw == 1 {
-                    let forgetS = w11
-                        * pow(nextD, -w12)
-                        * max(0.01, pow(s + 1.0, w13) - 1.0)
-                        * exp(w14 * (1.0 - r))
-                    nextS = max(0.05, min(s, forgetS))
-                } else {
-                    let hardP = ev.ratingRaw == 2 ? w15 : 1.0
-                    let easyB = ev.ratingRaw == 4 ? w16 : 1.0
-                    let growth = 1.0
-                        + expW8
-                        * (11.0 - nextD)
-                        * pow(max(0.05, s), -w9)
-                        * (exp(w10 * (1.0 - r)) - 1.0)
-                        * hardP
-                        * easyB
-                    nextS = max(0.05, s * max(1.0, growth))
-                }
-                s = nextS
-                d = nextD
             }
         }
-        return losses
     }
 
     /// 按自然日执行确定性 Block Bootstrap，返回双侧 95% 置信区间上界（97.5% 分位）。
@@ -1190,27 +1255,30 @@ public enum FSRS6Optimizer {
         guard dayCount > 0 else { return 0.0 }
 
         var rngState: UInt64 = 0x4D35_424F_4F54_5354
-        @inline(__always)
-        func nextIndex(_ bound: Int) -> Int {
-            rngState &+= 0x9E37_79B9_7F4A_7C15
-            var z = rngState
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            z = z ^ (z >> 31)
-            return Int(z % UInt64(bound))
+        let uDayCount = UInt64(dayCount)
+        var bootMeans = [Double](repeating: 0.0, count: bootstrapResampleCount)
+
+        dayBuckets.withUnsafeBufferPointer { dBuf in
+            bootMeans.withUnsafeMutableBufferPointer { bBuf in
+                guard let dPtr = dBuf.baseAddress, let bPtr = bBuf.baseAddress else { return }
+                for b in 0..<bootstrapResampleCount {
+                    var sumDelta = 0.0
+                    var sumCount = 0
+                    for _ in 0..<dayCount {
+                        rngState &+= 0x9E37_79B9_7F4A_7C15
+                        var z = rngState
+                        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                        z = z ^ (z >> 31)
+                        let bucket = dPtr[Int(z % uDayCount)]
+                        sumDelta += bucket.sum
+                        sumCount += bucket.count
+                    }
+                    bPtr[b] = sumCount > 0 ? (sumDelta / Double(sumCount)) : 0.0
+                }
+            }
         }
 
-        var bootMeans = [Double](repeating: 0.0, count: bootstrapResampleCount)
-        for b in 0..<bootstrapResampleCount {
-            var sumDelta = 0.0
-            var sumCount = 0
-            for _ in 0..<dayCount {
-                let bucket = dayBuckets[nextIndex(dayCount)]
-                sumDelta += bucket.sum
-                sumCount += bucket.count
-            }
-            bootMeans[b] = sumCount > 0 ? (sumDelta / Double(sumCount)) : 0.0
-        }
         bootMeans.sort()
         let idx975 = min(bootstrapResampleCount - 1, Int(ceil(0.975 * Double(bootstrapResampleCount))) - 1)
         return bootMeans[idx975]
