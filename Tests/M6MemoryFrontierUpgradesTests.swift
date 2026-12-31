@@ -583,6 +583,7 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
             assetsDirectory: dir,
             shouldLoadDefaults: false
         )
+        await model.bootstrapPersistentState()
         model.memory.autoPersonalFitEnabled = false
         model.memory.memoryManager.autoPersonalFitEnabled = false
 
@@ -915,6 +916,7 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
             assetsDirectory: dir,
             shouldLoadDefaults: false
         )
+        await model.bootstrapPersistentState()
         model.memory.autoPersonalFitEnabled = false
         model.memory.memoryManager.autoPersonalFitEnabled = false
 
@@ -957,6 +959,6 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
         let persistedMasks = await store.loadOcclusions()
         XCTAssertTrue(persistedCards.contains(where: { $0.id == linkedID }))
         XCTAssertTrue(persistedMasks.contains(where: { $0.id == customMask.id }))
-        await store.close()
+        await model.shutdownForTeardown()
     }
 }

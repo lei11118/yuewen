@@ -73,7 +73,7 @@ public final class PrototypeWorkspaceModel {
         let reading = ReadingSession(databaseStore: databaseStore, assetsDirectory: resolvedAssets)
         let writing = WritingSession(databaseStore: databaseStore, diagnostics: diagnostics, shouldPersistDefaults: shouldLoadDefaults)
         let lookup = LookupSession(databaseStore: databaseStore, diagnostics: diagnostics)
-        let memory = MemorySession(shouldPersistDefaults: shouldLoadDefaults)
+        let memory = MemorySession(databaseStore: databaseStore, shouldPersistDefaults: shouldLoadDefaults)
 
         self.databaseStore = databaseStore
         self.assetsDirectory = resolvedAssets

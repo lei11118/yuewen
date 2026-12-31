@@ -174,9 +174,11 @@ public final class MemorySession {
 
     public init(
         memoryManager: MemoryManager = MemoryManager(),
+        databaseStore: UserDatabaseStore? = nil,
         shouldPersistDefaults: Bool = true
     ) {
         self.memoryManager = memoryManager
+        self.databaseStore = databaseStore
         self.shouldPersistDefaults = shouldPersistDefaults
         // 由 MemorySession 统一托管全量合并日志（生词 + 全知识卡）的门控拟合与 SQLite 落盘，
         // 关闭底层 MemoryManager 局部自动拟合，彻底消除双拟合并发竞争与未持久化覆盖。
