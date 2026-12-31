@@ -263,7 +263,7 @@ public struct MemorySanctuarySpaceView: View {
                         title: "算法累计省时",
                         value: String(format: "%.1f 分", summary.estimatedSavedMinutes),
                         footnote: "FIRe 免刷 \(summary.fireSavedReviewCount) 次",
-                        tint: YuewenAtelierTokens.deepAtelierEmerald
+                        tint: YuewenTheme.Colors.sunflowerGold
                     )
                 }
 
@@ -413,7 +413,7 @@ public struct MemorySanctuarySpaceView: View {
             ("<7天", shortCnt, YuewenAtelierTokens.vermilionAmber),
             ("7–30天", midCnt, YuewenTheme.Colors.swissCobalt),
             ("30–180天", longCnt, YuewenTheme.Colors.botanicalEmerald),
-            ("稳态毕业", gradCnt, YuewenAtelierTokens.deepAtelierEmerald)
+            ("稳态毕业", gradCnt, YuewenTheme.Colors.sunflowerGold)
         ]
         let maxCount = max(1, buckets.map(\.1).max() ?? 1)
 

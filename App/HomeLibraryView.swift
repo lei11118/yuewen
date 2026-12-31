@@ -1017,14 +1017,15 @@ public struct HomeLibraryView: View {
 
                     Spacer(minLength: 8)
 
-                    HStack(spacing: isCompactHeader ? 5 : 6) {
+                    HStack(spacing: isCompactHeader ? 4 : 6) {
                         let dueMemoryCount = model.memory.quickDueCount(
                             from: model.translationEngine.savedEntries
                         )
                         monolithGlassUtilityPill(
-                            title: dueMemoryCount > 0 ? "记忆 \(dueMemoryCount)" : "记忆空间",
+                            title: dueMemoryCount > 0 ? "记忆 \(dueMemoryCount)" : (isCompactHeader ? "记忆" : "记忆空间"),
                             icon: "brain.head.profile",
                             id: "home.memorySpaceBtn",
+                            compact: isCompactHeader,
                             tokens: tokens,
                             action: { onOpenMemorySpace(anchorCache.rects["home.memorySpaceBtn"]) }
                         )
@@ -1032,6 +1033,7 @@ public struct HomeLibraryView: View {
                             title: "光影",
                             icon: "sun.max",
                             id: "home.backdropBtn",
+                            compact: isCompactHeader,
                             tokens: tokens,
                             action: { onOpenBackdropSettings(anchorCache.rects["home.backdropBtn"]) }
                         )
@@ -1041,6 +1043,7 @@ public struct HomeLibraryView: View {
                                 : "词典 \(model.translationEngine.savedEntries.count)",
                             icon: "book.closed",
                             id: "home.dictionaryBtn",
+                            compact: isCompactHeader,
                             tokens: tokens,
                             action: { onOpenDictionary(anchorCache.rects["home.dictionaryBtn"]) }
                         )
@@ -1048,6 +1051,7 @@ public struct HomeLibraryView: View {
                             title: "检索",
                             icon: "magnifyingglass",
                             id: "home.searchBtn",
+                            compact: isCompactHeader,
                             tokens: tokens,
                             action: { onOpenSearch(anchorCache.rects["home.searchBtn"]) }
                         )
@@ -1214,20 +1218,23 @@ public struct HomeLibraryView: View {
         title: String,
         icon: String,
         id: String,
+        compact: Bool = false,
         tokens: YuewenPaletteTokens,
         action: @escaping () -> Void
     ) -> some View {
         let pillShape = YuewenAtelierTokens.chamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
         return Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: compact ? 3.5 : 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
                     .foregroundStyle(tokens.sparkColor.opacity(0.92))
                 Text(title)
-                    .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
+                    .font(YuewenFonts.humanistUI(size: compact ? 10.5 : 11, weight: .semibold))
                     .foregroundStyle(tokens.primaryColor.opacity(0.92))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, compact ? 7.5 : 10)
             .padding(.vertical, 5.5)
             .background(
                 pillShape
