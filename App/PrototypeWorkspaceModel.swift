@@ -807,7 +807,7 @@ public extension PrototypeWorkspaceModel {
 
     /// P1 阅读态一键从当前选区创建原页自由遮挡记忆卡（归一化坐标 + 兄弟卡同日分散 + SQLite 持久化）。
     @discardableResult
-    public func createOcclusionCardFromCurrentSelection(customLabel: String? = nil) -> FreeOcclusionMask? {
+    func createOcclusionCardFromCurrentSelection(customLabel: String? = nil) -> FreeOcclusionMask? {
         guard let sel = lookup.activeSelection else { return nil }
         let pageIdx = sel.pageIndex
         let fp = reading.currentDocumentFingerprint
@@ -879,7 +879,7 @@ public extension PrototypeWorkspaceModel {
 
     /// 用户通过工具盘 / 工具栏「遮盖制卡」自由框选 PDF 任意区域后快捷制卡并落盘 SQLite 卡库。
     @discardableResult
-    public func createCustomRegionOcclusionCard(
+    func createCustomRegionOcclusionCard(
         pageIndex: Int,
         normalizedRect: (x: Double, y: Double, width: Double, height: Double),
         title: String,
@@ -908,18 +908,19 @@ public extension PrototypeWorkspaceModel {
             alsoCreateReviewCard: true
         )
         if let cardID = mask.linkedCardID,
-           let idx = memory.memoryManager.cards.firstIndex(where: { $0.id == cardID }) {
-            memory.memoryManager.cards[idx].materialKind = materialKind
-            memory.memoryManager.cards[idx].deckID = deckID
+           var updatedCard = memory.memoryManager.cards.first(where: { $0.id == cardID }) {
+            updatedCard.materialKind = materialKind
+            updatedCard.deckID = deckID
             if !cleanHint.isEmpty {
-                memory.memoryManager.cards[idx].promptText = cleanHint
-                memory.memoryManager.cards[idx].hints = [cleanHint]
+                updatedCard.promptText = cleanHint
+                updatedCard.hints = [cleanHint]
             }
             if !cleanAnswer.isEmpty {
-                memory.memoryManager.cards[idx].answerText = cleanAnswer
+                updatedCard.answerText = cleanAnswer
             }
-            let updatedCard = memory.memoryManager.cards[idx]
-            memory.persistCreatedCard(updatedCard, occlusion: mask)
+            memory.memoryManager.updateCard(updatedCard)
+            let savedCard = memory.memoryManager.cards.first(where: { $0.id == cardID }) ?? updatedCard
+            memory.persistCreatedCard(savedCard, occlusion: mask)
         } else {
             let store = databaseStore
             Task { await store.upsertOcclusion(mask) }
@@ -930,7 +931,7 @@ public extension PrototypeWorkspaceModel {
 
     /// P1 手动创建全知识记忆卡（公式推导 / 定理 / 概念定义）并立即落盘 SQLite。
     @discardableResult
-    public func createManualKnowledgeCard(
+    func createManualKnowledgeCard(
         title: String,
         promptText: String,
         answerText: String,

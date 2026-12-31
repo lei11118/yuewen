@@ -251,7 +251,6 @@ fragment float4 rulerRefractionFragmentShader(
     float2 offsetPx = u.rulerNormal * shiftMagnitude;
     float2 invViewport = 1.0 / max(u.viewportSize, float2(1.0));
 
-    float2 uvBase = clamp(in.texCoord, float2(0.0), float2(1.0));
     // 仅在斜切棱边施加极轻色散（中央平直区零色散）
     float chromaSpread = bevel * 0.038;
     float2 uvR = clamp((screenPt + offsetPx * (1.0 - chromaSpread)) * invViewport, float2(0.0), float2(1.0));
