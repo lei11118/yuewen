@@ -1,4 +1,6 @@
 import Foundation
+import PDFKit
+import UIKit
 import XCTest
 @testable import YuewenPrototype
 
@@ -849,5 +851,112 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
             vocabSurface.estimatedSavingRatioVsFixed90 + 0.01,
             "冲刺核心档的真实物理节能率不得高于均衡最短时间最优解"
         )
+    }
+
+    // MARK: - Test 12: 自定义框选遮盖卡（含 /Rotate 90/180/270 与非零 CropBox 对齐）及独立记忆空间全闭环
+
+    func test12CustomRegionOcclusionPDFRotationAndMemorySpaceLifecycle() async throws {
+        // 12a. 构造真实内存 PDF 并依次检验 0°/90°/180°/270° 旋转与非零 CropBox 下的归一化坐标及高清局部裁剪
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        let pdfData = renderer.pdfData { ctx in
+            ctx.beginPage()
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 612, height: 792))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: UIColor.black
+            ]
+            NSString(string: "Gauss Divergence Theorem").draw(at: CGPoint(x: 80, y: 120), withAttributes: attrs)
+        }
+        let doc = try XCTUnwrap(PDFDocument(data: pdfData))
+        let page = try XCTUnwrap(doc.page(at: 0))
+
+        // 施加非零原点 CropBox，检验不会出现双倍原点偏移
+        let croppedBox = CGRect(x: 36, y: 54, width: 540, height: 684)
+        page.setBounds(croppedBox, for: .cropBox)
+
+        for rotation in [0, 90, 180, 270] {
+            page.rotation = rotation
+            let boxTransform = page.transform(for: .cropBox)
+            let visualBounds = croppedBox.applying(boxTransform).standardized
+            // 在正向视觉空间的左上 1/4 区域取一个框，反投影回未旋转页空间模拟 pdfView.convert(_:to: page)
+            let targetVisual = CGRect(
+                x: visualBounds.minX + visualBounds.width * 0.10,
+                y: visualBounds.minY + visualBounds.height * 0.65,
+                width: visualBounds.width * 0.40,
+                height: visualBounds.height * 0.20
+            )
+            let unrotatedPageRect = targetVisual.applying(boxTransform.inverted()).standardized
+            let norm = OcclusionPDFCoordinateHelper.normalizedTopLeftRect(fromPageRect: unrotatedPageRect, on: page)
+
+            XCTAssertEqual(norm.minX, 0.10, accuracy: 0.015, "rotation=\(rotation) normX 错位")
+            XCTAssertEqual(norm.minY, 0.15, accuracy: 0.015, "rotation=\(rotation) normY 错位")
+            XCTAssertEqual(norm.width, 0.40, accuracy: 0.015, "rotation=\(rotation) normW 错位")
+            XCTAssertEqual(norm.height, 0.20, accuracy: 0.015, "rotation=\(rotation) normH 错位")
+
+            let snippet = try XCTUnwrap(
+                OcclusionPDFCoordinateHelper.renderContextSnippet(page: page, normalizedMaskRect: norm),
+                "rotation=\(rotation) 必须产出有效局部裁剪图"
+            )
+            XCTAssertGreaterThanOrEqual(snippet.image.size.width, 80.0)
+            XCTAssertGreaterThanOrEqual(snippet.image.size.height, 56.0)
+            XCTAssertGreaterThanOrEqual(snippet.maskRelativeRect.minX, 0.0)
+            XCTAssertLessThanOrEqual(snippet.maskRelativeRect.maxX, 1.0 + 1e-4)
+            XCTAssertGreaterThanOrEqual(snippet.maskRelativeRect.minY, 0.0)
+            XCTAssertLessThanOrEqual(snippet.maskRelativeRect.maxY, 1.0 + 1e-4)
+        }
+
+        // 12b. 验证 createCustomRegionOcclusionCard 落库、quickDueCount 轻量角标、双时钟复习与 1 步撤销闭环
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = UserDatabaseStore(databaseURL: dir.appendingPathComponent("m6_custom_occ.sqlite"))
+        let model = PrototypeWorkspaceModel(
+            databaseStore: store,
+            assetsDirectory: dir,
+            shouldLoadDefaults: false
+        )
+        model.memory.autoPersonalFitEnabled = false
+        model.memory.memoryManager.autoPersonalFitEnabled = false
+
+        let beforeDue = model.memory.quickDueCount(from: [])
+        let customMask = try XCTUnwrap(model.createCustomRegionOcclusionCard(
+            pageIndex: 0,
+            normalizedRect: (x: 0.15, y: 0.20, width: 0.50, height: 0.18),
+            title: "高斯散度定理",
+            promptHint: "体积分转曲面积分",
+            answerNote: "∭(∇·F)dV = ∬(F·n)dS",
+            materialKind: .theorem
+        ))
+        let linkedID = try XCTUnwrap(customMask.linkedCardID)
+        XCTAssertEqual(model.memory.quickDueCount(from: []), beforeDue + 1)
+
+        let createdCard = try XCTUnwrap(model.memory.memoryManager.cards.first(where: { $0.id == linkedID }))
+        XCTAssertEqual(createdCard.materialKind, .theorem)
+        XCTAssertEqual(createdCard.promptText, "体积分转曲面积分")
+        XCTAssertEqual(createdCard.answerText, "∭(∇·F)dV = ∬(F·n)dS")
+
+        let t0 = Date(timeIntervalSince1970: 1_766_000_000)
+        let rev = try XCTUnwrap(model.memory.reviewKnowledgeCardBinary(
+            linkedID,
+            remembered: true,
+            recallLatencyMs: 2600,
+            totalInteractionMs: 14_200,
+            hintLevelUsed: .keywords,
+            hadHandwrittenAttempt: true,
+            now: t0
+        ))
+        XCTAssertTrue(rev.outcome.nextState.reps == 1)
+        XCTAssertEqual(model.memory.memoryManager.reviewLogs.first?.totalInteractionMs, 14_200)
+        XCTAssertEqual(model.memory.memoryManager.reviewLogs.first?.hintLevelUsed, .keywords)
+
+        XCTAssertTrue(model.memory.undoLastReview())
+        XCTAssertEqual(model.memory.memoryManager.cards.first(where: { $0.id == linkedID })?.fsrsState.reps, 0)
+
+        await model.memory.flushPendingPersistence()
+        let persistedCards = await store.loadMemoryCards()
+        let persistedMasks = await store.loadOcclusions()
+        XCTAssertTrue(persistedCards.contains(where: { $0.id == linkedID }))
+        XCTAssertTrue(persistedMasks.contains(where: { $0.id == customMask.id }))
+        await store.close()
     }
 }

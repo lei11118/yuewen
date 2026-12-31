@@ -42,8 +42,8 @@ extension IntegratedPDFWorkspaceView.Coordinator {
         var builtSlices = buildPageStrokeSlices(from: liveSamples)
         if builtSlices.isEmpty { return }
 
-        if parent.geometryAssistEnabled && builtSlices.count == 1 && builtSlices[0].samples.count >= 2 && !parent.rulerState.isVisible {
-            if let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: builtSlices[0].samples) {
+        if parent.geometryAssistEnabled && builtSlices.count == 1 && builtSlices[0].samples.count >= 8 && !parent.rulerState.isVisible {
+            if let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: builtSlices[0].samples, requireEndHold: true) {
                 builtSlices[0].samples = snapped.samples
             }
         }

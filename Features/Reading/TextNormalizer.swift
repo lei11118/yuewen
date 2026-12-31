@@ -1671,6 +1671,8 @@ public enum TextNormalizer {
 
             nextActive.removeAll(keepingCapacity: true)
 
+            // 严格基于已按词距合并的连贯行段 line.spans 判定某 X 是否真正位于两段独立文本之间，
+            // 避免单栏中英文正文仅因某处恰好出现普通词间空格而被误判为双栏（竖着选/跨段串选根因）。
             for river in active {
                 var extended = false
                 for fIdx in validFree.indices {
@@ -1679,12 +1681,15 @@ public enum TextNormalizer {
                     let iEnd = min(river.xEnd, free.1)
                     if (iEnd - iStart) >= minRiverWidth {
                         let mid = (iStart + iEnd) * 0.5
+                        let crossesSpan = line.spans.contains { $0.minX < mid - 1.0 && $0.maxX > mid + 1.0 }
                         var hasLeft = false
                         var hasRight = false
-                        for f in line.fragments where f.width < fragMaxSideSpan {
-                            if f.maxX <= mid + 2.0 { hasLeft = true }
-                            if f.minX >= mid - 2.0 { hasRight = true }
-                            if hasLeft && hasRight { break }
+                        if !crossesSpan {
+                            for sp in line.spans where (sp.maxX - sp.minX) < fragMaxSideSpan {
+                                if sp.maxX <= mid - minRiverWidth * 0.25 { hasLeft = true }
+                                if sp.minX >= mid + minRiverWidth * 0.25 { hasRight = true }
+                                if hasLeft && hasRight { break }
+                            }
                         }
                         nextActive.append(ActiveRiver(
                             xStart: iStart,
@@ -1706,12 +1711,15 @@ public enum TextNormalizer {
             for fIdx in validFree.indices where !freeMatched[fIdx] {
                 let free = validFree[fIdx]
                 let mid = (free.0 + free.1) * 0.5
+                let crossesSpan = line.spans.contains { $0.minX < mid - 1.0 && $0.maxX > mid + 1.0 }
                 var hasLeft = false
                 var hasRight = false
-                for f in line.fragments where f.width < fragMaxSideSpan {
-                    if f.maxX <= mid + 2.0 { hasLeft = true }
-                    if f.minX >= mid - 2.0 { hasRight = true }
-                    if hasLeft && hasRight { break }
+                if !crossesSpan {
+                    for sp in line.spans where (sp.maxX - sp.minX) < fragMaxSideSpan {
+                        if sp.maxX <= mid - minRiverWidth * 0.25 { hasLeft = true }
+                        if sp.minX >= mid + minRiverWidth * 0.25 { hasRight = true }
+                        if hasLeft && hasRight { break }
+                    }
                 }
                 nextActive.append(ActiveRiver(
                     xStart: free.0,
@@ -1726,7 +1734,7 @@ public enum TextNormalizer {
         }
         completed.append(contentsOf: active)
 
-        // 选取满足连续行跨度 >= minConsecutiveLines 且总体跨越率足够高的河道中线
+        // 选取满足连续行跨度 >= minConsecutiveLines 且真正为多栏/多列结构的河道中线
         var result: [CGFloat] = []
         let totalRows = lines.count
         for r in completed {
@@ -1740,15 +1748,35 @@ public enum TextNormalizer {
                 let terminatesRight = rr.minX >= r.xStart - 4.0 && rr.maxX > r.xEnd + 8.0
                 return terminatesLeft || terminatesRight
             }
-            let minReqParallel = (matchesGlobalCorridor || hasTerminatingSideRule) ? 1 : min(2, minConsecutiveLines)
+            let minReqParallel: Int
+            if matchesGlobalCorridor || hasTerminatingSideRule {
+                minReqParallel = 1
+            } else if minConsecutiveLines <= 2 {
+                minReqParallel = 2
+            } else {
+                // 长单栏页（如版权页/致谢页）偶发 1~2 行带双项编号（如 "I. ... II. ..."）绝不能劈裂整页
+                minReqParallel = max(3, Int(ceil(Double(totalRows) * 0.25)))
+            }
             guard r.parallelRows >= minReqParallel else { continue }
-            var clearRows = 0
+
+            // 必须检查连贯行段 line.spans（而非单个词碎片 line.fragments）是否横跨 mid
+            var clearSpanRows = 0
+            var crossedSpanRows = 0
             for line in lines {
-                if !line.fragments.contains(where: { $0.minX < mid - 1.5 && $0.maxX > mid + 1.5 }) {
-                    clearRows += 1
+                let crossesAnySpan = line.spans.contains { $0.minX < mid - 1.5 && $0.maxX > mid + 1.5 }
+                if crossesAnySpan {
+                    crossedSpanRows += 1
+                } else {
+                    clearSpanRows += 1
                 }
             }
-            guard Double(clearRows) / Double(totalRows) >= 0.65 else { continue }
+            let clearRatio = Double(clearSpanRows) / Double(totalRows)
+            let requiredClearRatio = (matchesGlobalCorridor || hasTerminatingSideRule) ? 0.72 : 0.84
+            guard clearRatio >= requiredClearRatio else { continue }
+            // 若在无图形隔断时有 >= 2 行连续正文明显横跨中线，说明是单栏正文而非多栏
+            if !matchesGlobalCorridor && !hasTerminatingSideRule && totalRows >= 6 && crossedSpanRows >= 2 {
+                continue
+            }
             if !result.contains(where: { abs($0 - mid) < 16.0 }) {
                 result.append(mid)
             }
@@ -1789,13 +1817,19 @@ public enum TextNormalizer {
         var hasLeftAny = false
         var hasRightAny = false
         for line in lines {
-            let crosses = line.fragments.contains { $0.minX < sx - 1.5 && $0.maxX > sx + 1.5 }
+            let crosses = line.spans.isEmpty
+                ? line.fragments.contains { $0.minX < sx - 1.5 && $0.maxX > sx + 1.5 }
+                : line.spans.contains { $0.minX < sx - 1.5 && $0.maxX > sx + 1.5 }
             if !crosses { clear += 1 }
-            let hasLeft = line.fragments.contains { $0.maxX <= sx + 2.0 && $0.width < spanWidth * 0.65 }
-            let hasRight = line.fragments.contains { $0.minX >= sx - 2.0 && $0.width < spanWidth * 0.65 }
+            let hasLeft = line.spans.isEmpty
+                ? line.fragments.contains { $0.maxX <= sx + 2.0 && $0.width < spanWidth * 0.65 }
+                : line.spans.contains { $0.maxX <= sx + 2.0 && ($0.maxX - $0.minX) < spanWidth * 0.65 }
+            let hasRight = line.spans.isEmpty
+                ? line.fragments.contains { $0.minX >= sx - 2.0 && $0.width < spanWidth * 0.65 }
+                : line.spans.contains { $0.minX >= sx - 2.0 && ($0.maxX - $0.minX) < spanWidth * 0.65 }
             if hasLeft { hasLeftAny = true }
             if hasRight { hasRightAny = true }
-            if hasLeft && hasRight { parallel += 1 }
+            if hasLeft && hasRight && !crosses { parallel += 1 }
         }
         return Double(clear) / Double(total) >= minClearRatio && parallel >= minParallelRows && hasLeftAny && hasRightAny
     }

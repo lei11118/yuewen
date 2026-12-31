@@ -67,25 +67,32 @@ public struct ArchivalReaderView: View {
                         .zIndex(20)
                 }
 
-                // 2. 自研无限长物理光学折射直尺覆盖层 + 专注行聚光带
+                // 2. 自研无限长物理光学折射直尺覆盖层
                 PhysicalRulerOverlay(
                     rulerState: Binding(
                         get: { writing.rulerState },
                         set: { writing.rulerState = $0 }
                     ),
                     snapshotSourceViewProvider: { pdfViewBox.view },
-                    refreshToken: writing.canvasRevisionToken + reading.activePageIndex * 31,
-                    isSpotlightEnabled: Binding(
-                        get: { reading.isLineSpotlightEnabled },
-                        set: { reading.isLineSpotlightEnabled = $0 }
-                    ),
-                    spotlightVerticalRatio: Binding(
-                        get: { reading.spotlightVerticalRatio },
-                        set: { reading.spotlightVerticalRatio = $0 }
-                    ),
-                    showsSpotlightToggle: true
+                    refreshToken: writing.canvasRevisionToken + reading.activePageIndex * 31
                 )
                 .zIndex(12)
+
+                // 2b. 自定义区域框选截屏遮盖制卡覆盖层
+                if writing.workspaceTool == .occlusionCapture {
+                    OcclusionRegionCaptureOverlayView(
+                        model: model,
+                        pdfViewProvider: { pdfViewBox.view },
+                        onDismiss: {
+                            writing.workspaceTool = writing.previousNonEraserOrOtherTool
+                        }
+                    )
+                    .zIndex(30)
+                    .onAppear {
+                        lookup.clearHoverLookup()
+                        lookup.dismissActiveTranslation()
+                    }
+                }
 
                 // 3. Pencil 悬停词/词组实时智能弹窗
                 if let hover = lookup.hoverLookupTarget,
@@ -372,6 +379,16 @@ public struct ArchivalReaderView: View {
                 onToggleEPUBTypography: {
                     model.isEdgeDrawerOpen = false
                     model.isEPUBTypographyOpen.toggle()
+                },
+                memoryDueCount: model.memory.quickDueCount(from: model.translationEngine.savedEntries),
+                onToggleMemorySpace: {
+                    model.isEdgeDrawerOpen = false
+                    model.isMemorySpaceOpen.toggle()
+                },
+                onToggleOcclusionCapture: {
+                    model.isEdgeDrawerOpen = false
+                    writing.isInkDrawerOpen = false
+                    writing.workspaceTool = (writing.workspaceTool == .occlusionCapture) ? writing.previousNonEraserOrOtherTool : .occlusionCapture
                 }
             )
             .padding(.trailing, 14)
@@ -484,6 +501,23 @@ public struct ArchivalReaderView: View {
                     onClose: { model.isEPUBTypographyOpen = false }
                 ) {
                     ReaderEPUBTypographyPanel(reading: reading)
+                }
+            }
+
+            if model.isMemorySpaceOpen {
+                ResizableFloatingWindow(
+                    windowID: "memorySpace",
+                    title: "记忆空间",
+                    subtitle: "FSRS-6 · SSP-MMC · FIRe",
+                    minSize: CGSize(width: 520, height: 440),
+                    defaultSize: CGSize(width: 820, height: 640),
+                    initialNormalizedOrigin: CGPoint(x: 0.50, y: 0.50),
+                    entranceStyle: .bookUnfold,
+                    allowsBackgroundInteraction: true,
+                    closeIdentifier: "memorySpace.closeBtn",
+                    onClose: { model.isMemorySpaceOpen = false }
+                ) {
+                    MemorySanctuarySpaceView(model: model, onClose: { model.isMemorySpaceOpen = false })
                 }
             }
         }

@@ -510,7 +510,7 @@ public final class PencilCanvasView: UIView {
             let finalSamples = extractCoalescedSamples(touch: touch, event: event)
             stroke.samples.append(contentsOf: finalSamples)
             recordedSamples.append(contentsOf: finalSamples)
-            if geometryAssistEnabled, let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: stroke.samples) {
+            if geometryAssistEnabled, let snapped = StrokeGeometrySnapper.snapIfRecognizable(samples: stroke.samples, requireEndHold: true) {
                 stroke.samples = snapped.samples
             }
             editor.addStroke(stroke)

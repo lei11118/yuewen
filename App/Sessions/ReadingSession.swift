@@ -56,8 +56,6 @@ public final class ReadingSession {
     public var ribbonPrimaryPageIndex: Int?
     public var ribbonPeekPageIndex: Int?
     public var readingPaperWarmth: ReadingPaperWarmth = .dayApricot
-    public var isLineSpotlightEnabled: Bool = false
-    public var spotlightVerticalRatio: CGFloat = 0.48
     public var estimatedSecondsPerPage: Double = 75.0
     public var epubFontSize: CGFloat = 17.5
     public var epubUseSerifFont: Bool = true

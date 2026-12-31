@@ -27,6 +27,7 @@ public final class PrototypeWorkspaceModel {
                     isBackdropSettingsOpen = false
                     isSearchSheetOpen = false
                     isDictionarySheetOpen = false
+                    isMemorySpaceOpen = false
                     isBackupSettingsOpen = false
                     isEdgeDrawerOpen = false
                     isCapsuleExpanded = false
@@ -39,6 +40,7 @@ public final class PrototypeWorkspaceModel {
     public var isBackdropSettingsOpen: Bool = false
     public var isSearchSheetOpen: Bool = false
     public var isDictionarySheetOpen: Bool = false
+    public var isMemorySpaceOpen: Bool = false
     public var isBackupSettingsOpen: Bool = false
     public var isShareSheetOpen: Bool = false
     public var isTOCWindowOpen: Bool = false
@@ -582,8 +584,6 @@ public extension PrototypeWorkspaceModel {
     var ribbonPrimaryPageIndex: Int? { get { reading.ribbonPrimaryPageIndex } set { reading.ribbonPrimaryPageIndex = newValue } }
     var ribbonPeekPageIndex: Int? { get { reading.ribbonPeekPageIndex } set { reading.ribbonPeekPageIndex = newValue } }
     var readingPaperWarmth: ReadingPaperWarmth { get { reading.readingPaperWarmth } set { reading.readingPaperWarmth = newValue } }
-    var isLineSpotlightEnabled: Bool { get { reading.isLineSpotlightEnabled } set { reading.isLineSpotlightEnabled = newValue } }
-    var spotlightVerticalRatio: CGFloat { get { reading.spotlightVerticalRatio } set { reading.spotlightVerticalRatio = newValue } }
     var activePageIndex: Int { get { reading.activePageIndex } set { reading.activePageIndex = newValue } }
     var currentZoomScale: CGFloat { get { reading.currentZoomScale } set { reading.currentZoomScale = newValue } }
     var epubFontSize: CGFloat { get { reading.epubFontSize } set { reading.epubFontSize = newValue } }
@@ -788,6 +788,7 @@ public extension PrototypeWorkspaceModel {
         _ entryID: UUID,
         remembered: Bool,
         recallLatencyMs: Int?,
+        totalInteractionMs: Int? = nil,
         hintLevelUsed: HintDisclosureLevel = .none,
         hadHandwrittenAttempt: Bool = false,
         now: Date = Date()
@@ -796,6 +797,7 @@ public extension PrototypeWorkspaceModel {
             entryID,
             remembered: remembered,
             recallLatencyMs: recallLatencyMs,
+            totalInteractionMs: totalInteractionMs,
             hintLevelUsed: hintLevelUsed,
             hadHandwrittenAttempt: hadHandwrittenAttempt,
             allSavedEntries: lookup.translationEngine.savedEntries,
@@ -829,21 +831,25 @@ public extension PrototypeWorkspaceModel {
             unionRect = PDFPageRect(x: 72, y: 540, width: 220, height: 32)
         }
 
-        // 读取该页 MediaBox，将 PDF 左下原点坐标归一化为 [0, 1] 左上原点坐标
-        let mediaBox: CGRect = {
+        // 读取该页 CropBox 与旋转矩阵，将 PDF 页空间坐标精确归一化为正向视觉左上原点 [0, 1] 坐标
+        let normRect: CGRect = {
             if let doc = reading.cachedPDFDocument ?? reading.currentPDFURL.flatMap({ PDFDocument(url: $0) }),
                let page = doc.page(at: pageIdx) {
-                return page.bounds(for: .mediaBox)
+                return OcclusionPDFCoordinateHelper.normalizedTopLeftRect(fromPageRect: unionRect.cgRect, on: page)
             }
-            return CGRect(x: 0, y: 0, width: 612, height: 792)
+            let pageW: Double = 612.0
+            let pageH: Double = 792.0
+            let nx = max(0.0, min(0.95, Double(unionRect.x) / pageW))
+            let pdfTop = Double(unionRect.y) + Double(unionRect.height)
+            let ny = max(0.0, min(0.95, 1.0 - (pdfTop / pageH)))
+            let nw = max(0.04, min(1.0 - nx, Double(unionRect.width) / pageW))
+            let nh = max(0.025, min(1.0 - ny, Double(unionRect.height) / pageH))
+            return CGRect(x: nx, y: ny, width: nw, height: nh)
         }()
-        let pageW = max(1.0, Double(mediaBox.width))
-        let pageH = max(1.0, Double(mediaBox.height))
-        let normX = max(0.0, min(0.95, (Double(unionRect.x) - Double(mediaBox.minX)) / pageW))
-        let pdfTopFromBottom = (Double(unionRect.y) + Double(unionRect.height)) - Double(mediaBox.minY)
-        let normY = max(0.0, min(0.95, 1.0 - (pdfTopFromBottom / pageH)))
-        let normW = max(0.04, min(1.0 - normX, Double(unionRect.width) / pageW))
-        let normH = max(0.025, min(1.0 - normY, Double(unionRect.height) / pageH))
+        let normX = Double(normRect.minX)
+        let normY = Double(normRect.minY)
+        let normW = Double(normRect.width)
+        let normH = Double(normRect.height)
 
         let cleanText = sel.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let titleLabel = (customLabel?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
@@ -867,7 +873,58 @@ public extension PrototypeWorkspaceModel {
             Task { await store.upsertOcclusion(mask) }
         }
         lookup.dismissActiveTranslation()
-        lookup.showSelectionBanner("已创建原页遮挡卡（可在「间隔复习」手写揭幕）")
+        lookup.showSelectionBanner("已创建原页遮挡卡（可在「记忆空间」复习揭幕）")
+        return mask
+    }
+
+    /// 用户通过工具盘 / 工具栏「遮盖制卡」自由框选 PDF 任意区域后快捷制卡并落盘 SQLite 卡库。
+    @discardableResult
+    public func createCustomRegionOcclusionCard(
+        pageIndex: Int,
+        normalizedRect: (x: Double, y: Double, width: Double, height: Double),
+        title: String,
+        promptHint: String,
+        answerNote: String,
+        materialKind: MemoryMaterialKind = .visualOcclusion,
+        deckID: String = "default"
+    ) -> FreeOcclusionMask? {
+        let fp = reading.currentDocumentFingerprint
+        guard !fp.isEmpty else { return nil }
+        let clampedX = max(0.0, min(0.96, normalizedRect.x))
+        let clampedY = max(0.0, min(0.96, normalizedRect.y))
+        let clampedW = max(0.03, min(1.0 - clampedX, normalizedRect.width))
+        let clampedH = max(0.02, min(1.0 - clampedY, normalizedRect.height))
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = cleanTitle.isEmpty ? "\(reading.currentDocumentTitle) · P\(pageIndex + 1) 遮盖卡" : cleanTitle
+        let cleanAnswer = answerNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHint = promptHint.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let mask = memory.memoryManager.createOcclusionMask(
+            documentFingerprint: fp,
+            pageIndex: pageIndex,
+            normalizedRect: (x: clampedX, y: clampedY, width: clampedW, height: clampedH),
+            label: resolvedTitle,
+            answerNote: cleanAnswer,
+            alsoCreateReviewCard: true
+        )
+        if let cardID = mask.linkedCardID,
+           let idx = memory.memoryManager.cards.firstIndex(where: { $0.id == cardID }) {
+            memory.memoryManager.cards[idx].materialKind = materialKind
+            memory.memoryManager.cards[idx].deckID = deckID
+            if !cleanHint.isEmpty {
+                memory.memoryManager.cards[idx].promptText = cleanHint
+                memory.memoryManager.cards[idx].hints = [cleanHint]
+            }
+            if !cleanAnswer.isEmpty {
+                memory.memoryManager.cards[idx].answerText = cleanAnswer
+            }
+            let updatedCard = memory.memoryManager.cards[idx]
+            memory.persistCreatedCard(updatedCard, occlusion: mask)
+        } else {
+            let store = databaseStore
+            Task { await store.upsertOcclusion(mask) }
+        }
+        lookup.showSelectionBanner("已保存遮盖闪卡至记忆卡库")
         return mask
     }
 

@@ -76,13 +76,14 @@ public enum ArcPaletteSlotKind: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// 外圈左上方 5 枚固定通用功能翼（与内圈共圆心 `R_outer = 146pt`，每槽精准步进 `17°`）：
-/// 撤销 `↺`、重做 `↻`、物理光学直尺 `📏`、阅读选词 `字|I`、笔迹调参 `☰`。
+/// 外圈左上方 6 枚固定通用功能翼（与内圈共圆心 `R_outer = 146pt`，每槽精准步进 `16°`）：
+/// 撤销 `↺`、重做 `↻`、物理光学直尺 `📏`、阅读选词 `字|I`、截屏遮盖制卡 `⛶`、笔迹调参 `☰`。
 public enum ArcPaletteOuterSlotKind: String, CaseIterable, Identifiable, Sendable {
     case undo = "undo"
     case redo = "redo"
     case rulerToggle = "rulerToggle"
     case readSelect = "readSelect"
+    case occlusionCapture = "occlusionCapture"
     case paletteTune = "paletteTune"
 
     public var id: String { rawValue }
@@ -93,6 +94,7 @@ public enum ArcPaletteOuterSlotKind: String, CaseIterable, Identifiable, Sendabl
         case .redo: return "重做"
         case .rulerToggle: return "物理直尺"
         case .readSelect: return "选词阅读"
+        case .occlusionCapture: return "遮盖制卡"
         case .paletteTune: return "墨色线宽"
         }
     }
@@ -142,12 +144,12 @@ public struct ArcPaletteStateMachine: Hashable, Sendable {
         )
     }
 
-    /// 外圈左上 5 个常驻辅助功能键
+    /// 外圈左上 6 个常驻辅助功能键（步进 16°，覆盖 -184° ... -104°，弦距 40.7pt 清晰不重叠）
     public static let outerSlots: [ArcPaletteOuterSlotDescriptor] = ArcPaletteOuterSlotKind.allCases.enumerated().map { idx, kind in
         ArcPaletteOuterSlotDescriptor(
             index: idx,
             kind: kind,
-            baseAngleDegrees: -178.0 + CGFloat(idx) * 17.0
+            baseAngleDegrees: -184.0 + CGFloat(idx) * 16.0
         )
     }
 

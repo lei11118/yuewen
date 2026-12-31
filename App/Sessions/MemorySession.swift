@@ -662,6 +662,27 @@ public final class MemorySession {
         )
     }
 
+    /// 轻量 O(N) 待复习角标计数（零 Levenshtein 打散与考前仿真开销，供首页/抽屉徽章 120Hz 渲染无负担读取）。
+    public func quickDueCount(
+        from entries: [SavedDictionaryEntry],
+        now: Date = Date()
+    ) -> Int {
+        var count = 0
+        for entry in entries {
+            let st = vocabFSRSStates[entry.id]
+            if st == nil || st?.phase == .new || (st?.dueAt ?? now) <= now {
+                count += 1
+            }
+        }
+        for card in memoryManager.cards {
+            if let buried = card.buriedUntil, buried > now { continue }
+            if card.fsrsState.phase == .new || card.fsrsState.dueAt <= now {
+                count += 1
+            }
+        }
+        return count
+    }
+
     /// P1 统一记忆舱出题队列：将个人生词本与全知识卡片（定理/推导/概念/原页遮挡）合并送入同一套
     /// `WorkingMemoryLoadController`（共享活跃槽位上限、前摄干扰打散、积压急救与疲劳熔断），再按顶部筛选范围过滤。
     public func unifiedDueQueue(

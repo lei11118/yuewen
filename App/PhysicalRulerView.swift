@@ -1,5 +1,6 @@
 import Metal
 import MetalKit
+import PDFKit
 import SwiftUI
 import UIKit
 
@@ -11,38 +12,22 @@ public struct PhysicalRulerOverlay: View {
     @Binding public var rulerState: PhysicalRulerState
     public let snapshotSourceViewProvider: () -> UIView?
     public let refreshToken: Int
-    @Binding public var isSpotlightEnabled: Bool
-    @Binding public var spotlightVerticalRatio: CGFloat
-    public let showsSpotlightToggle: Bool
 
     public init(
         rulerState: Binding<PhysicalRulerState>,
         snapshotSourceViewProvider: @escaping () -> UIView?,
-        refreshToken: Int,
-        isSpotlightEnabled: Binding<Bool> = .constant(false),
-        spotlightVerticalRatio: Binding<CGFloat> = .constant(0.48),
-        showsSpotlightToggle: Bool = false
+        refreshToken: Int
     ) {
         self._rulerState = rulerState
         self.snapshotSourceViewProvider = snapshotSourceViewProvider
         self.refreshToken = refreshToken
-        self._isSpotlightEnabled = isSpotlightEnabled
-        self._spotlightVerticalRatio = spotlightVerticalRatio
-        self.showsSpotlightToggle = showsSpotlightToggle
     }
 
     public var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                // 0. 阅读专注聚光带（启用时柔暗压暗上下 12% 区域聚焦当前阅读行，100% 透传触控）
-                if isSpotlightEnabled {
-                    spotlightDimOverlay(in: geo.size)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
-
                 if rulerState.isVisible {
-                    // 1. 无限光学折射玻璃尺本体（含 Metal 折射器、铜蚀刻刻度线、1 指拖 + 2 指旋转交互）
+                    // 1. 无限光学折射玻璃尺本体（含高清 Metal 折射器、铜蚀刻刻度线、1 指拖 + 2 指旋转交互）
                     PhysicalRulerHostRepresentable(
                         rulerState: $rulerState,
                         snapshotSourceViewProvider: snapshotSourceViewProvider,
@@ -50,7 +35,7 @@ public struct PhysicalRulerOverlay: View {
                     )
                     .allowsHitTesting(true)
 
-                    // 2. 两指实时中点液态角度水滴窗 + 专注行聚光带开关
+                    // 2. 两指实时中点液态角度水滴窗
                     let badgeCenter = rulerState.twoFingerMidpoint
                         ?? CGPoint(
                             x: rulerState.center.x - rulerState.normalVector.x * (rulerState.rulerThickness * 0.5 + 32),
@@ -62,60 +47,26 @@ public struct PhysicalRulerOverlay: View {
                     )
 
                     HStack(spacing: 6) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "angle")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
-                            Text(rulerState.formattedAngleText)
-                                .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            LiquidPuddleSurface(
-                                cornerRadius: YuewenMath.fib8,
-                                accentTint: YuewenAtelierTokens.vermilionAmber,
-                                seed: 0x5255_4C45_5201
-                            )
-                        )
-                        .allowsHitTesting(false)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("直尺角度 \(rulerState.formattedAngleText)")
-                        .accessibilityIdentifier("ruler.angleBadge")
-
-                        if showsSpotlightToggle && !rulerState.isInteractingTwoFingers {
-                            let chipShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: YuewenMath.fib8, bottomTrailing: 1, bottomLeading: YuewenMath.fib5)
-                            Button {
-                                withAnimation(YuewenMotion.snappyTap) {
-                                    isSpotlightEnabled.toggle()
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: isSpotlightEnabled ? "light.beacon.max.fill" : "light.beacon.max")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("聚光")
-                                        .font(YuewenFonts.humanistUI(size: 11, weight: .bold))
-                                }
-                                .foregroundStyle(isSpotlightEnabled ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    chipShape
-                                        .fill(isSpotlightEnabled ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.porcelainSurface.opacity(0.94))
-                                        .overlay(
-                                            chipShape.strokeBorder(
-                                                isSpotlightEnabled ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.strongBorder,
-                                                lineWidth: 1.0
-                                            )
-                                        )
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(isSpotlightEnabled ? "关闭专注行聚光带" : "开启专注行聚光带")
-                            .accessibilityIdentifier("ruler.spotlightToggle")
-                        }
+                        Image(systemName: "angle")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                        Text(rulerState.formattedAngleText)
+                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(YuewenTheme.Colors.primaryText)
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        LiquidPuddleSurface(
+                            cornerRadius: YuewenMath.fib8,
+                            accentTint: YuewenAtelierTokens.vermilionAmber,
+                            seed: 0x5255_4C45_5201
+                        )
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("直尺角度 \(rulerState.formattedAngleText)")
+                    .accessibilityIdentifier("ruler.angleBadge")
                     .transition(.asymmetric(
                         insertion: .offset(x: 68, y: -24).combined(with: .opacity),
                         removal: .opacity
@@ -132,57 +83,10 @@ public struct PhysicalRulerOverlay: View {
                     rulerState.center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.52)
                 }
             }
-            .onChange(of: rulerState.center) { _, nextCenter in
-                if geo.size.height > 20 {
-                    spotlightVerticalRatio = max(0.15, min(0.85, nextCenter.y / geo.size.height))
-                }
-            }
         }
         .allowsHitTesting(rulerState.isVisible)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.physicalRuler")
-    }
-
-    @ViewBuilder
-    private func spotlightDimOverlay(in size: CGSize) -> some View {
-        Canvas { ctx, canvasSize in
-            let bounds = CGRect(origin: .zero, size: canvasSize)
-            var maskPath = Path()
-            maskPath.addRect(bounds)
-
-            if rulerState.isVisible {
-                let topRail = rulerState.infiniteRailEndpoints(inside: bounds, edge: .top)
-                let bottomRail = rulerState.infiniteRailEndpoints(inside: bounds, edge: .bottom)
-                maskPath.move(to: topRail.start)
-                maskPath.addLine(to: topRail.end)
-                maskPath.addLine(to: bottomRail.end)
-                maskPath.addLine(to: bottomRail.start)
-                maskPath.closeSubpath()
-
-                ctx.fill(maskPath, with: .color(Color.black.opacity(0.12)), style: FillStyle(eoFill: true))
-
-                var copperGuide = Path()
-                copperGuide.move(to: topRail.start)
-                copperGuide.addLine(to: topRail.end)
-                copperGuide.move(to: bottomRail.start)
-                copperGuide.addLine(to: bottomRail.end)
-                ctx.stroke(copperGuide, with: .color(YuewenAtelierTokens.vermilionAmber.opacity(0.38)), lineWidth: 0.9)
-            } else {
-                let bandHalfH: CGFloat = 28.0
-                let centerY = max(bandHalfH + 16, min(canvasSize.height - bandHalfH - 16, canvasSize.height * spotlightVerticalRatio))
-                let bandRect = CGRect(x: 0, y: centerY - bandHalfH, width: canvasSize.width, height: bandHalfH * 2)
-                maskPath.addRect(bandRect)
-
-                ctx.fill(maskPath, with: .color(Color.black.opacity(0.12)), style: FillStyle(eoFill: true))
-
-                var copperRails = Path()
-                copperRails.move(to: CGPoint(x: 0, y: bandRect.minY))
-                copperRails.addLine(to: CGPoint(x: canvasSize.width, y: bandRect.minY))
-                copperRails.move(to: CGPoint(x: 0, y: bandRect.maxY))
-                copperRails.addLine(to: CGPoint(x: canvasSize.width, y: bandRect.maxY))
-                ctx.stroke(copperRails, with: .color(YuewenAtelierTokens.vermilionAmber.opacity(0.42)), lineWidth: 0.85)
-            }
-        }
     }
 }
 
@@ -212,6 +116,7 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
         view.coordinator = context.coordinator
         view.configureGestures()
         view.applyRulerState(rulerState)
+        context.coordinator.attachSourceObserversIfNeeded()
         context.coordinator.refreshBackdropIfNeeded(force: true)
         return view
     }
@@ -219,10 +124,15 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: RulerInteractiveContainerView, context: Context) {
         context.coordinator.parent = self
         uiView.applyRulerState(rulerState)
+        context.coordinator.attachSourceObserversIfNeeded()
         if context.coordinator.lastRefreshToken != refreshToken {
             context.coordinator.lastRefreshToken = refreshToken
             context.coordinator.refreshBackdropIfNeeded(force: true)
         }
+    }
+
+    static func dismantleUIView(_ uiView: RulerInteractiveContainerView, coordinator: Coordinator) {
+        coordinator.detachSourceObservers()
     }
 
     @MainActor
@@ -233,9 +143,69 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
         private var startCenter: CGPoint = .zero
         private var startAngle: CGFloat = 0
         private var activeRotationsCount = 0
+        private var isPanningRuler = false
+        private weak var observedSourceView: UIView?
+        private var notificationTokens: [NSObjectProtocol] = []
+        private var scrollOffsetObservation: NSKeyValueObservation?
+        private var settleRefreshTask: Task<Void, Never>?
 
         init(parent: PhysicalRulerHostRepresentable) {
             self.parent = parent
+        }
+
+        func attachSourceObserversIfNeeded() {
+            let currentSource = parent.snapshotSourceViewProvider()
+            guard currentSource !== observedSourceView else { return }
+            detachSourceObservers()
+            observedSourceView = currentSource
+            guard let source = currentSource else { return }
+
+            let center = NotificationCenter.default
+            let names: [Notification.Name] = [
+                .PDFViewScaleChanged,
+                .PDFViewPageChanged,
+                .PDFViewVisiblePagesChanged
+            ]
+            for name in names {
+                let token = center.addObserver(forName: name, object: source, queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.scheduleSettledBackdropRefresh()
+                    }
+                }
+                notificationTokens.append(token)
+            }
+            if let scrollView = source.subviews.compactMap({ $0 as? UIScrollView }).first {
+                scrollOffsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.scheduleSettledBackdropRefresh()
+                    }
+                }
+            }
+        }
+
+        func detachSourceObservers() {
+            settleRefreshTask?.cancel()
+            settleRefreshTask = nil
+            scrollOffsetObservation?.invalidate()
+            scrollOffsetObservation = nil
+            for token in notificationTokens {
+                NotificationCenter.default.removeObserver(token)
+            }
+            notificationTokens.removeAll()
+            observedSourceView = nil
+        }
+
+        /// 当用户在直尺开启状态下滚动或缩放底层 PDF 时，等待滑动/缩放静止 140ms 后单次重采高清底图，
+        /// 既保证直尺拖拽与文档滚动期间 0 截屏（120fps 丝滑），又杜绝直尺玻璃画面停留在旧滚屏位置。
+        private func scheduleSettledBackdropRefresh() {
+            guard parent.rulerState.isVisible, !isPanningRuler, activeRotationsCount == 0 else { return }
+            settleRefreshTask?.cancel()
+            settleRefreshTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard self.parent.rulerState.isVisible, !self.isPanningRuler, self.activeRotationsCount == 0 else { return }
+                self.refreshBackdropIfNeeded(force: true)
+            }
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -246,8 +216,11 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
             guard let view = containerView else { return }
             switch pan.state {
             case .began:
+                isPanningRuler = true
                 startCenter = parent.rulerState.center
-                refreshBackdropIfNeeded(force: false)
+                if !view.hasBackdropTexture {
+                    refreshBackdropIfNeeded(force: true)
+                }
             case .changed:
                 let tr = pan.translation(in: view)
                 var next = parent.rulerState
@@ -262,8 +235,9 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
                 }
                 parent.rulerState = next
                 view.applyRulerState(next)
-                refreshBackdropIfNeeded(force: false)
+                // 拖动直尺时底层 PDF 画面未变动，绝不在拖动帧内重复抓取底图，确保 120fps 零卡顿
             case .ended, .cancelled:
+                isPanningRuler = false
                 if activeRotationsCount == 0 {
                     var next = parent.rulerState
                     next.isInteractingTwoFingers = false
@@ -271,7 +245,6 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
                     parent.rulerState = next
                     view.applyRulerState(next)
                 }
-                refreshBackdropIfNeeded(force: true)
             default:
                 break
             }
@@ -292,6 +265,9 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
                 }
                 parent.rulerState = next
                 view.applyRulerState(next)
+                if !view.hasBackdropTexture {
+                    refreshBackdropIfNeeded(force: true)
+                }
             case .changed:
                 var next = parent.rulerState
                 next.angleRadians = PhysicalRulerState.snappedAngleWithDetent(startAngle + rot.rotation)
@@ -305,7 +281,6 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
                 }
                 parent.rulerState = next
                 view.applyRulerState(next)
-                refreshBackdropIfNeeded(force: false)
             case .ended, .cancelled:
                 activeRotationsCount = max(0, activeRotationsCount - 1)
                 var next = parent.rulerState
@@ -313,7 +288,6 @@ fileprivate struct PhysicalRulerHostRepresentable: UIViewRepresentable {
                 next.twoFingerMidpoint = nil
                 parent.rulerState = next
                 view.applyRulerState(next)
-                refreshBackdropIfNeeded(force: true)
             default:
                 break
             }
@@ -443,9 +417,11 @@ final class RulerInteractiveContainerView: UIView {
         metalView.setNeedsDisplay()
     }
 
+    var hasBackdropTexture: Bool { backdropTexture != nil }
+
     func scheduleBackdropCapture(from sourceView: UIView, force: Bool) {
         let now = CACurrentMediaTime()
-        let throttle = force ? 0.05 : 0.16
+        let throttle = force ? 0.12 : 0.35
         guard now - lastCaptureTimestamp >= throttle,
               let metalDevice,
               bounds.width > 16,
@@ -456,18 +432,24 @@ final class RulerInteractiveContainerView: UIView {
         }
         lastCaptureTimestamp = now
 
-        // 以 0.35x 降采样快速采集 PDF 底图供 Snell 光学折射采样（高速无卡顿）
+        // 使用 1.5x 高清采样（彻底消除 0.35x 马赛克），并优先走 GPU 对齐的 drawHierarchy 快速抓取
+        let screenScale = window?.screen.scale ?? traitCollection.displayScale
+        let captureScale = max(1.25, min(screenScale > 0 ? screenScale : 2.0, 1.5))
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 0.35
+        format.scale = captureScale
         format.opaque = true
         let renderSize = bounds.size
         let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
         let snapshot = renderer.image { ctx in
-            UIColor(red: 0.96, green: 0.99, blue: 0.97, alpha: 1.0).setFill()
+            UIColor(red: 0.97, green: 0.96, blue: 0.93, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: renderSize))
             let sourceRect = convert(bounds, to: sourceView)
-            ctx.cgContext.translateBy(x: -sourceRect.origin.x, y: -sourceRect.origin.y)
-            sourceView.layer.render(in: ctx.cgContext)
+            let drawOrigin = CGPoint(x: -sourceRect.origin.x, y: -sourceRect.origin.y)
+            let targetRect = CGRect(origin: drawOrigin, size: sourceView.bounds.size)
+            if !sourceView.drawHierarchy(in: targetRect, afterScreenUpdates: false) {
+                ctx.cgContext.translateBy(x: drawOrigin.x, y: drawOrigin.y)
+                sourceView.layer.render(in: ctx.cgContext)
+            }
         }
         guard let cgImage = snapshot.cgImage else { return }
 

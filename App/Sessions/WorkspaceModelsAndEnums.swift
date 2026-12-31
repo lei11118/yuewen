@@ -37,6 +37,7 @@ public enum WorkspaceTool: String, CaseIterable, Identifiable, Sendable {
     case highlighter = "highlighter"
     case eraser = "eraser"
     case lasso = "lasso"
+    case occlusionCapture = "occlusionCapture"
 
     public var id: String { rawValue }
 
@@ -50,6 +51,7 @@ public enum WorkspaceTool: String, CaseIterable, Identifiable, Sendable {
         case .highlighter: return "荧光笔"
         case .eraser: return "橡皮"
         case .lasso: return "套索"
+        case .occlusionCapture: return "遮盖制卡"
         }
     }
 
@@ -63,12 +65,13 @@ public enum WorkspaceTool: String, CaseIterable, Identifiable, Sendable {
         case .highlighter: return "highlighter"
         case .eraser: return "eraser"
         case .lasso: return "lasso"
+        case .occlusionCapture: return "viewfinder.rectangular"
         }
     }
 
     public var writingToolMode: WritingToolMode? {
         switch self {
-        case .readSelect: return nil
+        case .readSelect, .occlusionCapture: return nil
         case .neutralPen: return .neutralPen
         case .fountainPen: return .fountainPen
         case .brushPen: return .brushPen

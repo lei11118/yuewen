@@ -2,6 +2,123 @@ import PDFKit
 import SwiftUI
 import UIKit
 
+/// 原页遮挡 PDF 坐标归一化与高清局部渲染共享工具：
+/// 统一基于 `.cropBox` 与 `page.transform(for: .cropBox)` 工作，
+/// 彻底兼容 `/Rotate`（0°/90°/180°/270°）、非零原点的 CropBox/MediaBox 与任意缩放倍率。
+public enum OcclusionPDFCoordinateHelper {
+    public struct RenderedSnippet: @unchecked Sendable {
+        public let image: UIImage
+        public let maskRelativeRect: CGRect
+
+        public init(image: UIImage, maskRelativeRect: CGRect) {
+            self.image = image
+            self.maskRelativeRect = maskRelativeRect
+        }
+    }
+
+    /// 将 PDF 未旋转页空间中的矩形（如 `pdfView.convert(_:to: page)` 或文本选区 `pageBounds`）
+    /// 转换为正向视觉显示空间下的左上原点归一化矩形 `[0, 1] × [0, 1]`。
+    public static func normalizedTopLeftRect(fromPageRect pageRect: CGRect, on page: PDFPage) -> CGRect {
+        let displayBox: PDFDisplayBox = .cropBox
+        let rawBox = page.bounds(for: displayBox)
+        let boxTransform = page.transform(for: displayBox)
+        let visualBounds = rawBox.applying(boxTransform).standardized
+        let visualW = max(1.0, visualBounds.width)
+        let visualH = max(1.0, visualBounds.height)
+
+        let visualSelection = pageRect.standardized.applying(boxTransform).standardized
+        let intersected = visualSelection.intersection(visualBounds)
+        let effectiveVisual: CGRect
+        if !intersected.isNull && intersected.width >= 4.0 && intersected.height >= 4.0 {
+            effectiveVisual = intersected
+        } else {
+            let cx = max(visualBounds.minX, min(visualBounds.maxX - 24.0, visualSelection.minX))
+            let cy = max(visualBounds.minY, min(visualBounds.maxY - 18.0, visualSelection.minY))
+            let cw = max(24.0, min(visualBounds.maxX - cx, visualSelection.width))
+            let ch = max(18.0, min(visualBounds.maxY - cy, visualSelection.height))
+            effectiveVisual = CGRect(x: cx, y: cy, width: cw, height: ch)
+        }
+
+        let normX = max(0.0, min(0.96, (effectiveVisual.minX - visualBounds.minX) / visualW))
+        let topFromBottom = effectiveVisual.maxY - visualBounds.minY
+        let normY = max(0.0, min(0.96, 1.0 - (topFromBottom / visualH)))
+        let normW = max(0.03, min(1.0 - normX, effectiveVisual.width / visualW))
+        let normH = max(0.02, min(1.0 - normY, effectiveVisual.height / visualH))
+        return CGRect(x: normX, y: normY, width: normW, height: normH)
+    }
+
+    /// 按正向视觉空间归一化矩形渲染包含上下文边距的高清原页局部图及遮挡幕布相对矩形。
+    public static func renderContextSnippet(
+        page: PDFPage,
+        normalizedMaskRect: CGRect,
+        padXFactor: CGFloat = 0.30,
+        padYFactor: CGFloat = 0.85,
+        minPadX: CGFloat = 0.09,
+        minPadY: CGFloat = 0.07,
+        targetPixelWidth: CGFloat = 680.0,
+        backgroundColor: UIColor = UIColor(red: 0.985, green: 0.972, blue: 0.945, alpha: 1.0)
+    ) -> RenderedSnippet? {
+        let displayBox: PDFDisplayBox = .cropBox
+        let rawBox = page.bounds(for: displayBox)
+        let boxTransform = page.transform(for: displayBox)
+        let visualBounds = rawBox.applying(boxTransform).standardized
+        guard visualBounds.width > 10.0, visualBounds.height > 10.0 else { return nil }
+
+        let nx = max(0.0, min(0.96, normalizedMaskRect.minX))
+        let ny = max(0.0, min(0.96, normalizedMaskRect.minY))
+        let nw = max(0.02, min(1.0 - nx, normalizedMaskRect.width))
+        let nh = max(0.02, min(1.0 - ny, normalizedMaskRect.height))
+
+        let padX = max(minPadX, nw * padXFactor)
+        let padY = max(minPadY, nh * padYFactor)
+        let cropLeft = max(0.0, nx - padX)
+        let cropTop = max(0.0, ny - padY)
+        let cropRight = min(1.0, nx + nw + padX)
+        let cropBottom = min(1.0, ny + nh + padY)
+        let cropW = max(0.16, cropRight - cropLeft)
+        let cropH = max(0.10, cropBottom - cropTop)
+
+        let cropVisualW = cropW * visualBounds.width
+        let cropVisualH = cropH * visualBounds.height
+        let cropVisualX = visualBounds.minX + cropLeft * visualBounds.width
+        let cropVisualY = visualBounds.minY + (1.0 - cropBottom) * visualBounds.height
+        guard cropVisualW > 4.0, cropVisualH > 4.0 else { return nil }
+
+        let scale = min(3.0, max(1.4, targetPixelWidth / max(1.0, cropVisualW)))
+        let outSize = CGSize(
+            width: max(80.0, (cropVisualW * scale).rounded()),
+            height: max(56.0, (cropVisualH * scale).rounded())
+        )
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: outSize, format: format)
+        let image = renderer.image { ctx in
+            backgroundColor.setFill()
+            ctx.fill(CGRect(origin: .zero, size: outSize))
+
+            let cg = ctx.cgContext
+            cg.saveGState()
+            cg.translateBy(x: 0, y: outSize.height)
+            cg.scaleBy(x: scale, y: -scale)
+            cg.translateBy(x: -cropVisualX, y: -cropVisualY)
+            // page.draw(with: .cropBox, to: cg) 内部自动施加 page.transform(for: .cropBox)，
+            // 与上方基于 visualBounds 的裁切窗口 100% 对齐，旋转页与非零原点页零偏移。
+            page.draw(with: displayBox, to: cg)
+            cg.restoreGState()
+        }
+
+        let relRect = CGRect(
+            x: (nx - cropLeft) / cropW,
+            y: (ny - cropTop) / cropH,
+            width: nw / cropW,
+            height: nh / cropH
+        )
+        return RenderedSnippet(image: image, maskRelativeRect: relRect)
+    }
+}
+
 /// P1 原页自由遮挡局部高清渲染器：
 /// - 在后台异步裁剪并高倍光栅化原 PDF 页面包含遮挡区域的上下文窗口；
 /// - 将 `FreeOcclusionMask` 归一化遮挡块精准覆盖于对应位置；
@@ -178,73 +295,34 @@ public struct OcclusionPageSnippetView: View {
             return
         }
         let targetPageIndex = mask.pageIndex
-        let nx = max(0.0, min(0.96, mask.normalizedX))
-        let ny = max(0.0, min(0.96, mask.normalizedY))
-        let nw = max(0.02, min(1.0 - nx, mask.normalizedWidth))
-        let nh = max(0.02, min(1.0 - ny, mask.normalizedHeight))
+        let normMask = CGRect(
+            x: max(0.0, min(0.96, mask.normalizedX)),
+            y: max(0.0, min(0.96, mask.normalizedY)),
+            width: max(0.02, min(1.0, mask.normalizedWidth)),
+            height: max(0.02, min(1.0, mask.normalizedHeight))
+        )
 
-        let output: (UIImage, CGRect)? = await Task.detached(priority: .userInitiated) {
+        let output: OcclusionPDFCoordinateHelper.RenderedSnippet? = await Task.detached(priority: .userInitiated) {
             guard targetPageIndex >= 0,
                   let doc = PDFDocument(url: url),
                   targetPageIndex < doc.pageCount,
                   let page = doc.page(at: targetPageIndex) else {
                 return nil
             }
-            let media = page.bounds(for: .mediaBox)
-            guard media.width > 10, media.height > 10 else { return nil }
-
-            // 上下文裁剪框：在遮挡区周围保留适度正文/公式上下文
-            let padX = max(0.10, nw * 0.35)
-            let padY = max(0.08, nh * 1.15)
-            let cropLeft = max(0.0, nx - padX)
-            let cropTop = max(0.0, ny - padY)
-            let cropRight = min(1.0, nx + nw + padX)
-            let cropBottom = min(1.0, ny + nh + padY)
-            let cropW = max(0.18, cropRight - cropLeft)
-            let cropH = max(0.12, cropBottom - cropTop)
-
-            let pdfCropWidth = CGFloat(cropW) * media.width
-            let pdfCropHeight = CGFloat(cropH) * media.height
-            let pdfCropX = media.minX + CGFloat(cropLeft) * media.width
-            let pdfCropY = media.minY + (1.0 - CGFloat(cropBottom)) * media.height
-
-            let targetPixelW: CGFloat = 680.0
-            let scale = min(3.0, max(1.4, targetPixelW / max(1.0, pdfCropWidth)))
-            let outSize = CGSize(
-                width: max(80, (pdfCropWidth * scale).rounded()),
-                height: max(56, (pdfCropHeight * scale).rounded())
+            return OcclusionPDFCoordinateHelper.renderContextSnippet(
+                page: page,
+                normalizedMaskRect: normMask,
+                padXFactor: 0.35,
+                padYFactor: 1.15,
+                minPadX: 0.10,
+                minPadY: 0.08
             )
-
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1.0
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(size: outSize, format: format)
-            let image = renderer.image { ctx in
-                UIColor(red: 0.985, green: 0.972, blue: 0.945, alpha: 1.0).setFill()
-                ctx.fill(CGRect(origin: .zero, size: outSize))
-
-                let cg = ctx.cgContext
-                cg.saveGState()
-                cg.translateBy(x: 0, y: outSize.height)
-                cg.scaleBy(x: scale, y: -scale)
-                cg.translateBy(x: -pdfCropX, y: -pdfCropY)
-                page.draw(with: .mediaBox, to: cg)
-                cg.restoreGState()
-            }
-
-            let relRect = CGRect(
-                x: CGFloat((nx - cropLeft) / cropW),
-                y: CGFloat((ny - cropTop) / cropH),
-                width: CGFloat(nw / cropW),
-                height: CGFloat(nh / cropH)
-            )
-            return (image, relRect)
         }.value
 
         guard !Task.isCancelled else { return }
-        if let (img, rel) = output {
-            renderedImage = img
-            maskRelativeRect = rel
+        if let rendered = output {
+            renderedImage = rendered.image
+            maskRelativeRect = rendered.maskRelativeRect
         }
     }
 }

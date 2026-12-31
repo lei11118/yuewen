@@ -13,7 +13,7 @@ public struct InkBrushMorphDrawerView: View {
     @State private var inkDrawerRippleDate: Date?
 
     private let brushes: [WorkspaceTool] = [
-        .neutralPen, .fountainPen, .brushPen, .graphitePencil, .highlighter, .eraser, .lasso, .readSelect
+        .neutralPen, .fountainPen, .brushPen, .graphitePencil, .highlighter, .eraser, .lasso, .occlusionCapture, .readSelect
     ]
 
     public init(
@@ -122,6 +122,9 @@ public struct InkBrushMorphDrawerView: View {
                     let bd: Color = selected ? YuewenTheme.Colors.primaryText : YuewenTheme.Colors.hairlineBorder
                     Button {
                         writing.workspaceTool = tool
+                        if tool == .occlusionCapture {
+                            writing.isInkDrawerOpen = false
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: tool.iconName)
@@ -222,18 +225,6 @@ public struct InkBrushMorphDrawerView: View {
             }
             .foregroundStyle(YuewenTheme.Colors.sunflowerGold)
             .accessibilityIdentifier("ink.openArcBtn")
-
-            Button {
-                withAnimation(YuewenMotion.snappyTap) {
-                    reading.isLineSpotlightEnabled.toggle()
-                }
-            } label: {
-                Image(systemName: reading.isLineSpotlightEnabled ? "light.beacon.max.fill" : "light.beacon.max")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(reading.isLineSpotlightEnabled ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.secondaryText)
-            .accessibilityLabel("行聚光带")
-            .accessibilityIdentifier("reader.spotlightBtn")
 
             Button {
                 let allWarmths = ReadingPaperWarmth.allCases

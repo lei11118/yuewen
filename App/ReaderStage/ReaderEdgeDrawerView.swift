@@ -15,6 +15,9 @@ public struct ReaderEdgeDrawerView: View {
     public let onToggleBackdropSettings: () -> Void
     public let onToggleTOC: () -> Void
     public let onToggleEPUBTypography: () -> Void
+    public let memoryDueCount: Int
+    public let onToggleMemorySpace: () -> Void
+    public let onToggleOcclusionCapture: () -> Void
 
     private struct DrawerActionSpec: Identifiable {
         let id: String
@@ -38,7 +41,10 @@ public struct ReaderEdgeDrawerView: View {
         onToggleDictionary: @escaping () -> Void,
         onToggleBackdropSettings: @escaping () -> Void,
         onToggleTOC: @escaping () -> Void,
-        onToggleEPUBTypography: @escaping () -> Void
+        onToggleEPUBTypography: @escaping () -> Void,
+        memoryDueCount: Int = 0,
+        onToggleMemorySpace: @escaping () -> Void = {},
+        onToggleOcclusionCapture: @escaping () -> Void = {}
     ) {
         self.reading = reading
         self.writing = writing
@@ -53,6 +59,9 @@ public struct ReaderEdgeDrawerView: View {
         self.onToggleBackdropSettings = onToggleBackdropSettings
         self.onToggleTOC = onToggleTOC
         self.onToggleEPUBTypography = onToggleEPUBTypography
+        self.memoryDueCount = memoryDueCount
+        self.onToggleMemorySpace = onToggleMemorySpace
+        self.onToggleOcclusionCapture = onToggleOcclusionCapture
     }
 
     private var drawerShape: ArchitecturalChamferShape {
@@ -201,12 +210,9 @@ public struct ReaderEdgeDrawerView: View {
     private var actionSpecs: [DrawerActionSpec] {
         var list: [DrawerActionSpec] = [
             DrawerActionSpec(id: "ink", accessID: "capsule.petal.ink", title: "笔刷盒", icon: "paintbrush.pointed", isActive: writing.isInkDrawerOpen, action: onToggleInkDrawer),
+            DrawerActionSpec(id: "occlusion", accessID: "capsule.petal.occlusion", title: "遮盖制卡", icon: "viewfinder.rectangular", isActive: writing.workspaceTool == .occlusionCapture, action: onToggleOcclusionCapture),
+            DrawerActionSpec(id: "memory", accessID: "capsule.petal.memory", title: memoryDueCount > 0 ? "记忆空间(\(memoryDueCount))" : "记忆空间", icon: "brain.head.profile", isActive: false, action: onToggleMemorySpace),
             DrawerActionSpec(id: "ruler", accessID: "capsule.petal.ruler", title: "物理直尺", icon: "ruler", isActive: writing.rulerState.isVisible, action: onToggleRuler),
-            DrawerActionSpec(id: "spotlight", accessID: "reader.drawer.spotlight", title: "行聚光", icon: reading.isLineSpotlightEnabled ? "light.beacon.max.fill" : "light.beacon.max", isActive: reading.isLineSpotlightEnabled) {
-                withAnimation(YuewenMotion.snappyTap) {
-                    reading.isLineSpotlightEnabled.toggle()
-                }
-            },
             DrawerActionSpec(id: "openFile", accessID: "capsule.petal.openFile", title: "打开资料", icon: "folder.badge.plus", isActive: false, action: onOpenDocumentPicker),
             DrawerActionSpec(id: "search", accessID: "capsule.petal.search", title: "全文检索", icon: "magnifyingglass", isActive: false, action: onToggleSearch),
             DrawerActionSpec(id: "dict", accessID: "capsule.petal.dict", title: "个人词典", icon: "character.book.closed", isActive: false, action: onToggleDictionary),

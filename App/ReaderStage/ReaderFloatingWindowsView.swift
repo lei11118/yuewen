@@ -551,27 +551,6 @@ public struct ReaderEPUBTypographyPanel: View {
                 }
 
                 Spacer(minLength: 4)
-
-                Button {
-                    withAnimation(YuewenMotion.snappyTap) { reading.isLineSpotlightEnabled.toggle() }
-                } label: {
-                    let on = reading.isLineSpotlightEnabled
-                    HStack(spacing: 4) {
-                        Image(systemName: on ? "light.beacon.max.fill" : "light.beacon.max")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("聚光").font(YuewenFonts.humanistUI(size: 11, weight: .bold))
-                    }
-                    .foregroundStyle(on ? YuewenAtelierTokens.warmApricotPaper : YuewenTheme.Colors.primaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5.5)
-                    .background(
-                        chipShape
-                            .fill(on ? YuewenAtelierTokens.deepAtelierEmerald : YuewenTheme.Colors.botanicalVeil)
-                            .overlay(chipShape.strokeBorder(on ? YuewenAtelierTokens.vermilionAmber : YuewenTheme.Colors.hairlineBorder, lineWidth: 0.9))
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("epub.spotlightToggle")
             }
 
             Text("异步防抖重排矢量书页，当前章节进度与书签平滑保持。")

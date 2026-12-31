@@ -14,12 +14,13 @@ public final class WritingSession {
                 if workspaceTool == .neutralPen || workspaceTool == .fountainPen || workspaceTool == .brushPen || workspaceTool == .graphitePencil {
                     activePenSubBrush = workspaceTool
                 }
+                arcController.occlusionCaptureActive = (workspaceTool == .occlusionCapture)
                 if let slot = ArcPaletteSlotKind(rawValue: workspaceTool.rawValue) {
                     arcController.selectedSlot = slot
                 } else if workspaceTool == .graphitePencil {
                     arcController.selectedSlot = .precisionTarget
                 }
-                if workspaceTool != .eraser && workspaceTool != .readSelect {
+                if workspaceTool != .eraser && workspaceTool != .readSelect && workspaceTool != .occlusionCapture {
                     previousNonEraserOrOtherTool = workspaceTool
                 }
             }
@@ -56,7 +57,7 @@ public final class WritingSession {
     }
 
     public var effectiveInputPolicy: TouchInputPolicy {
-        if workspaceTool == .readSelect {
+        if workspaceTool == .readSelect || workspaceTool == .occlusionCapture {
             return .passThroughToReader
         }
         return allowFingerWriting ? .pencilOrFinger : .pencilOnly
@@ -242,6 +243,13 @@ public final class WritingSession {
             arcController.close()
         case .readSelect:
             workspaceTool = .readSelect
+            arcController.close()
+        case .occlusionCapture:
+            let nextTool: WorkspaceTool = (workspaceTool == .occlusionCapture) ? previousNonEraserOrOtherTool : .occlusionCapture
+            workspaceTool = nextTool
+            if nextTool == .occlusionCapture {
+                isInkDrawerOpen = false
+            }
             arcController.close()
         case .paletteTune:
             isInkDrawerOpen.toggle()

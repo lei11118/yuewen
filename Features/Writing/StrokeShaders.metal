@@ -242,41 +242,42 @@ fragment float4 rulerRefractionFragmentShader(
 
     float normPos = clamp(signedNormal / halfH, -1.0, 1.0);
     float absNorm = abs(normPos);
-    float bevel = smoothstep(0.68, 1.0, absNorm);
+    // 真实高透光学亚克力尺剖面：中央平直透视区（absNorm < 0.74）保持近零畸变与文字锐度，
+    // 仅在上下斜切倒角棱边产生平滑自然的 Snell 微折射与克制色散，彻底告别涂抹与不自然撕裂。
+    float bevel = smoothstep(0.74, 1.0, absNorm);
     float nSign = sign(normPos);
 
-    // Snell 棱镜偏移：斜切倒角区呈现显著法向折射，中部呈微凸透镜倍率弯曲
-    float shiftMagnitude = nSign * (bevel * bevel * 14.5 + absNorm * 2.2);
+    float shiftMagnitude = nSign * (bevel * bevel * 3.6 + normPos * normPos * 0.55);
     float2 offsetPx = u.rulerNormal * shiftMagnitude;
+    float2 invViewport = 1.0 / max(u.viewportSize, float2(1.0));
 
     float2 uvBase = clamp(in.texCoord, float2(0.0), float2(1.0));
-    float2 uvR = clamp((screenPt + offsetPx * 0.84) / max(u.viewportSize, float2(1.0)), float2(0.0), float2(1.0));
-    float2 uvG = clamp((screenPt + offsetPx * 1.00) / max(u.viewportSize, float2(1.0)), float2(0.0), float2(1.0));
-    float2 uvB = clamp((screenPt + offsetPx * 1.18) / max(u.viewportSize, float2(1.0)), float2(0.0), float2(1.0));
+    // 仅在斜切棱边施加极轻色散（中央平直区零色散）
+    float chromaSpread = bevel * 0.038;
+    float2 uvR = clamp((screenPt + offsetPx * (1.0 - chromaSpread)) * invViewport, float2(0.0), float2(1.0));
+    float2 uvG = clamp((screenPt + offsetPx) * invViewport, float2(0.0), float2(1.0));
+    float2 uvB = clamp((screenPt + offsetPx * (1.0 + chromaSpread)) * invViewport, float2(0.0), float2(1.0));
 
-    float3 refractedColor = float3(0.92, 0.97, 0.94);
+    float3 refractedColor = float3(0.95, 0.97, 0.95);
     if (u.hasBackdropTexture > 0.5) {
         float r = backdropTex.sample(s, uvR).r;
         float g = backdropTex.sample(s, uvG).g;
         float b = backdropTex.sample(s, uvB).b;
         refractedColor = float3(r, g, b);
-        float3 neighborA = backdropTex.sample(s, clamp(uvG + u.rulerTangent * 0.003, float2(0.0), float2(1.0))).rgb;
-        float3 neighborB = backdropTex.sample(s, clamp(uvG - u.rulerTangent * 0.003, float2(0.0), float2(1.0))).rgb;
-        refractedColor = mix(refractedColor, (neighborA + neighborB) * 0.5, 0.22);
     } else {
-        float4 baseFallback = backdropTex.sample(s, uvBase);
-        refractedColor = mix(float3(0.91, 0.97, 0.93), baseFallback.rgb, 0.25);
+        // 无底图纹理绑定时绝不采样未绑定纹理槽，直接回退为清透光学玻璃基底色
+        refractedColor = float3(0.94, 0.97, 0.95);
     }
 
-    float3 crownGlassTint = float3(0.86, 0.96, 0.90);
-    float3 bodyColor = mix(refractedColor, crownGlassTint, 0.26 + 0.16 * bevel);
+    float3 crownGlassTint = float3(0.90, 0.96, 0.93);
+    float3 bodyColor = mix(refractedColor, crownGlassTint, 0.14 + 0.14 * bevel);
 
-    float fresnelRim = pow(bevel, 2.2) * 0.42;
-    float edgeHighlight = smoothstep(0.90, 0.985, absNorm) * (normPos < 0.0 ? 0.58 : 0.36);
-    float edgeBoundary = 1.0 - smoothstep(0.0, 2.0, abs(halfH - abs(signedNormal)));
-    float3 rimRGB = mix(float3(1.0), float3(0.56, 0.90, 0.72), bevel * 0.35);
+    float fresnelRim = pow(bevel, 2.4) * 0.26;
+    float edgeHighlight = smoothstep(0.91, 0.99, absNorm) * (normPos < 0.0 ? 0.36 : 0.22);
+    float edgeBoundary = 1.0 - smoothstep(0.0, 1.6, abs(halfH - abs(signedNormal)));
+    float3 rimRGB = mix(float3(1.0), float3(0.72, 0.92, 0.82), bevel * 0.30);
 
-    float3 finalRGB = bodyColor + rimRGB * (fresnelRim + edgeHighlight) + float3(0.94, 0.99, 0.96) * edgeBoundary * 0.38;
-    float outAlpha = edgeMask * (0.90 + 0.08 * bevel);
+    float3 finalRGB = bodyColor + rimRGB * (fresnelRim + edgeHighlight) + float3(0.95, 0.98, 0.96) * edgeBoundary * 0.28;
+    float outAlpha = edgeMask * (0.88 + 0.08 * bevel);
     return float4(clamp(finalRGB, 0.0, 1.0) * outAlpha, outAlpha);
 }

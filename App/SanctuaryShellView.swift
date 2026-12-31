@@ -58,6 +58,10 @@ public struct SanctuaryShellView: View {
                     modalAnchorRect = anchor
                     model.isSearchSheetOpen = true
                 },
+                onOpenMemorySpace: { anchor in
+                    modalAnchorRect = anchor
+                    model.isMemorySpaceOpen = true
+                },
                 onOpenBookWithTransition: onOpenBookWithTransition,
                 isSunflowerGlidingAway: isSunflowerGlidingAway
             )
@@ -131,6 +135,25 @@ public struct SanctuaryShellView: View {
                     BackupAndSettingsSheet(model: model, onClose: { model.isBackupSettingsOpen = false })
                 }
                 .zIndex(34)
+            }
+
+            if model.isMemorySpaceOpen {
+                ResizableFloatingWindow(
+                    windowID: "memorySpace",
+                    title: "记忆空间",
+                    subtitle: "FSRS-6 · SSP-MMC · FIRe",
+                    minSize: CGSize(width: 520, height: 440),
+                    defaultSize: CGSize(width: 820, height: 640),
+                    initialNormalizedOrigin: CGPoint(x: 0.5, y: 0.5),
+                    spawnAnchorRect: modalAnchorRect,
+                    entranceStyle: .bookUnfold,
+                    allowsBackgroundInteraction: true,
+                    closeIdentifier: "memorySpace.closeBtn",
+                    onClose: { model.isMemorySpaceOpen = false }
+                ) {
+                    MemorySanctuarySpaceView(model: model, onClose: { model.isMemorySpaceOpen = false })
+                }
+                .zIndex(36)
             }
         }
         .onAppear {

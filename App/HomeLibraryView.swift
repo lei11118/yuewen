@@ -69,6 +69,7 @@ public struct HomeLibraryView: View {
     public let onOpenDictionary: (_ anchor: CGRect?) -> Void
     public let onOpenBackupSettings: (_ anchor: CGRect?) -> Void
     public let onOpenSearch: (_ anchor: CGRect?) -> Void
+    public let onOpenMemorySpace: (_ anchor: CGRect?) -> Void
     public let onOpenBookWithTransition: ((BookOpeningDescriptor, @escaping @MainActor () -> Void) -> Void)?
     public let isSunflowerGlidingAway: Bool
 
@@ -96,6 +97,7 @@ public struct HomeLibraryView: View {
         onOpenDictionary: @escaping (_ anchor: CGRect?) -> Void,
         onOpenBackupSettings: @escaping (_ anchor: CGRect?) -> Void,
         onOpenSearch: @escaping (_ anchor: CGRect?) -> Void = { _ in },
+        onOpenMemorySpace: @escaping (_ anchor: CGRect?) -> Void = { _ in },
         onOpenBookWithTransition: ((BookOpeningDescriptor, @escaping @MainActor () -> Void) -> Void)? = nil,
         isSunflowerGlidingAway: Bool = false
     ) {
@@ -105,6 +107,7 @@ public struct HomeLibraryView: View {
         self.onOpenDictionary = onOpenDictionary
         self.onOpenBackupSettings = onOpenBackupSettings
         self.onOpenSearch = onOpenSearch
+        self.onOpenMemorySpace = onOpenMemorySpace
         self.onOpenBookWithTransition = onOpenBookWithTransition
         self.isSunflowerGlidingAway = isSunflowerGlidingAway
     }
@@ -1015,6 +1018,16 @@ public struct HomeLibraryView: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: isCompactHeader ? 5 : 6) {
+                        let dueMemoryCount = model.memory.quickDueCount(
+                            from: model.translationEngine.savedEntries
+                        )
+                        monolithGlassUtilityPill(
+                            title: dueMemoryCount > 0 ? "记忆 \(dueMemoryCount)" : "记忆空间",
+                            icon: "brain.head.profile",
+                            id: "home.memorySpaceBtn",
+                            tokens: tokens,
+                            action: { onOpenMemorySpace(anchorCache.rects["home.memorySpaceBtn"]) }
+                        )
                         monolithGlassUtilityPill(
                             title: "光影",
                             icon: "sun.max",

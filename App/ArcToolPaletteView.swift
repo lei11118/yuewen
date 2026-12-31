@@ -11,6 +11,7 @@ public final class ArcPaletteController {
     public var canRedo: Bool = false
     public var geometryAssistActive: Bool = false
     public var rulerActive: Bool = false
+    public var occlusionCaptureActive: Bool = false
     public var squeezeBeganTimestamp: TimeInterval?
 
     @ObservationIgnored
@@ -447,6 +448,7 @@ public struct ArcToolPaletteOverlayView: View {
         let d: CGFloat = 35
         let disabledAction = (slot.kind == .undo && !controller.canUndo) || (slot.kind == .redo && !controller.canRedo)
         let isOuterActive = (slot.kind == .rulerToggle && controller.rulerActive)
+            || (slot.kind == .occlusionCapture && controller.occlusionCaptureActive)
 
         Button {
             guard !disabledAction else { return }
@@ -580,6 +582,10 @@ public struct ArcToolPaletteOverlayView: View {
                     .font(.system(size: 13, weight: .light, design: .serif))
             }
             .foregroundStyle(fg)
+        case .occlusionCapture:
+            Image(systemName: "viewfinder.rectangular")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(fg)
         case .paletteTune:
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 14, weight: .medium))

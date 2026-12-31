@@ -569,4 +569,103 @@ final class M2LayoutAndSelectionTests: XCTestCase {
         XCTAssertTrue(verticalFlowSel.selectedNormalizedText.contains("Moreover, mathematical"))
         XCTAssertFalse(verticalFlowSel.selectedNormalizedText.contains("Empirical"))
     }
+
+    // MARK: - 6. 单栏版权页防伪分栏竖切 + 多词长 Run 精确边界选区回归
+
+    func testSingleColumnCopyrightPageNeverSplitsAndMultiWordRunBoundarySelection() throws {
+        // (A) 模拟单栏版权页：10 行完整英文单栏文本，词间空格偶发对齐在 x ≈ 235，且偶发 1 行含双项 ISBN
+        let linesContent: [[(String, CGFloat, CGFloat)]] = [
+            [("Copyright", 72, 56), ("2016", 132, 28), ("Rice", 164, 24), ("University", 192, 40), ("Creative", 242, 44), ("Commons", 290, 52), ("License", 346, 44)],
+            [("Textbook", 72, 52), ("content", 128, 44), ("produced", 176, 54), ("by", 232, 14), ("OpenStax", 252, 52), ("is", 308, 12), ("licensed", 324, 48)],
+            [("under", 72, 34), ("a", 110, 8), ("Creative", 122, 46), ("Commons", 172, 54), ("Attribution", 232, 62), ("4.0", 298, 18), ("International", 320, 68)],
+            [("You", 72, 22), ("may", 98, 24), ("redistribute", 126, 62), ("this", 192, 22), ("material", 220, 44), ("in", 268, 12), ("whole", 284, 34), ("or", 322, 14), ("part", 340, 24)],
+            [("ISBN-10:", 72, 48), ("1-938168-02-X", 124, 82), ("ISBN-13:", 264, 48), ("978-1-938168-02-4", 316, 102)],
+            [("All", 72, 18), ("trademarks", 94, 58), ("including", 156, 50), ("OpenStax", 210, 52), ("logo", 266, 26), ("and", 296, 22), ("covers", 322, 38)],
+            [("are", 72, 18), ("the", 94, 18), ("exclusive", 116, 48), ("property", 168, 46), ("of", 218, 12), ("Rice", 238, 24), ("University", 266, 56)],
+            [("Printed", 72, 40), ("in", 116, 12), ("the", 132, 18), ("United", 154, 38), ("States", 196, 36), ("of", 236, 12), ("America", 252, 46)],
+            [("Revision", 72, 46), ("History", 122, 42), ("published", 168, 52), ("online", 224, 36), ("at", 264, 12), ("openstax.org", 280, 72)],
+            [("For", 72, 20), ("questions", 96, 52), ("regarding", 152, 52), ("this", 208, 22), ("license", 236, 40), ("contact", 280, 42), ("support", 326, 44)]
+        ]
+        var copyrightFrags: [RawTextFragment] = []
+        let bodyStyle = TextFragmentStyleMetadata(fontName: "Times-Roman", fontSize: 10.5)
+        for (rowIdx, tokens) in linesContent.enumerated() {
+            let y = 660.0 - CGFloat(rowIdx) * 16.0
+            for (tIdx, tok) in tokens.enumerated() {
+                copyrightFrags.append(RawTextFragment(
+                    pageIndex: 0,
+                    text: tok.0,
+                    bounds: PDFPageRect(x: tok.1, y: y, width: tok.2, height: 11.0),
+                    followedByWhitespaceInSource: tIdx < tokens.count - 1,
+                    style: bodyStyle
+                ))
+            }
+        }
+        let copyrightLayer = TextNormalizer.buildPageTextLayer(
+            pageIndex: 0,
+            sourceKind: .nativePDF,
+            fragments: copyrightFrags,
+            pageWidth: 612,
+            graphicBarriers: [],
+            pageHeight: 792
+        )
+        let copyrightTree = try XCTUnwrap(copyrightLayer.layoutTree)
+        XCTAssertEqual(copyrightTree.maxBodyColumnCount, 1, "单栏版权页偶发词间空白对齐绝不可误切为多栏")
+
+        let selector = RangeSelectionEngine()
+        // 从第 1 行左端横跨到第 2 行右端拖选：必须连贯选中两整行，绝不竖着截断
+        let dragAcrossLines = try XCTUnwrap(selector.selectRange(
+            from: PDFPagePoint(x: 80, y: 665),
+            to: PDFPagePoint(x: 350, y: 649),
+            granularity: .customRange,
+            in: copyrightLayer,
+            documentFingerprint: "m2-copyright"
+        ))
+        XCTAssertTrue(dragAcrossLines.selectedNormalizedText.contains("Copyright 2016 Rice University Creative Commons License"))
+        XCTAssertTrue(dragAcrossLines.selectedNormalizedText.contains("Textbook content produced by OpenStax is licensed"))
+
+        // (B) 单条多词长 Run & 连续中文 Run 的字符/词边界精确截断
+        let multiWordFrags = [
+            RawTextFragment(
+                pageIndex: 0,
+                text: "Copyright 2016 Rice University All rights reserved",
+                bounds: PDFPageRect(x: 72, y: 500, width: 300, height: 12),
+                followedByWhitespaceInSource: false,
+                style: bodyStyle
+            ),
+            RawTextFragment(
+                pageIndex: 0,
+                text: "本书版权所有翻印必究",
+                bounds: PDFPageRect(x: 72, y: 476, width: 120, height: 12),
+                followedByWhitespaceInSource: false,
+                style: bodyStyle
+            )
+        ]
+        let multiLayer = TextNormalizer.buildPageTextLayer(
+            pageIndex: 0,
+            sourceKind: .nativePDF,
+            fragments: multiWordFrags,
+            pageWidth: 612,
+            graphicBarriers: [],
+            pageHeight: 792
+        )
+        // 50 字符宽 300pt => 每字符 6pt；"Rice" 在字符 15..18 (x ≈ 162..186)，"University" 在字符 20..29 (x ≈ 192..252)
+        let partialLatin = try XCTUnwrap(selector.selectRange(
+            from: PDFPagePoint(x: 174, y: 506),
+            to: PDFPagePoint(x: 222, y: 506),
+            granularity: .customRange,
+            in: multiLayer,
+            documentFingerprint: "m2-multiword"
+        ))
+        XCTAssertEqual(partialLatin.selectedNormalizedText, "Rice University", "多词长 run 局部拖选应按词边界精确截断")
+
+        // 10 个汉字宽 120pt => 每字 12pt；"版"(idx 2, x=96..108) 到 "有"(idx 5, x=132..144)
+        let partialCJK = try XCTUnwrap(selector.selectRange(
+            from: PDFPagePoint(x: 102, y: 482),
+            to: PDFPagePoint(x: 138, y: 482),
+            granularity: .customRange,
+            in: multiLayer,
+            documentFingerprint: "m2-multiword"
+        ))
+        XCTAssertEqual(partialCJK.selectedNormalizedText, "版权所有", "无空格中文长 run 局部拖选应按单字边界精确截断")
+    }
 }

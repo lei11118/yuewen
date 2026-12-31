@@ -122,12 +122,33 @@ public final class RangeSelectionEngine {
 
         let lowRunIdx = min(startRunIdx, endRunIdx)
         let highRunIdx = max(startRunIdx, endRunIdx)
+        let isForward = (startRunIdx <= endRunIdx)
         let firstRun = layer.originalRuns[lowRunIdx]
         let lastRun = layer.originalRuns[highRunIdx]
+        let firstPoint = isForward ? startPoint : endPoint
+        let lastPoint = isForward ? endPoint : startPoint
 
-        guard let startNorm = layer.normalizedRange(forReadingRange: firstRun.readingRange),
-              let endNorm = layer.normalizedRange(forReadingRange: lastRun.readingRange) else {
-            return nil
+        // 当 granularity == .character 时严格截断到单字符；
+        // 当 granularity == .customRange 时：多词长 run 按词边界截断、连续中日韩 run 按字符截断、
+        // 单个西文词 run 保持整词完整（避免触点落在单词中部时把 "Left" 截断成 "ft"）。
+        let startNorm: UTF16Range
+        let endNorm: UTF16Range
+        if granularity == .customRange || granularity == .character {
+            guard let sNorm = boundarySubRange(in: firstRun, at: firstPoint, granularity: granularity, layer: layer)
+                    ?? layer.normalizedRange(forReadingRange: firstRun.readingRange),
+                  let eNorm = boundarySubRange(in: lastRun, at: lastPoint, granularity: granularity, layer: layer)
+                    ?? layer.normalizedRange(forReadingRange: lastRun.readingRange) else {
+                return nil
+            }
+            startNorm = sNorm
+            endNorm = eNorm
+        } else {
+            guard let sNorm = layer.normalizedRange(forReadingRange: firstRun.readingRange),
+                  let eNorm = layer.normalizedRange(forReadingRange: lastRun.readingRange) else {
+                return nil
+            }
+            startNorm = sNorm
+            endNorm = eNorm
         }
 
         let low = min(startNorm.location, endNorm.location)
@@ -365,6 +386,69 @@ public final class RangeSelectionEngine {
     }
 
     // MARK: - MathSpan & Character Granularity Helpers
+
+    private func boundarySubRange(
+        in run: OriginalTextRun,
+        at point: PDFPagePoint,
+        granularity: SelectionGranularity,
+        layer: PageTextLayer
+    ) -> UTF16Range? {
+        if granularity == .character {
+            return characterSubRange(in: run, at: point, layer: layer)
+        }
+        let text = run.text
+        guard text.count > 1 else {
+            return layer.normalizedRange(forReadingRange: run.readingRange)
+        }
+        let hasInternalWhitespace = text.contains(where: { $0.isWhitespace })
+        if hasInternalWhitespace {
+            let rect = run.bounds.cgRect
+            guard rect.width > 0.5 else {
+                return layer.normalizedRange(forReadingRange: run.readingRange)
+            }
+            let frac = max(0.0, min(0.9999, (point.x - rect.minX) / rect.width))
+            let charIdx = min(text.count - 1, max(0, Int(frac * CGFloat(text.count))))
+            var strIdx = text.index(text.startIndex, offsetBy: charIdx)
+            if text[strIdx].isWhitespace {
+                // 若恰好落在词间空格，向就近非空字符靠拢
+                if let rightNonWS = text[strIdx...].firstIndex(where: { !$0.isWhitespace }) {
+                    strIdx = rightNonWS
+                } else if let leftNonWS = text[..<strIdx].lastIndex(where: { !$0.isWhitespace }) {
+                    strIdx = leftNonWS
+                } else {
+                    return characterSubRange(in: run, at: point, layer: layer)
+                }
+            }
+            var tokenStart = strIdx
+            while tokenStart > text.startIndex {
+                let prev = text.index(before: tokenStart)
+                if text[prev].isWhitespace { break }
+                tokenStart = prev
+            }
+            var tokenEnd = text.index(after: strIdx)
+            while tokenEnd < text.endIndex && !text[tokenEnd].isWhitespace {
+                tokenEnd = text.index(after: tokenEnd)
+            }
+            let utf16Offset = text.utf16.distance(from: text.startIndex, to: tokenStart)
+            let utf16Len = text.utf16.distance(from: tokenStart, to: tokenEnd)
+            let subReading = UTF16Range(location: run.readingRange.location + utf16Offset, length: max(1, utf16Len))
+            return layer.normalizedRange(forReadingRange: subReading)
+                ?? layer.normalizedRange(forReadingRange: run.readingRange)
+        }
+        // 无空格的连续 CJK 文本串按单字精确切分；单个西文词/数字 run 保持完整不拦腰截断
+        let containsCJK = text.unicodeScalars.contains { s in
+            let v = s.value
+            return (0x3040...0x30FF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0x4E00...0x9FFF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+                || (0xF900...0xFAFF).contains(v)
+        }
+        if containsCJK {
+            return characterSubRange(in: run, at: point, layer: layer)
+        }
+        return layer.normalizedRange(forReadingRange: run.readingRange)
+    }
 
     private func characterSubRange(
         in run: OriginalTextRun,

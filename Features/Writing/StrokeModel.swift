@@ -1146,8 +1146,35 @@ public enum StrokeGeometrySnapper {
         public let samples: [RawTouchSample]
     }
 
-    public static func snapIfRecognizable(samples: [RawTouchSample]) -> SnapResult? {
-        guard samples.count >= 6 else { return nil }
+    /// 判断笔迹末尾是否刻意停顿驻留（GoodNotes / Notability 标准的 Draw-and-Hold 规整手势），
+    /// 彻底避免正常书写汉字、英文或公式时误触发自动图形规整。
+    public static func hasEndOfStrokeHold(
+        samples: [RawTouchSample],
+        minimumDwellSeconds: TimeInterval = 0.36,
+        maxDriftPoints: CGFloat = 6.5
+    ) -> Bool {
+        guard samples.count >= 4, let last = samples.last else { return false }
+        var earliestWithinHoldTime = last.timestamp
+        for sample in samples.reversed() {
+            let d = hypot(sample.x - last.x, sample.y - last.y)
+            if d <= maxDriftPoints {
+                earliestWithinHoldTime = sample.timestamp
+            } else {
+                break
+            }
+        }
+        return (last.timestamp - earliestWithinHoldTime) >= minimumDwellSeconds
+    }
+
+    public static func snapIfRecognizable(
+        samples: [RawTouchSample],
+        requireEndHold: Bool = false
+    ) -> SnapResult? {
+        guard samples.count >= 8 else { return nil }
+        if requireEndHold && !hasEndOfStrokeHold(samples: samples) {
+            return nil
+        }
+
         let start = samples[0].pagePoint
         let end = samples[samples.count - 1].pagePoint
         let chord = hypot(end.x - start.x, end.y - start.y)
@@ -1166,26 +1193,37 @@ public enum StrokeGeometrySnapper {
             minY = min(minY, p1.y)
             maxY = max(maxY, p1.y)
         }
-        guard pathLen >= 24.0 else { return nil }
+        // 过滤常规短字笔画（汉字横竖撇捺、英文字母 l/I/1/- 等通常 < 42pt）
+        guard pathLen >= 42.0 else { return nil }
 
-        // 1. 直线检测：首尾弦长接近路径总长，且各点到直线的最大偏离可控
-        if chord >= 24.0, chord / pathLen >= 0.92 {
+        // 1. 直线检测：首尾弦长严格贴合路径总长（>= 0.955），且最大偏离可控
+        if chord >= 42.0, chord / pathLen >= 0.955 {
             let maxDeviation = maxDistanceFromSegment(samples: samples, a: start, b: end)
-            if maxDeviation <= max(7.0, chord * 0.045) {
+            if maxDeviation <= min(6.0, max(2.2, chord * 0.032)) {
                 let interpolated = interpolatePolyline([start, end], pointsPerEdge: 18, baseSample: samples[0], endTimestamp: samples[samples.count - 1].timestamp)
                 return SnapResult(kind: .line, samples: interpolated)
             }
         }
 
-        // 闭合形状判定：首尾距离相对外接框对角线足够接近
-        let diag = hypot(maxX - minX, maxY - minY)
-        guard diag >= 30.0, chord <= max(28.0, diag * 0.28) else { return nil }
+        // 闭合形状判定：外接框足够大（避免把汉字“口/日/O/0”误变图形）且首尾明显闭合
+        let boxW = maxX - minX
+        let boxH = maxY - minY
+        let diag = hypot(boxW, boxH)
+        let boxPerimeter = 2.0 * (boxW + boxH)
+        guard diag >= 48.0,
+              boxW >= 18.0,
+              boxH >= 18.0,
+              chord <= min(22.0, diag * 0.22),
+              pathLen >= boxPerimeter * 0.68,
+              pathLen <= boxPerimeter * 1.35 else {
+            return nil
+        }
 
-        // 2. 椭圆/圆检测：各点到外接中心椭圆方程均方根误差极小
+        // 2. 椭圆/圆检测：各点到外接中心椭圆方程误差极小且无尖角折返
         let cx = (minX + maxX) * 0.5
         let cy = (minY + maxY) * 0.5
-        let rx = max(6.0, (maxX - minX) * 0.5)
-        let ry = max(6.0, (maxY - minY) * 0.5)
+        let rx = max(9.0, boxW * 0.5)
+        let ry = max(9.0, boxH * 0.5)
         var radialErrors: [CGFloat] = []
         radialErrors.reserveCapacity(samples.count)
         for s in samples {
@@ -1194,7 +1232,9 @@ public enum StrokeGeometrySnapper {
             radialErrors.append(abs(hypot(nx, ny) - 1.0))
         }
         let meanRadialErr = radialErrors.reduce(0, +) / CGFloat(radialErrors.count)
-        if meanRadialErr < 0.145 {
+        let sortedRadial = radialErrors.sorted()
+        let p90RadialErr = sortedRadial[min(sortedRadial.count - 1, Int(Double(sortedRadial.count) * 0.90))]
+        if meanRadialErr < 0.115 && p90RadialErr < 0.24 {
             var ellipsePts: [PDFPagePoint] = []
             let count = 36
             let startTheta = atan2(start.y - cy, start.x - cx)
@@ -1206,14 +1246,27 @@ public enum StrokeGeometrySnapper {
             return SnapResult(kind: .ellipse, samples: snapped)
         }
 
-        // 3. 矩形检测：各点贴近外接框四条边
+        // 3. 矩形检测：各点贴近外接框四条边，且四条边均须实际被笔迹覆盖（防 U/L/口 误判）
         var edgeErrors: CGFloat = 0
+        let edgeTol = min(5.5, max(2.5, diag * 0.048))
+        var hitLeft = 0
+        var hitRight = 0
+        var hitTop = 0
+        var hitBottom = 0
         for s in samples {
-            let dxEdge = min(abs(s.x - minX), abs(s.x - maxX))
-            let dyEdge = min(abs(s.y - minY), abs(s.y - maxY))
-            edgeErrors += min(dxEdge, dyEdge)
+            let dLeft = abs(s.x - minX)
+            let dRight = abs(s.x - maxX)
+            let dBottom = abs(s.y - minY)
+            let dTop = abs(s.y - maxY)
+            let dMin = min(min(dLeft, dRight), min(dBottom, dTop))
+            edgeErrors += dMin
+            if dLeft <= edgeTol { hitLeft += 1 }
+            if dRight <= edgeTol { hitRight += 1 }
+            if dBottom <= edgeTol { hitBottom += 1 }
+            if dTop <= edgeTol { hitTop += 1 }
         }
-        if (edgeErrors / CGFloat(samples.count)) <= max(7.5, diag * 0.06) {
+        let allFourSidesCovered = hitLeft >= 2 && hitRight >= 2 && hitTop >= 2 && hitBottom >= 2
+        if allFourSidesCovered && (edgeErrors / CGFloat(samples.count)) <= edgeTol {
             let corners = [
                 PDFPagePoint(x: minX, y: minY),
                 PDFPagePoint(x: maxX, y: minY),

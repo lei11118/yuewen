@@ -249,7 +249,7 @@ final class B3StrokeEngineTests: XCTestCase {
         XCTAssertEqual(ArcPaletteStateMachine.innerRadius, 90.0)
         XCTAssertEqual(ArcPaletteStateMachine.outerRadius, 146.0)
         XCTAssertEqual(ArcPaletteStateMachine.allSlots.count, 9)
-        XCTAssertEqual(ArcPaletteStateMachine.outerSlots.count, 5)
+        XCTAssertEqual(ArcPaletteStateMachine.outerSlots.count, 6)
 
         let bounds = CGRect(x: 0, y: 0, width: 1024, height: 1024)
         let center = CGPoint(x: 500, y: 500)
@@ -260,7 +260,8 @@ final class B3StrokeEngineTests: XCTestCase {
         XCTAssertEqual(palette.totalSpanDegrees, 108.0, accuracy: 0.01)
         XCTAssertEqual(palette.revealedSlotIndices, [2, 3, 4, 5])
         XCTAssertNil(palette.hitTestRevealedSlot(at: pointOnRing(center: center, angleDeg: -76.5)), "未展开区域的隐藏工具禁止误触命中")
-        XCTAssertEqual(palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -127.0, radius: ArcPaletteStateMachine.outerRadius))?.kind, .readSelect)
+        XCTAssertEqual(palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -136.0, radius: ArcPaletteStateMachine.outerRadius))?.kind, .readSelect)
+        XCTAssertEqual(palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -120.0, radius: ArcPaletteStateMachine.outerRadius))?.kind, .occlusionCapture)
 
         // 2. 非 Pencil 悬浮、或 Pencil 悬浮在圆心空白/环内中间槽位时绝不能展开
         _ = palette.updatePencilHover(at: center, isPencilHover: true)
@@ -296,10 +297,22 @@ final class B3StrokeEngineTests: XCTestCase {
         _ = ccwPalette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -238.5), isPencilHover: true)
         XCTAssertTrue(ccwPalette.isSlotRevealed(0))
 
-        // 5. 验证外圈含物理直尺 (.rulerToggle) 且离开延伸区后自动触发缩回
+        // 5. 验证外圈 6 枚功能翼精准命中（含物理直尺 -152°、撤回 -184°、重做 -168°、调参 -104°）且离开延伸区后自动触发缩回
         XCTAssertEqual(
-            palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -144.0, radius: ArcPaletteStateMachine.outerRadius))?.kind,
+            palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -184.0, radius: ArcPaletteStateMachine.outerRadius))?.kind,
+            .undo
+        )
+        XCTAssertEqual(
+            palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -168.0, radius: ArcPaletteStateMachine.outerRadius))?.kind,
+            .redo
+        )
+        XCTAssertEqual(
+            palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -152.0, radius: ArcPaletteStateMachine.outerRadius))?.kind,
             .rulerToggle
+        )
+        XCTAssertEqual(
+            palette.hitTestOuterSlot(at: pointOnRing(center: center, angleDeg: -104.0, radius: ArcPaletteStateMachine.outerRadius))?.kind,
+            .paletteTune
         )
         _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -90.0), isPencilHover: true)
         _ = palette.updatePencilHover(at: pointOnRing(center: center, angleDeg: -55.0), isPencilHover: true)
@@ -460,6 +473,70 @@ final class B3StrokeEngineTests: XCTestCase {
         editor.undo()
         XCTAssertEqual(editor.strokes.filter { $0.pageIndex == 0 }.count, 2)
         XCTAssertEqual(editor.strokes.filter { $0.pageIndex == 1 }.count, 1)
+    }
+
+    func testDrawAndHoldGeometrySnapperRejectsQuickWritingAndSnapsOnHold() {
+        // 1. 快速正常手写横线（无末端停顿）：启用 requireEndHold 时绝不误规整
+        let quickLine: [RawTouchSample] = (0...14).map { i in
+            RawTouchSample(
+                point: PDFPagePoint(x: 60.0 + CGFloat(i) * 8.0, y: 200.0 + sin(CGFloat(i)) * 0.8),
+                timestamp: Double(i) * 0.008,
+                force: 0.55
+            )
+        }
+        XCTAssertFalse(StrokeGeometrySnapper.hasEndOfStrokeHold(samples: quickLine))
+        XCTAssertNil(StrokeGeometrySnapper.snapIfRecognizable(samples: quickLine, requireEndHold: true), "快速书写横划未停顿不得误触发图形规整")
+
+        // 2. 相同直线末尾刻意停顿 0.42s（漂移 < 2pt）：应精准规整为 .line
+        var heldLine = quickLine
+        let endPt = heldLine.last!.pagePoint
+        heldLine.append(RawTouchSample(point: PDFPagePoint(x: endPt.x + 1.0, y: endPt.y - 0.5), timestamp: 0.34, force: 0.5))
+        heldLine.append(RawTouchSample(point: PDFPagePoint(x: endPt.x + 0.4, y: endPt.y + 0.6), timestamp: 0.54, force: 0.5))
+        XCTAssertTrue(StrokeGeometrySnapper.hasEndOfStrokeHold(samples: heldLine))
+        XCTAssertEqual(StrokeGeometrySnapper.snapIfRecognizable(samples: heldLine, requireEndHold: true)?.kind, .line)
+
+        // 3. 短笔画（总长 30pt < 42pt，即使停顿也不应误变图形，保护汉字短横/竖/英文字母 l）
+        var shortHeldLine: [RawTouchSample] = (0...10).map { i in
+            RawTouchSample(point: PDFPagePoint(x: 100.0 + CGFloat(i) * 3.0, y: 120.0), timestamp: Double(i) * 0.01, force: 0.5)
+        }
+        shortHeldLine.append(RawTouchSample(point: PDFPagePoint(x: 130.0, y: 120.0), timestamp: 0.55, force: 0.5))
+        XCTAssertNil(StrokeGeometrySnapper.snapIfRecognizable(samples: shortHeldLine, requireEndHold: true))
+
+        // 4. 小字号字母 O / 汉字“口”（对角线 34pt < 48pt，即使停顿也不误变椭圆/矩形）
+        var smallO: [RawTouchSample] = (0...24).map { i in
+            let theta = CGFloat(i) * (.pi * 2.0) / 24.0
+            return RawTouchSample(
+                point: PDFPagePoint(x: 200.0 + cos(theta) * 12.0, y: 200.0 + sin(theta) * 12.0),
+                timestamp: Double(i) * 0.01,
+                force: 0.5
+            )
+        }
+        smallO.append(RawTouchSample(point: smallO.last!.pagePoint, timestamp: 0.70, force: 0.5))
+        XCTAssertNil(StrokeGeometrySnapper.snapIfRecognizable(samples: smallO, requireEndHold: true))
+
+        // 5. 刻意绘制大椭圆（r=48pt）+ 末端停顿 -> .ellipse
+        var bigCircle: [RawTouchSample] = (0...32).map { i in
+            let theta = CGFloat(i) * (.pi * 2.0) / 32.0
+            return RawTouchSample(
+                point: PDFPagePoint(x: 260.0 + cos(theta) * 48.0, y: 260.0 + sin(theta) * 42.0),
+                timestamp: Double(i) * 0.01,
+                force: 0.55
+            )
+        }
+        bigCircle.append(RawTouchSample(point: bigCircle.last!.pagePoint, timestamp: 0.80, force: 0.55))
+        XCTAssertEqual(StrokeGeometrySnapper.snapIfRecognizable(samples: bigCircle, requireEndHold: true)?.kind, .ellipse)
+
+        // 6. 刻意绘制大矩形（四边完整闭合覆盖）+ 末端停顿 -> .rectangle
+        var rectPts: [PDFPagePoint] = []
+        for i in 0...6 { rectPts.append(PDFPagePoint(x: 100.0 + CGFloat(i) * 20.0, y: 100.0)) }
+        for i in 1...6 { rectPts.append(PDFPagePoint(x: 220.0, y: 100.0 + CGFloat(i) * 15.0)) }
+        for i in 1...6 { rectPts.append(PDFPagePoint(x: 220.0 - CGFloat(i) * 20.0, y: 190.0)) }
+        for i in 1...6 { rectPts.append(PDFPagePoint(x: 100.0, y: 190.0 - CGFloat(i) * 15.0)) }
+        var bigRect: [RawTouchSample] = rectPts.enumerated().map { idx, pt in
+            RawTouchSample(point: pt, timestamp: Double(idx) * 0.015, force: 0.5)
+        }
+        bigRect.append(RawTouchSample(point: rectPts.last!, timestamp: 0.90, force: 0.5))
+        XCTAssertEqual(StrokeGeometrySnapper.snapIfRecognizable(samples: bigRect, requireEndHold: true)?.kind, .rectangle)
     }
 
     private func pointOnRing(center: CGPoint, angleDeg: CGFloat, radius: CGFloat = ArcPaletteStateMachine.innerRadius) -> CGPoint {

@@ -419,22 +419,28 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(rulerPetal.waitForExistence(timeout: 3.0), "Edge drawer must expose capsule.petal.ruler")
         rulerPetal.tap()
 
-        let spotlightToggle = app.buttons["ruler.spotlightToggle"]
-        XCTAssertTrue(spotlightToggle.waitForExistence(timeout: 3.5), "Physical ruler must expose ruler.spotlightToggle")
-        spotlightToggle.tap()
+        let rulerAngleBadge = app.descendants(matching: .any)["ruler.angleBadge"].firstMatch
+        XCTAssertTrue(rulerAngleBadge.waitForExistence(timeout: 3.5), "Physical ruler must expose ruler.angleBadge")
         Thread.sleep(forTimeInterval: 0.45)
-        attachScreenshot(from: app, named: "15_ribbon_bookmark_spotlight")
+        attachScreenshot(from: app, named: "15_ribbon_bookmark_ruler")
 
-        // 还原关闭聚光带与直尺，再从右缘抽屉返回首页
-        if spotlightToggle.exists {
-            spotlightToggle.tap()
-            Thread.sleep(forTimeInterval: 0.2)
-        }
+        // 还原关闭直尺，验证自定义框选遮盖制卡入口，再从右缘抽屉返回首页
         _ = revealRightEdgeDrawer(in: app)
         if rulerPetal.exists {
             rulerPetal.tap()
             Thread.sleep(forTimeInterval: 0.25)
         }
+        let occlusionPetal = app.buttons["capsule.petal.occlusion"]
+        if occlusionPetal.waitForExistence(timeout: 2.5) {
+            occlusionPetal.tap()
+            let exitCapture = app.buttons["occlusion.exitCaptureBtn"]
+            XCTAssertTrue(exitCapture.waitForExistence(timeout: 3.5), "Occlusion capture mode must expose occlusion.exitCaptureBtn")
+            Thread.sleep(forTimeInterval: 0.3)
+            attachScreenshot(from: app, named: "15b_occlusion_capture_overlay")
+            exitCapture.tap()
+            XCTAssertTrue(waitUntilNotExists(exitCapture, timeout: 3.0), "Occlusion capture overlay must dismiss cleanly")
+        }
+        _ = revealRightEdgeDrawer(in: app)
         let returnHome = app.buttons["capsule.petal.home"]
         XCTAssertTrue(returnHome.waitForExistence(timeout: 3.0))
         returnHome.tap()
@@ -517,6 +523,26 @@ final class YuewenUITests: XCTestCase {
         XCTAssertTrue(closeSettings.waitForExistence(timeout: 2.5))
         closeSettings.tap()
         XCTAssertTrue(waitUntilNotExists(settingsSheet, timeout: 3.5), "Settings sheet must dismiss cleanly")
+
+        // 5. 首页独立记忆空间入口验收（统计总览 / 卡库管理 / 沉浸复习三工作区切换）
+        let memorySpaceBtn = app.buttons["home.memorySpaceBtn"]
+        XCTAssertTrue(memorySpaceBtn.waitForExistence(timeout: 3.5), "Home header must expose home.memorySpaceBtn")
+        memorySpaceBtn.tap()
+        let memorySpaceRoot = app.descendants(matching: .any)["memorySpace.root"].firstMatch
+        XCTAssertTrue(memorySpaceRoot.waitForExistence(timeout: 4.0), "Memory Sanctuary Space floating window must open")
+        Thread.sleep(forTimeInterval: 0.35)
+        attachScreenshot(from: app, named: "19_memory_sanctuary_overview")
+
+        let reviewTab = app.buttons["memorySpace.tab.沉浸复习"]
+        if reviewTab.waitForExistence(timeout: 2.5) {
+            reviewTab.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+            attachScreenshot(from: app, named: "20_memory_sanctuary_review")
+        }
+        let closeMemory = app.descendants(matching: .any)["memorySpace.closeBtn"].firstMatch
+        XCTAssertTrue(closeMemory.waitForExistence(timeout: 2.5), "Memory Space window must expose memorySpace.closeBtn")
+        closeMemory.tap()
+        XCTAssertTrue(waitUntilNotExists(memorySpaceRoot, timeout: 3.5), "Memory Space window must dismiss cleanly")
     }
 
     @MainActor
