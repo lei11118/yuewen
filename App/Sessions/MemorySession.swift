@@ -53,7 +53,9 @@ public final class MemorySession {
     public private(set) var vocabFatigueTracker = WorkingMemoryLoadController.SessionFatigueTracker()
     public private(set) var lastVocabARTSDecision: ARTSRatingMapper.MappingDecision?
 
-    public var vocabFatigueState: MemorySessionFatigueState { vocabFatigueTracker.state }
+    public var vocabFatigueState: MemorySessionFatigueState {
+        vocabFatigueTracker.effectiveSnapshot(asOf: Date()).state
+    }
 
     private let shouldPersistDefaults: Bool
     private weak var databaseStore: UserDatabaseStore?
@@ -464,7 +466,7 @@ public final class MemorySession {
         from entries: [SavedDictionaryEntry],
         now: Date = Date()
     ) -> [SavedDictionaryEntry] {
-        _ = vocabFatigueTracker.checkRestResetIfNeeded(now: now)
+        let sessionSnap = vocabFatigueTracker.effectiveSnapshot(asOf: now)
 
         let dueHorizon = now.addingTimeInterval(86400.0)
         var dueSoonWords = Set<String>()
@@ -504,10 +506,10 @@ public final class MemorySession {
             allItems: items,
             parameters: currentFSRSParameters,
             targetStabilityDays: sspMMCTargetDays,
-            fatigueState: vocabFatigueTracker.state,
+            fatigueState: sessionSnap.state,
             slotCap: slotCap,
-            recentReviewedTitles: vocabFatigueTracker.recentReviewedTitles,
-            consecutiveCorrectByCard: vocabFatigueTracker.consecutiveCorrectByCard,
+            recentReviewedTitles: sessionSnap.recentReviewedTitles,
+            consecutiveCorrectByCard: sessionSnap.consecutiveCorrectByCard,
             now: now
         )
         return ordered.compactMap { entryByID[$0.id] }

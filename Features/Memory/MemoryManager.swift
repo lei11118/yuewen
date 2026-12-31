@@ -25,7 +25,9 @@ public final class MemoryManager {
     public private(set) var lastParetoReport: ParetoRetentionSimulator.SimulationReport?
     public private(set) var lastARTSDecision: ARTSRatingMapper.MappingDecision?
 
-    public var fatigueState: MemorySessionFatigueState { fatigueTracker.state }
+    public var fatigueState: MemorySessionFatigueState {
+        fatigueTracker.effectiveSnapshot(asOf: Date()).state
+    }
 
     /// 是否允许在有效转移数达到门槛（>= 400 且较上次尝试增长 >= 20%）时后台静默拟合个人权重。
     public var autoPersonalFitEnabled: Bool = true
@@ -239,7 +241,7 @@ public final class MemoryManager {
     // MARK: - 待复习队列（M5 工作记忆槽位控流 + 前摄干扰打散 + 积压急救 + 疲劳熔断 + 短语打包优先）
 
     public func dueCards(asOf now: Date = Date(), deckID: String? = nil) -> [MemoryCardRecord] {
-        _ = fatigueTracker.checkRestResetIfNeeded(now: now)
+        let sessionSnap = fatigueTracker.effectiveSnapshot(asOf: now)
 
         let scopedCards = cards.filter { card in
             if let deckID, card.deckID != deckID { return false }
@@ -285,10 +287,10 @@ public final class MemoryManager {
             allItems: items,
             parameters: parameters,
             targetStabilityDays: sspMMCTargetDays,
-            fatigueState: fatigueTracker.state,
+            fatigueState: sessionSnap.state,
             slotCap: slotCap,
-            recentReviewedTitles: fatigueTracker.recentReviewedTitles,
-            consecutiveCorrectByCard: fatigueTracker.consecutiveCorrectByCard,
+            recentReviewedTitles: sessionSnap.recentReviewedTitles,
+            consecutiveCorrectByCard: sessionSnap.consecutiveCorrectByCard,
             now: now
         )
         return ordered.compactMap { cardByID[$0.id] }

@@ -396,6 +396,7 @@ public enum FSRS6Optimizer {
     private struct FoldResult: Sendable {
         var dayDeltas: [(day: Int, delta: Double)] = []
         var selectedLambda: Double = FSRS6Optimizer.fallbackLambda
+        var weights: [Double] = FSRSParameters.defaultFSRS6Weights
     }
 
     public static func fitPersonalParameters(
@@ -574,7 +575,7 @@ public enum FSRS6Optimizer {
                 deltas.append((Int(hotEvents[evIdx].calendarDayKey), localLosses[evIdx] - immutablePrior[evIdx]))
             }
 
-            let foldResult = FoldResult(dayDeltas: deltas, selectedLambda: chosenLam)
+            let foldResult = FoldResult(dayDeltas: deltas, selectedLambda: chosenLam, weights: foldWeights)
             foldResultsLock.withLock { box in
                 box[foldOffset] = foldResult
             }
@@ -594,6 +595,7 @@ public enum FSRS6Optimizer {
             }
         }
         let finalLambda = foldResults.last?.selectedLambda ?? fallbackLambda
+        let warmStartWeights = foldResults.last?.weights ?? prior
         let cvMeanDelta = totalDeltaCount > 0 ? (totalDeltaSum / Double(totalDeltaCount)) : 0.0
 
         // 4. 合并后 4 块的 Delta_i，按自然日做 Block Bootstrap，仅当 95% CI 上界 < 0 才采纳
@@ -641,8 +643,9 @@ public enum FSRS6Optimizer {
             activeMask: fullMask,
             cardSpans: fullSpans,
             l2Lambda: finalLambda,
-            maxIterations: clampedIters,
-            learningRate: learningRate,
+            maxIterations: max(8, clampedIters / 2 + 2),
+            learningRate: learningRate * 0.75,
+            initialWeights: warmStartWeights,
             traceScratch: &fullTrace
         )
         evaluatePerEventLogLosses(weights: finalWeights, hotEvents: hotEvents, cardRanges: cardRanges, into: &finalLosses)
@@ -816,9 +819,10 @@ public enum FSRS6Optimizer {
         l2Lambda: Double,
         maxIterations: Int,
         learningRate: Double,
+        initialWeights: [Double] = FSRSParameters.defaultFSRS6Weights,
         traceScratch: inout [BackwardStepTrace]
     ) -> [Double] {
-        var w = FSRSParameters.defaultFSRS6Weights
+        var w = initialWeights
         var bestW = w
         var grad = [Double](repeating: 0.0, count: 21)
         var m = [Double](repeating: 0.0, count: 21)

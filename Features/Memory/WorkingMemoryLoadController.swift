@@ -115,6 +115,19 @@ public enum WorkingMemoryLoadController {
             consecutiveCorrectByCard = [:]
         }
 
+        /// 纯只读有效会话快照（不触发 `@Observable` 写通知，可安全在 SwiftUI `body` 渲染期读取）。
+        public func effectiveSnapshot(asOf now: Date) -> (
+            state: MemorySessionFatigueState,
+            recentReviewedTitles: [String],
+            consecutiveCorrectByCard: [UUID: Int]
+        ) {
+            if let last = state.lastReviewedAt,
+               now.timeIntervalSince(last) >= WorkingMemoryLoadController.sessionRestResetIntervalSeconds {
+                return (.normal, [], [:])
+            }
+            return (state, recentReviewedTitles, consecutiveCorrectByCard)
+        }
+
         /// 若距上次显式复习已超过 10 分钟，视为休息后的新会话，重置窗口并恢复 `.normal`。
         @discardableResult
         public mutating func checkRestResetIfNeeded(now: Date) -> Bool {
