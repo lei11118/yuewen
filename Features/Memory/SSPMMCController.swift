@@ -1100,7 +1100,7 @@ public enum SSPMMCController {
         // SSP-MMC 相对固定留存率的保守 8% 耗时节省累计
         var explicitReviewSeconds = 0.0
         for log in logs where !log.isImplicitReview {
-            if let ms = log.totalInteractionMs ?? log.recallLatencyMs {
+            if let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.totalInteractionMs ?? log.recallLatencyMs) {
                 explicitReviewSeconds += Double(ms) / 1000.0
             } else {
                 explicitReviewSeconds += MemoryMaterialGroup.group(for: log.materialKind).coldStartRecallSeconds

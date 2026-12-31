@@ -263,6 +263,10 @@ struct PersonalDictionarySheet: View {
         .onAppear {
             reloadReviewQueue()
         }
+        .onDisappear {
+            microToastTask?.cancel()
+            microToastTask = nil
+        }
         .onChange(of: model.translationEngine.savedEntries.count) { _, _ in
             reloadReviewQueue()
         }
@@ -675,6 +679,7 @@ struct PersonalDictionarySheet: View {
                                 updated.translation = TranslationSanitizer.pureTranslation(editedTranslation, maxSegments: 5)
                                 updated.note = editedNote.isEmpty ? nil : editedNote
                                 model.translationEngine.upsertEntry(updated)
+                                reloadReviewQueue()
                                 editingEntry = nil
                             }
                             .buttonStyle(SwissButtonStyle(.primary, compact: true))
@@ -801,6 +806,8 @@ struct PersonalDictionarySheet: View {
 
                 Button {
                     model.translationEngine.deleteEntry(id: entry.id)
+                    model.memory.handleDeletedVocabularyEntry(id: entry.id)
+                    reloadReviewQueue()
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption.weight(.bold))
@@ -1049,9 +1056,10 @@ struct PersonalDictionarySheet: View {
                     showingKnowledgeCardCreator = true
                 } label: {
                     Image(systemName: "plus.rectangle.on.rectangle")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
-                        .frame(width: 28, height: 24)
+                        .frame(width: 34, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("新建公式或概念卡")
@@ -1105,9 +1113,10 @@ struct PersonalDictionarySheet: View {
                     }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(YuewenTheme.Colors.primaryText)
-                        .frame(width: 28, height: 24)
+                        .frame(width: 34, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("dict.review.exportMenu")
             }

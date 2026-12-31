@@ -286,9 +286,13 @@ public final class MemoryManager {
     }
 
     public func setDeckPolicy(_ policy: DeckMemoryPolicy) {
+        let oldDefaultPreset = deckPolicies["default"]?.preset
         deckPolicies[policy.id] = policy
         if policy.id == "default" {
             parameters = parameters.withRequestRetention(policy.effectiveTargetRetention())
+            if oldDefaultPreset != policy.preset, policyTable != nil {
+                scheduleSSPMMCPolicyTableRefresh()
+            }
         }
         onDidUpdateDeckPolicies?(deckPolicies)
     }

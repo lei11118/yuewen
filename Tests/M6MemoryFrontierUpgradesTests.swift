@@ -642,4 +642,98 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
 
         await model.shutdownForTeardown()
     }
+
+    // MARK: - Test 10: 终审加固（防双拟合竞争、串行建卡落盘、删除失效防 Undo 僵尸复活）
+
+    func test10AuditHardeningNoDoubleFitSerialPersistenceAndDeleteInvalidatesUndo() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("m6_audit_hardening.sqlite")
+        let store = UserDatabaseStore(databaseURL: dbURL)
+        let model = PrototypeWorkspaceModel(
+            databaseStore: store,
+            assetsDirectory: dir,
+            shouldLoadDefaults: false
+        )
+        await model.bootstrapPersistentState()
+
+        // 10a. MemorySession 默认接管全量拟合，底层 MemoryManager 局部自动拟合必须默认关闭，杜绝双拟合竞争
+        XCTAssertFalse(model.memory.memoryManager.autoPersonalFitEnabled, "MemorySession 必须关闭底层局部自动拟合以消除并发竞争")
+        model.memory.autoPersonalFitEnabled = false
+
+        let t0 = Date(timeIntervalSince1970: 1_766_000_000)
+
+        // 10b. 新建知识卡后立即复习 -> 走同一串行 SQLite 队列，重启重载后严格保留复习后状态（reps == 1），不会被建卡旧状态覆盖
+        let card = model.createManualKnowledgeCard(
+            title: "拉格朗日中值定理",
+            promptText: "陈述条件与结论",
+            answerText: "存在 ξ ∈ (a, b) 使得 f'(ξ) = (f(b)-f(a))/(b-a)",
+            materialKind: .theorem
+        )
+        _ = model.memory.reviewKnowledgeCardBinary(
+            card.id,
+            remembered: true,
+            recallLatencyMs: 2600,
+            totalInteractionMs: 8500,
+            hintLevelUsed: .none,
+            hadHandwrittenAttempt: true,
+            now: t0
+        )
+        XCTAssertTrue(model.memory.canUndoLastReview)
+        XCTAssertNotNil(model.memory.lastVocabARTSDecision)
+        await model.memory.flushPendingPersistence()
+
+        let persistedCards = await store.loadMemoryCards()
+        let persistedCard = try XCTUnwrap(persistedCards.first(where: { $0.id == card.id }))
+        XCTAssertEqual(persistedCard.fsrsState.reps, 1, "串行写盘必须保证复习后状态最终生效，绝不被建卡旧快照覆盖")
+
+        // 10c. 删除已复习知识卡 -> 必须立即失效 Undo 快照并清理 SQLite，防止 Undo 复活已删卡片
+        model.memory.handleDeletedKnowledgeCard(id: card.id)
+        XCTAssertFalse(model.memory.canUndoLastReview, "删除刚复习的卡片后必须失效待撤销快照")
+        XCTAssertFalse(model.memory.undoLastReview())
+        await model.memory.flushPendingPersistence()
+        let cardsAfterDelete = await store.loadMemoryCards()
+        XCTAssertFalse(cardsAfterDelete.contains(where: { $0.id == card.id }))
+
+        // 10d. 生词复习 -> 正常撤销清空 lastVocabARTSDecision；再次复习后删除生词 -> 清理孤儿状态并失效 Undo
+        let vocab = SavedDictionaryEntry(
+            wordOrPhrase: "eigenvalue",
+            translation: "特征值",
+            contextSentence: "Compute the eigenvalue of matrix A.",
+            sourceLanguage: "en",
+            targetLanguage: "zh-Hans",
+            documentFingerprint: "doc_audit",
+            pageIndex: 0,
+            savedAt: t0
+        )
+        _ = model.memory.reviewVocabularyEntryBinary(
+            vocab.id,
+            remembered: true,
+            recallLatencyMs: 1800,
+            totalInteractionMs: 2100,
+            allSavedEntries: [vocab],
+            now: t0
+        )
+        XCTAssertNotNil(model.memory.lastVocabARTSDecision)
+        XCTAssertTrue(model.memory.undoLastReview())
+        XCTAssertNil(model.memory.lastVocabARTSDecision, "撤销复习后应同步清空 ARTS 判定提示")
+
+        _ = model.memory.reviewVocabularyEntryBinary(
+            vocab.id,
+            remembered: true,
+            recallLatencyMs: 1900,
+            totalInteractionMs: 2200,
+            allSavedEntries: [vocab],
+            now: t0
+        )
+        XCTAssertNotNil(model.memory.vocabFSRSStates[vocab.id])
+        model.memory.handleDeletedVocabularyEntry(id: vocab.id)
+        XCTAssertNil(model.memory.vocabFSRSStates[vocab.id], "删除生词后必须清理内存中的 FSRS 状态")
+        XCTAssertFalse(model.memory.canUndoLastReview, "删除刚复习的生词后必须失效 Undo 防止复活孤儿状态")
+        await model.memory.flushPendingPersistence()
+        let persistedVocabStates = await store.loadVocabFSRSStates()
+        XCTAssertNil(persistedVocabStates[vocab.id], "删除生词后必须清理 SQLite 中的孤儿 FSRS 状态")
+
+        await model.shutdownForTeardown()
+    }
 }

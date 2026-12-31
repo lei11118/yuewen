@@ -90,6 +90,10 @@ public struct CompactFragmentReviewView: View {
             reloadQueue()
             resetCardClocks()
         }
+        .onDisappear {
+            microToastTask?.cancel()
+            microToastTask = nil
+        }
         .onChange(of: scenePhase) { _, newPhase in
             let active = (newPhase == .active)
             retrievalStopwatch.setSceneActive(active)
@@ -99,7 +103,7 @@ public struct CompactFragmentReviewView: View {
             reloadQueue()
             resetCardInteractionState()
         }
-        .onChange(of: savedEntries.count) { _, _ in
+        .onChange(of: savedEntries) { _, _ in
             reloadQueue()
         }
         .onChange(of: memory.memoryManager.cards.count) { _, _ in

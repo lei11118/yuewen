@@ -178,6 +178,9 @@ public final class MemorySession {
     ) {
         self.memoryManager = memoryManager
         self.shouldPersistDefaults = shouldPersistDefaults
+        // 由 MemorySession 统一托管全量合并日志（生词 + 全知识卡）的门控拟合与 SQLite 落盘，
+        // 关闭底层 MemoryManager 局部自动拟合，彻底消除双拟合并发竞争与未持久化覆盖。
+        self.memoryManager.autoPersonalFitEnabled = false
         wireMemoryManagerPersistenceCallbacks()
         if shouldPersistDefaults {
             isBootstrapping = true
@@ -267,6 +270,54 @@ public final class MemorySession {
     /// 等待所有排队中的异步 SQLite 写入落盘完成（用于安全关闭与应用重启恢复测试）。
     public func flushPendingPersistence() async {
         await pendingPersistenceTask?.value
+    }
+
+    /// 经由同一串行 SQLite 队列持久化新创建的知识卡与原页遮挡掩膜，消除“建卡后立即复习”的并发写盘乱序竞态。
+    public func persistCreatedCard(_ card: MemoryCardRecord, occlusion: FreeOcclusionMask? = nil) {
+        enqueueDBWrite { store in
+            if let occlusion {
+                await store.upsertOcclusion(occlusion)
+            }
+            await store.upsertMemoryCard(card)
+        }
+    }
+
+    /// 删除个人生词条目时同步清理孤儿 FSRS 状态并安全失效指向该词条的待撤销快照，防止 Undo 复活孤儿数据。
+    public func handleDeletedVocabularyEntry(id: UUID) {
+        let hadState = (vocabFSRSStates.removeValue(forKey: id) != nil)
+        lastVocabImplicitAt.removeValue(forKey: id)
+        if case .vocabulary(let primaryID, _, let prevPropagated, _, _, _, _) = lastUndoPayload,
+           primaryID == id || prevPropagated[id] != nil {
+            lastUndoPayload = nil
+            lastVocabARTSDecision = nil
+        }
+        if hadState || databaseStore != nil {
+            enqueueDBWrite { store in
+                await store.deleteVocabFSRSState(for: id)
+            }
+        }
+    }
+
+    /// 删除全知识卡片时同步清理 SQLite 与关联遮挡，并安全失效引用该卡片的待撤销快照，防止 Undo 僵尸复活。
+    public func handleDeletedKnowledgeCard(id: UUID) {
+        let linkedOcclusionIDs = memoryManager.occlusions
+            .filter { $0.linkedCardID == id }
+            .map(\.id)
+        memoryManager.deleteCard(id: id)
+        if case .knowledgeCard(let artifacts, _) = lastUndoPayload {
+            let referencesCard = artifacts.previousCard.id == id
+                || artifacts.previousAffectedOtherCards.contains(where: { $0.id == id })
+            if referencesCard {
+                lastUndoPayload = nil
+                lastVocabARTSDecision = nil
+            }
+        }
+        enqueueDBWrite { store in
+            await store.deleteMemoryCard(id: id)
+            for maskID in linkedOcclusionIDs {
+                await store.deleteOcclusion(id: maskID)
+            }
+        }
     }
 
     public var currentFSRSParameters: FSRSParameters {
@@ -1071,6 +1122,7 @@ public final class MemorySession {
     public func undoLastReview() -> Bool {
         guard let payload = lastUndoPayload else { return false }
         lastUndoPayload = nil
+        lastVocabARTSDecision = nil
         lastMicroFeedbackMessage = "已撤销上一次复习"
 
         switch payload {

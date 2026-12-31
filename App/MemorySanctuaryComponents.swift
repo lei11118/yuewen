@@ -138,18 +138,24 @@ public struct OcclusionPageSnippetView: View {
     }
 
     private func renderPageSnippetAsync() async {
+        // 切换卡片时立刻清理旧图与拖拽偏移，避免短暂残留上一张遮挡卡画面或原文档缺失时误显旧图
+        renderedImage = nil
+        peelDragX = 0
+        maskRelativeRect = CGRect(x: 0.12, y: 0.30, width: 0.76, height: 0.40)
+
         guard let url = pdfURL else {
-            renderedImage = nil
             return
         }
         let targetPageIndex = mask.pageIndex
-        let nx = mask.normalizedX
-        let ny = mask.normalizedY
-        let nw = mask.normalizedWidth
-        let nh = mask.normalizedHeight
+        let nx = max(0.0, min(0.96, mask.normalizedX))
+        let ny = max(0.0, min(0.96, mask.normalizedY))
+        let nw = max(0.02, min(1.0 - nx, mask.normalizedWidth))
+        let nh = max(0.02, min(1.0 - ny, mask.normalizedHeight))
 
         let output: (UIImage, CGRect)? = await Task.detached(priority: .userInitiated) {
-            guard let doc = PDFDocument(url: url),
+            guard targetPageIndex >= 0,
+                  let doc = PDFDocument(url: url),
+                  targetPageIndex < doc.pageCount,
                   let page = doc.page(at: targetPageIndex) else {
                 return nil
             }
@@ -204,6 +210,7 @@ public struct OcclusionPageSnippetView: View {
             return (image, relRect)
         }.value
 
+        guard !Task.isCancelled else { return }
         if let (img, rel) = output {
             renderedImage = img
             maskRelativeRect = rel

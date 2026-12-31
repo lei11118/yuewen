@@ -860,12 +860,11 @@ public extension PrototypeWorkspaceModel {
         let linkedCard = mask.linkedCardID.flatMap { cid in
             memory.memoryManager.cards.first(where: { $0.id == cid })
         }
-        let store = databaseStore
-        Task {
-            await store.upsertOcclusion(mask)
-            if let linkedCard {
-                await store.upsertMemoryCard(linkedCard)
-            }
+        if let linkedCard {
+            memory.persistCreatedCard(linkedCard, occlusion: mask)
+        } else {
+            let store = databaseStore
+            Task { await store.upsertOcclusion(mask) }
         }
         lookup.dismissActiveTranslation()
         lookup.showSelectionBanner("已创建原页遮挡卡（可在「间隔复习」手写揭幕）")
@@ -907,10 +906,7 @@ public extension PrototypeWorkspaceModel {
             linkedNodeID: linkedNodeID,
             deckID: deckID
         )
-        let store = databaseStore
-        Task {
-            await store.upsertMemoryCard(card)
-        }
+        memory.persistCreatedCard(card)
         return card
     }
 

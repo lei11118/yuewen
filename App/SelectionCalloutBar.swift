@@ -40,9 +40,12 @@ public struct SelectionCalloutBar: View {
 
     public var body: some View {
         GeometryReader { geo in
-            let barW: CGFloat = min(576, max(416, geo.size.width - 28))
+            let safeSpan = max(240, geo.size.width - 20)
+            let barW: CGFloat = min(584, safeSpan)
             let anchorX = selectionScreenRect.isEmpty ? geo.size.width * 0.5 : selectionScreenRect.midX
-            let clampedX = max(barW * 0.5 + 14, min(geo.size.width - barW * 0.5 - 14, anchorX))
+            let minX = barW * 0.5 + 10
+            let maxX = geo.size.width - barW * 0.5 - 10
+            let clampedX = minX <= maxX ? max(minX, min(maxX, anchorX)) : geo.size.width * 0.5
             let anchorY: CGFloat = {
                 if selectionScreenRect.isEmpty {
                     return 118
@@ -53,55 +56,65 @@ public struct SelectionCalloutBar: View {
                 return min(geo.size.height - 86, selectionScreenRect.maxY + 34)
             }()
 
-            HStack(spacing: 4) {
+            let rowContent = HStack(spacing: 4) {
                 calloutActionButton(title: "复制", icon: "doc.on.doc", id: "copy", action: onCopy)
+                calloutDivider
+                calloutActionButton(title: "翻译", icon: "character.bubble", id: "translate", accent: true, action: onTranslate)
+                calloutDivider
+                calloutActionButton(title: "编辑", icon: "square.and.pencil", id: "edit", action: onEdit)
+                calloutDivider
+                calloutActionButton(title: "查询", icon: "magnifyingglass", id: "query", action: onQuery)
+                calloutDivider
+                calloutActionButton(title: "共享", icon: "square.and.arrow.up", id: "share", action: onShare)
+                if let onCreateOcclusion {
                     calloutDivider
-                    calloutActionButton(title: "翻译", icon: "character.bubble", id: "translate", accent: true, action: onTranslate)
-                    calloutDivider
-                    calloutActionButton(title: "编辑", icon: "square.and.pencil", id: "edit", action: onEdit)
-                    calloutDivider
-                    calloutActionButton(title: "查询", icon: "magnifyingglass", id: "query", action: onQuery)
-                    calloutDivider
-                    calloutActionButton(title: "共享", icon: "square.and.arrow.up", id: "share", action: onShare)
-                    if let onCreateOcclusion {
-                        calloutDivider
-                        calloutActionButton(title: "遮挡", icon: "rectangle.dashed", id: "occlusion", action: onCreateOcclusion)
-                    }
-                    calloutDivider
-
-                    Button(action: onSpeak) {
-                        Image(systemName: "speaker.wave.2")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(YuewenTheme.Colors.primaryText)
-                            .frame(minWidth: 38, minHeight: 38)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("朗读")
-                    .accessibilityIdentifier("selection.btn.speak")
-
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(YuewenTheme.Colors.secondaryText)
-                            .frame(minWidth: 38, minHeight: 38)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("取消选择")
-                    .accessibilityIdentifier("selection.btn.dismiss")
+                    calloutActionButton(title: "遮挡", icon: "rectangle.dashed", id: "occlusion", action: onCreateOcclusion)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .frame(maxWidth: barW)
-                .background(
-                    LiquidPuddleSurface(
-                        cornerRadius: YuewenMath.fib8,
-                        accentTint: YuewenTheme.Colors.sunflowerGold,
-                        seed: 0x5345_4C45_4354,
-                        clarity: .adaptive
-                    )
+                calloutDivider
+
+                Button(action: onSpeak) {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .frame(minWidth: 38, minHeight: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("朗读")
+                .accessibilityIdentifier("selection.btn.speak")
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                        .frame(minWidth: 38, minHeight: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消选择")
+                .accessibilityIdentifier("selection.btn.dismiss")
+            }
+
+            Group {
+                if barW < 520 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        rowContent
+                    }
+                } else {
+                    rowContent
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .frame(maxWidth: barW)
+            .background(
+                LiquidPuddleSurface(
+                    cornerRadius: YuewenMath.fib8,
+                    accentTint: YuewenTheme.Colors.sunflowerGold,
+                    seed: 0x5345_4C45_4354,
+                    clarity: .adaptive
                 )
+            )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("selection.calloutBar")
             .transition(.asymmetric(
