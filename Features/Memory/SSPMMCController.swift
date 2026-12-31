@@ -58,12 +58,13 @@ public enum SSPMMCController {
             self.sampleCount = sampleCount
         }
 
-        /// 从显式非二键合成日志估计用户条件评分分布（满 30 条启用 Dirichlet 平滑估计，否则保持单 Good 基线）。
+        /// 从全部显式成功复习日志（含二键 ARTS 实际输出与 4 档显式评分）估计条件转移分布，
+        /// 保证默认二键模式下贝尔曼期望转移与运行时调度器分布一致（满 30 条启用 Dirichlet 平滑估计）。
         public static func estimate(from logs: [ReviewTrainingLogRecord]) -> RatingDistribution {
             var h = 0
             var g = 0
             var e = 0
-            for log in logs where !log.isImplicitReview && !log.isBinarySynthesizedRating && log.recalledSuccessfully {
+            for log in logs where !log.isImplicitReview && log.recalledSuccessfully {
                 switch log.userRating {
                 case .hard: h += 1
                 case .good: g += 1
@@ -160,6 +161,8 @@ public enum SSPMMCController {
         public let iterations: Int
         public let maxResidualSeconds: Double
         public let valueCapSeconds: Double
+        /// 相对固定 R=0.90 策略的真实贝尔曼期望成本节省比例（基于同网格策略评估计算，零硬编码）。
+        public let estimatedSavingRatioVsFixed90: Double
     }
 
     /// 三材料组完整 SSP-MMC 策略快照（纯值类型 `Sendable`，可在后台计算后零锁发布至主线程）。
@@ -397,9 +400,10 @@ public enum SSPMMCController {
             var recalledMs: [Int] = []
             var lapsedMs: [Int] = []
             var actrPairs: [(r: Double, ms: Int)] = []
+            var motorOverheadPairs: [(totalMs: Int, pureMs: Int)] = []
 
             for log in logs where !log.isImplicitReview {
-                // 优先采用完整交互耗时 totalInteractionMs（含手写与核对）反映 SSP-MMC 真实时间成本
+                // 优先采用完整交互耗时 totalInteractionMs（含手写与核对）反映 SSP-MMC 真实总成本
                 guard MemoryMaterialGroup.group(for: log.materialKind) == group,
                       let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.totalInteractionMs ?? log.recallLatencyMs) else {
                     continue
@@ -408,7 +412,17 @@ public enum SSPMMCController {
                 if log.recalledSuccessfully {
                     recalledMs.append(ms)
                     if let r = log.predictedRetrievability, r >= 0.15, r <= 0.985 {
-                        actrPairs.append((r, ms))
+                        // 手写默写卡仅用纯检索耗时 recallLatencyMs 拟合 ACT-R 斜率，防止按需手写动作耗时污染低 R 斜率
+                        let retrievalOnlyMs: Int
+                        if log.hadHandwrittenAttempt,
+                           let pureMs = ReviewTrainingLogRecord.sanitizeLatencyMs(log.recallLatencyMs) {
+                            retrievalOnlyMs = pureMs
+                            motorOverheadPairs.append((totalMs: ms, pureMs: pureMs))
+                        } else {
+                            retrievalOnlyMs = ms
+                            motorOverheadPairs.append((totalMs: ms, pureMs: ms))
+                        }
+                        actrPairs.append((r, retrievalOnlyMs))
                     }
                 } else {
                     lapsedMs.append(ms)
@@ -487,7 +501,17 @@ public enum SSPMMCController {
                 if varX > 1e-4 {
                     let rawSlope = covXY / varX
                     let clampedSlope = max(0.0, min(recallSec * 3.0, rawSlope))
-                    let clampedBase = max(0.5, meanY - clampedSlope * meanX)
+                    // 与 recallSec / y 同口径应用 95 分位截尾 capMs，防止单条超长手写挂机拉偏基础耗时
+                    var winsorizedMotorSumMs = 0.0
+                    for pair in motorOverheadPairs {
+                        let cappedTotal = min(pair.totalMs, capMs)
+                        let cappedPure = min(pair.pureMs, capMs)
+                        winsorizedMotorSumMs += Double(max(0, cappedTotal - cappedPure))
+                    }
+                    let meanMotorOverheadSec = motorOverheadPairs.isEmpty
+                        ? 0.0
+                        : (winsorizedMotorSumMs / Double(motorOverheadPairs.count)) / 1000.0
+                    let clampedBase = max(0.5, meanY - clampedSlope * meanX + meanMotorOverheadSec)
                     fitBase = clampedBase
                     fitSlope = clampedSlope
                     usedPersonalACTR = true
@@ -727,12 +751,14 @@ public enum SSPMMCController {
                 recallSeconds: group.coldStartRecallSeconds,
                 lapseSeconds: group.coldStartLapseSeconds
             )
-            let recallCostsByAction = candidateRetentions.map { reviewAlpha * profile.recallCostSeconds(atRetrievability: $0) }
+            let trueRecallCostsByAction = candidateRetentions.map { profile.recallCostSeconds(atRetrievability: $0) }
+            let recallCostsByAction = trueRecallCostsByAction.map { reviewAlpha * $0 }
             let effectiveLapse = max(profile.recallSeconds * 0.5, profile.lapseSeconds * lapseBeta)
             let vCap = max(3600.0, 100.0 * max(profile.lapseSeconds, effectiveLapse))
 
             var valueGrid = [Double](repeating: 0.0, count: nd * ns)
             var policyGrid = [Double](repeating: 0.88, count: nd * ns)
+            var policyActionIdxGrid = [Int](repeating: min(actionCount - 1, 18), count: nd * ns)
 
             var converged = false
             var rounds = 0
@@ -742,83 +768,216 @@ public enum SSPMMCController {
                 recallCostsByAction.withUnsafeBufferPointer { rcBuf in
                     valueGrid.withUnsafeMutableBufferPointer { vBuf in
                         policyGrid.withUnsafeMutableBufferPointer { pBuf in
-                            guard let trPtr = trBuf.baseAddress,
-                                  let rcPtr = rcBuf.baseAddress,
-                                  let vPtr = vBuf.baseAddress,
-                                  let pPtr = pBuf.baseAddress else { return }
+                            policyActionIdxGrid.withUnsafeMutableBufferPointer { aBuf in
+                                guard let trPtr = trBuf.baseAddress,
+                                      let rcPtr = rcBuf.baseAddress,
+                                      let vPtr = vBuf.baseAddress,
+                                      let pPtr = pBuf.baseAddress,
+                                      let aPtr = aBuf.baseAddress else { return }
 
-                            for round in 1...maxValueIterationRounds {
-                                var maxDiff = 0.0
-                                for i in 0..<nd {
-                                    let rowBase = i * ns
-                                    let transRowBase = i * nonTerminalSCount
-                                    var j = nonTerminalSCount - 1
-                                    while j >= 0 {
-                                        let gridIdx = rowBase + j
-                                        let tStartIdx = (transRowBase + j) * actionCount
-                                        var bestVal = vCap
-                                        var bestR = 0.88
+                                for round in 1...maxValueIterationRounds {
+                                    var maxDiff = 0.0
+                                    for i in 0..<nd {
+                                        let rowBase = i * ns
+                                        let transRowBase = i * nonTerminalSCount
+                                        var j = nonTerminalSCount - 1
+                                        while j >= 0 {
+                                            let gridIdx = rowBase + j
+                                            let tStartIdx = (transRowBase + j) * actionCount
+                                            var bestVal = vCap
+                                            var bestR = 0.88
+                                            var bestAct = min(actionCount - 1, 18)
 
-                                        for a in 0..<actionCount {
-                                            let tr = trPtr[tStartIdx + a]
-                                            let r = tr.retention
-                                            let cRecall = rcPtr[a]
+                                            for a in 0..<actionCount {
+                                                let tr = trPtr[tStartIdx + a]
+                                                let r = tr.retention
+                                                let cRecall = rcPtr[a]
 
-                                            let gT = tr.goodTarget
-                                            let vGood = gT.isTerminal
-                                                ? 0.0
-                                                : (gT.w00 * vPtr[gT.idx00] + gT.w01 * vPtr[gT.idx01] + gT.w10 * vPtr[gT.idx10] + gT.w11 * vPtr[gT.idx11])
-
-                                            let vOk: Double
-                                            if useMultiRating {
-                                                let hT = tr.hardTarget
-                                                let vHard = hT.isTerminal
+                                                let gT = tr.goodTarget
+                                                let vGood = gT.isTerminal
                                                     ? 0.0
-                                                    : (hT.w00 * vPtr[hT.idx00] + hT.w01 * vPtr[hT.idx01] + hT.w10 * vPtr[hT.idx10] + hT.w11 * vPtr[hT.idx11])
-                                                let eT = tr.easyTarget
-                                                let vEasy = eT.isTerminal
+                                                    : (gT.w00 * vPtr[gT.idx00] + gT.w01 * vPtr[gT.idx01] + gT.w10 * vPtr[gT.idx10] + gT.w11 * vPtr[gT.idx11])
+
+                                                let vOk: Double
+                                                if useMultiRating {
+                                                    let hT = tr.hardTarget
+                                                    let vHard = hT.isTerminal
+                                                        ? 0.0
+                                                        : (hT.w00 * vPtr[hT.idx00] + hT.w01 * vPtr[hT.idx01] + hT.w10 * vPtr[hT.idx10] + hT.w11 * vPtr[hT.idx11])
+                                                    let eT = tr.easyTarget
+                                                    let vEasy = eT.isTerminal
+                                                        ? 0.0
+                                                        : (eT.w00 * vPtr[eT.idx00] + eT.w01 * vPtr[eT.idx01] + eT.w10 * vPtr[eT.idx10] + eT.w11 * vPtr[eT.idx11])
+                                                    vOk = pHard * vHard + pGood * vGood + pEasy * vEasy
+                                                } else {
+                                                    vOk = vGood
+                                                }
+
+                                                let fail = tr.failTarget
+                                                let vFail = fail.isTerminal
                                                     ? 0.0
-                                                    : (eT.w00 * vPtr[eT.idx00] + eT.w01 * vPtr[eT.idx01] + eT.w10 * vPtr[eT.idx10] + eT.w11 * vPtr[eT.idx11])
-                                                vOk = pHard * vHard + pGood * vGood + pEasy * vEasy
-                                            } else {
-                                                vOk = vGood
+                                                    : (fail.w00 * vPtr[fail.idx00] + fail.w01 * vPtr[fail.idx01] + fail.w10 * vPtr[fail.idx10] + fail.w11 * vPtr[fail.idx11])
+                                                let candidateVal = r * (cRecall + vOk) + (1.0 - r) * (effectiveLapse + vFail)
+                                                if candidateVal < bestVal {
+                                                    bestVal = candidateVal
+                                                    bestR = r
+                                                    bestAct = a
+                                                }
                                             }
 
-                                            let fail = tr.failTarget
-                                            let vFail = fail.isTerminal
-                                                ? 0.0
-                                                : (fail.w00 * vPtr[fail.idx00] + fail.w01 * vPtr[fail.idx01] + fail.w10 * vPtr[fail.idx10] + fail.w11 * vPtr[fail.idx11])
-                                            let candidateVal = r * (cRecall + vOk) + (1.0 - r) * (effectiveLapse + vFail)
-                                            if candidateVal < bestVal {
-                                                bestVal = candidateVal
-                                                bestR = r
+                                            if bestVal > vCap {
+                                                bestVal = vCap
                                             }
+                                            let diff = abs(bestVal - vPtr[gridIdx])
+                                            if diff > maxDiff {
+                                                maxDiff = diff
+                                            }
+                                            vPtr[gridIdx] = bestVal
+                                            pPtr[gridIdx] = bestR
+                                            aPtr[gridIdx] = bestAct
+                                            j -= 1
                                         }
-
-                                        if bestVal > vCap {
-                                            bestVal = vCap
-                                        }
-                                        let diff = abs(bestVal - vPtr[gridIdx])
-                                        if diff > maxDiff {
-                                            maxDiff = diff
-                                        }
-                                        vPtr[gridIdx] = bestVal
-                                        pPtr[gridIdx] = bestR
-                                        j -= 1
                                     }
-                                }
 
-                                rounds = round
-                                lastResidual = maxDiff
-                                if maxDiff < convergenceToleranceSeconds {
-                                    converged = true
-                                    break
+                                    rounds = round
+                                    lastResidual = maxDiff
+                                    if maxDiff < convergenceToleranceSeconds {
+                                        converged = true
+                                        break
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+
+            // 以未加权的真实物理秒数（α=1, β=1）在同一转移矩阵上对比「当前策略 π*」与「固定 R=0.90」的真实期望耗时：
+            // 均衡档直接复用已收敛的 valueGrid；省时/冲刺档额外以真实物理秒数评估 π*，杜绝 β=2.40 代理权重造成冲刺档虚报假节能。
+            let fixed90ActionIdx = candidateRetentions.enumerated().min(by: { abs($0.element - 0.90) < abs($1.element - 0.90) })?.offset ?? 20
+            let trueLapse = profile.lapseSeconds
+            let trueVCap = max(3600.0, 100.0 * trueLapse)
+            let isUnweightedPhysicalObjective = (abs(reviewAlpha - 1.0) < 1e-6 && abs(lapseBeta - 1.0) < 1e-6)
+            var fixed90TrueGrid = [Double](repeating: 0.0, count: nd * ns)
+            var policyTrueGrid = isUnweightedPhysicalObjective ? valueGrid : [Double](repeating: 0.0, count: nd * ns)
+            if converged {
+                transitions.withUnsafeBufferPointer { trBuf in
+                    trueRecallCostsByAction.withUnsafeBufferPointer { trcBuf in
+                        policyActionIdxGrid.withUnsafeBufferPointer { actBuf in
+                            fixed90TrueGrid.withUnsafeMutableBufferPointer { fvBuf in
+                                policyTrueGrid.withUnsafeMutableBufferPointer { pvBuf in
+                                    guard let trPtr = trBuf.baseAddress,
+                                          let trcPtr = trcBuf.baseAddress,
+                                          let actPtr = actBuf.baseAddress,
+                                          let fvPtr = fvBuf.baseAddress,
+                                          let pvPtr = pvBuf.baseAddress else { return }
+                                    let trueRecall90 = trcPtr[fixed90ActionIdx]
+
+                                    for _ in 0..<180 {
+                                        var maxDiffFixed = 0.0
+                                        var maxDiffPol = 0.0
+                                        for i in 0..<nd {
+                                            let rowBase = i * ns
+                                            let transRowBase = i * nonTerminalSCount
+                                            var j = nonTerminalSCount - 1
+                                            while j >= 0 {
+                                                let gridIdx = rowBase + j
+                                                let tStart = (transRowBase + j) * actionCount
+
+                                                // 1) 固定 R=0.90 真实物理耗时评估
+                                                let tr90 = trPtr[tStart + fixed90ActionIdx]
+                                                let r90 = tr90.retention
+                                                let g90 = tr90.goodTarget
+                                                let vGood90 = g90.isTerminal
+                                                    ? 0.0
+                                                    : (g90.w00 * fvPtr[g90.idx00] + g90.w01 * fvPtr[g90.idx01] + g90.w10 * fvPtr[g90.idx10] + g90.w11 * fvPtr[g90.idx11])
+                                                let vOk90: Double
+                                                if useMultiRating {
+                                                    let h90 = tr90.hardTarget
+                                                    let vHard90 = h90.isTerminal
+                                                        ? 0.0
+                                                        : (h90.w00 * fvPtr[h90.idx00] + h90.w01 * fvPtr[h90.idx01] + h90.w10 * fvPtr[h90.idx10] + h90.w11 * fvPtr[h90.idx11])
+                                                    let e90 = tr90.easyTarget
+                                                    let vEasy90 = e90.isTerminal
+                                                        ? 0.0
+                                                        : (e90.w00 * fvPtr[e90.idx00] + e90.w01 * fvPtr[e90.idx01] + e90.w10 * fvPtr[e90.idx10] + e90.w11 * fvPtr[e90.idx11])
+                                                    vOk90 = pHard * vHard90 + pGood * vGood90 + pEasy * vEasy90
+                                                } else {
+                                                    vOk90 = vGood90
+                                                }
+                                                let f90 = tr90.failTarget
+                                                let vFail90 = f90.isTerminal
+                                                    ? 0.0
+                                                    : (f90.w00 * fvPtr[f90.idx00] + f90.w01 * fvPtr[f90.idx01] + f90.w10 * fvPtr[f90.idx10] + f90.w11 * fvPtr[f90.idx11])
+                                                let nextF = min(trueVCap, r90 * (trueRecall90 + vOk90) + (1.0 - r90) * (trueLapse + vFail90))
+                                                let dF = abs(nextF - fvPtr[gridIdx])
+                                                if dF > maxDiffFixed { maxDiffFixed = dF }
+                                                fvPtr[gridIdx] = nextF
+
+                                                // 2) 非均衡档时同步以真实物理秒数评估当前策略 π*
+                                                if !isUnweightedPhysicalObjective {
+                                                    let actIdx = actPtr[gridIdx]
+                                                    let trP = trPtr[tStart + actIdx]
+                                                    let rP = trP.retention
+                                                    let cRecP = trcPtr[actIdx]
+                                                    let gP = trP.goodTarget
+                                                    let vGoodP = gP.isTerminal
+                                                        ? 0.0
+                                                        : (gP.w00 * pvPtr[gP.idx00] + gP.w01 * pvPtr[gP.idx01] + gP.w10 * pvPtr[gP.idx10] + gP.w11 * pvPtr[gP.idx11])
+                                                    let vOkP: Double
+                                                    if useMultiRating {
+                                                        let hP = trP.hardTarget
+                                                        let vHardP = hP.isTerminal
+                                                            ? 0.0
+                                                            : (hP.w00 * pvPtr[hP.idx00] + hP.w01 * pvPtr[hP.idx01] + hP.w10 * pvPtr[hP.idx10] + hP.w11 * pvPtr[hP.idx11])
+                                                        let eP = trP.easyTarget
+                                                        let vEasyP = eP.isTerminal
+                                                            ? 0.0
+                                                            : (eP.w00 * pvPtr[eP.idx00] + eP.w01 * pvPtr[eP.idx01] + eP.w10 * pvPtr[eP.idx10] + eP.w11 * pvPtr[eP.idx11])
+                                                        vOkP = pHard * vHardP + pGood * vGoodP + pEasy * vEasyP
+                                                    } else {
+                                                        vOkP = vGoodP
+                                                    }
+                                                    let fP = trP.failTarget
+                                                    let vFailP = fP.isTerminal
+                                                        ? 0.0
+                                                        : (fP.w00 * pvPtr[fP.idx00] + fP.w01 * pvPtr[fP.idx01] + fP.w10 * pvPtr[fP.idx10] + fP.w11 * pvPtr[fP.idx11])
+                                                    let nextP = min(trueVCap, rP * (cRecP + vOkP) + (1.0 - rP) * (trueLapse + vFailP))
+                                                    let dP = abs(nextP - pvPtr[gridIdx])
+                                                    if dP > maxDiffPol { maxDiffPol = dP }
+                                                    pvPtr[gridIdx] = nextP
+                                                }
+
+                                                j -= 1
+                                            }
+                                        }
+                                        if maxDiffFixed < 0.01 && maxDiffPol < 0.01 { break }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            var sumPolicyTrue = 0.0
+            var sumFixed90True = 0.0
+            if converged {
+                let capCutoff = trueVCap * 0.98
+                for i in 0..<nd {
+                    let rowBase = i * ns
+                    for j in 0..<nonTerminalSCount {
+                        let vF = fixed90TrueGrid[rowBase + j]
+                        let vP = policyTrueGrid[rowBase + j]
+                        if vF < capCutoff && vP < capCutoff {
+                            sumPolicyTrue += vP
+                            sumFixed90True += vF
+                        }
+                    }
+                }
+            }
+            let savingRatio = (converged && sumFixed90True > 1e-6)
+                ? max(0.0, min(0.50, (sumFixed90True - sumPolicyTrue) / sumFixed90True))
+                : 0.0
 
             surfaces[group] = GroupPolicySurface(
                 group: group,
@@ -828,7 +987,8 @@ public enum SSPMMCController {
                 converged: converged,
                 iterations: rounds,
                 maxResidualSeconds: lastResidual,
-                valueCapSeconds: vCap
+                valueCapSeconds: vCap,
+                estimatedSavingRatioVsFixed90: savingRatio
             )
         }
 
@@ -878,14 +1038,47 @@ public enum SSPMMCController {
         public let urgencyScoreByCard: [UUID: Double]
     }
 
-    /// 当牌组存在距今 `1...45` 天内的考期时，执行有限时域考前冲刺 DP：
-    /// 评估每张卡今日复习相对“不复习”对考试当天留存率 `R_i(T_exam)` 的单位耗时边际增益，
+    /// 基于复习后真实稳定性 `postReviewStability` 的有限时域考期区间截断：
+    /// 当牌组存在距今 `1...45` 天内考期且常规排期越过考期日时，结合考场预测留存率截断到考前最后巩固点。
+    public static func cappedExamSprintIntervalDays(
+        postReviewStability: Double,
+        scheduledIntervalDays: Double,
+        examDate: Date,
+        parameters: FSRSParameters = .default,
+        now: Date = Date()
+    ) -> Int? {
+        let rawDays = examDate.timeIntervalSince(now) / 86400.0
+        guard rawDays >= 0.5 && rawDays <= Double(maxExamSprintHorizonDays) else {
+            return nil
+        }
+        let horizonDays = max(1, min(maxExamSprintHorizonDays, Int(ceil(rawDays))))
+        let baseInterval = max(1, Int(scheduledIntervalDays.rounded()))
+        if horizonDays <= 2 {
+            return 1
+        }
+        guard baseInterval >= horizonDays else {
+            return baseInterval
+        }
+        let rExam = FSRSScheduler.currentRetrievability(
+            stability: max(0.05, postReviewStability),
+            elapsedDays: Double(horizonDays),
+            parameters: parameters
+        )
+        if rExam < 0.92 {
+            return max(1, min(horizonDays - 1, Int(floor(Double(horizonDays) * 0.55))))
+        }
+        return max(1, horizonDays - 1)
+    }
+
+    /// 当牌组存在距今 `1...45` 天内的考期时，执行考前边际收益优先级排序与考期区间截断：
+    /// 评估每张卡今日复习相对“不复习”对考试当天留存率 `R_i(T_exam)` 的单位耗时边际增益（优先读取个人耗时画像），
     /// 同时保证复习后的下一次排期绝不越过考期日。
     public static func solveExamSprintSchedule(
         cards: [ExamSprintCardInput],
         examDate: Date,
         dailyReviewBudget: Int = 40,
         parameters: FSRSParameters = .default,
+        costProfiles: [MemoryMaterialGroup: MaterialCostProfile]? = nil,
         now: Date = Date()
     ) -> ExamSprintPlan? {
         let rawDays = examDate.timeIntervalSince(now) / 86400.0
@@ -913,7 +1106,7 @@ public enum SSPMMCController {
         for card in cards {
             let st = card.fsrsState
             let group = MemoryMaterialGroup.group(for: card.materialKind)
-            let costSec = max(1.0, group.coldStartRecallSeconds)
+            let costSec = max(1.0, costProfiles?[group]?.recallSeconds ?? group.coldStartRecallSeconds)
 
             let elapsedNow: Double
             if let last = st.lastReviewedAt {
@@ -1077,36 +1270,44 @@ public enum SSPMMCController {
             )
         }
 
-        // FIRe 隐式传导节省统计（词组→单词、知识图谱有向依赖）
+        // FIRe 隐式传导节省统计（优先使用用户个人材料组耗时画像，未收敛时回退冷启动耗时）
+        let vocabCostSec = policyTable?.surfaces[.vocabularyTerm]?.costProfile.recallSeconds
+            ?? MemoryMaterialGroup.vocabularyTerm.coldStartRecallSeconds
+        let derivationCostSec = policyTable?.surfaces[.derivationOcclusion]?.costProfile.recallSeconds
+            ?? MemoryMaterialGroup.derivationOcclusion.coldStartRecallSeconds
         var fireFractionalReviews = 0.0
         var fireSavedSeconds = 0.0
         for entry in implicitLedger where entry.stabilityAfter > entry.stabilityBefore + 1e-6 {
             switch entry.channel {
             case .phraseToWord:
                 fireFractionalReviews += entry.discountFactor
-                fireSavedSeconds += entry.discountFactor * MemoryMaterialGroup.vocabularyTerm.coldStartRecallSeconds
+                fireSavedSeconds += entry.discountFactor * vocabCostSec
             case .knowledgeGraphDependency:
                 fireFractionalReviews += entry.discountFactor
-                fireSavedSeconds += entry.discountFactor * MemoryMaterialGroup.derivationOcclusion.coldStartRecallSeconds
+                fireSavedSeconds += entry.discountFactor * derivationCostSec
             case .fluentReadingExposure:
                 fireFractionalReviews += entry.discountFactor * 0.5
-                fireSavedSeconds += entry.discountFactor * 0.5 * MemoryMaterialGroup.vocabularyTerm.coldStartRecallSeconds
+                fireSavedSeconds += entry.discountFactor * 0.5 * vocabCostSec
             case .siblingBurying:
                 break
             }
         }
         let fireSavedReviews = fireFractionalReviews >= 0.25 ? max(1, Int(fireFractionalReviews.rounded())) : 0
 
-        // SSP-MMC 相对固定留存率的保守 8% 耗时节省累计
-        var explicitReviewSeconds = 0.0
+        // SSP-MMC 相对固定 R=0.90 的真实贝尔曼节能累计（按材料组实际收敛的 estimatedSavingRatioVsFixed90 加权，零硬编码）
+        var sspSavedSeconds = 0.0
         for log in logs where !log.isImplicitReview {
+            let group = MemoryMaterialGroup.group(for: log.materialKind)
+            let sec: Double
             if let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.totalInteractionMs ?? log.recallLatencyMs) {
-                explicitReviewSeconds += Double(ms) / 1000.0
+                sec = Double(ms) / 1000.0
             } else {
-                explicitReviewSeconds += MemoryMaterialGroup.group(for: log.materialKind).coldStartRecallSeconds
+                sec = policyTable?.surfaces[group]?.costProfile.recallSeconds ?? group.coldStartRecallSeconds
+            }
+            if let surface = policyTable?.surfaces[group], surface.converged, surface.estimatedSavingRatioVsFixed90 > 0.0 {
+                sspSavedSeconds += sec * surface.estimatedSavingRatioVsFixed90
             }
         }
-        let sspSavedSeconds = (policyTable?.allConverged == true) ? (explicitReviewSeconds * 0.08) : 0.0
         let totalSavedMinutes = (fireSavedSeconds + sspSavedSeconds) / 60.0
 
         let w = FSRSParameters.normalizeWeights(parameters.weights)

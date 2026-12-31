@@ -248,11 +248,13 @@ public final class MemoryManager {
         let inputs = scoped.map {
             SSPMMCController.ExamSprintCardInput(id: $0.id, materialKind: $0.materialKind, fsrsState: $0.fsrsState)
         }
+        let personalCosts = policyTable?.surfaces.mapValues(\.costProfile)
         return SSPMMCController.solveExamSprintSchedule(
             cards: inputs,
             examDate: examDate,
             dailyReviewBudget: max(20, deckPolicy.dailyNewCardLimit * 2),
             parameters: effectiveParameters(forDeck: deckID, asOf: now),
+            costProfiles: personalCosts,
             now: now
         )
     }
@@ -590,17 +592,17 @@ public final class MemoryManager {
             continuousDifficultyAdjustment: continuousDifficultyAdjustment
         )
 
-        // 若牌组存在 <= 45 天考期，套用有限时域考前冲刺 DP 截断，防止间隔越过考试日
+        // 若牌组存在 <= 45 天考期，基于本次复习后的真实 stability（含实际评分/手写加成/连续微调）执行考期区间截断
         if rating.isRecallSuccess,
            outcome.scheduledIntervalDays > 0.0,
            let examDate = policy(for: card.deckID).examDate,
-           let examPlan = SSPMMCController.solveExamSprintSchedule(
-               cards: [SSPMMCController.ExamSprintCardInput(id: card.id, materialKind: card.materialKind, fsrsState: card.fsrsState)],
+           let examDays = SSPMMCController.cappedExamSprintIntervalDays(
+               postReviewStability: outcome.nextState.stability,
+               scheduledIntervalDays: outcome.scheduledIntervalDays,
                examDate: examDate,
                parameters: effectiveParams,
                now: now
            ),
-           let examDays = examPlan.recommendedNextIntervalDays[card.id],
            Double(examDays) < outcome.scheduledIntervalDays {
             var cappedState = outcome.nextState
             cappedState.scheduledDays = examDays

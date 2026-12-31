@@ -43,6 +43,12 @@ public struct OcclusionPageSnippetView: View {
             }
 
             GeometryReader { geo in
+                let fittedRect: CGRect = {
+                    if let img = renderedImage {
+                        return Self.fittedImageRect(imageSize: img.size, containerSize: geo.size)
+                    }
+                    return CGRect(origin: .zero, size: geo.size)
+                }()
                 ZStack {
                     if let img = renderedImage {
                         Image(uiImage: img)
@@ -73,10 +79,21 @@ public struct OcclusionPageSnippetView: View {
                     }
 
                     if !isUnveiled {
-                        let mx = max(6, maskRelativeRect.minX * geo.size.width)
-                        let my = max(6, maskRelativeRect.minY * geo.size.height)
-                        let mw = max(72, min(geo.size.width - mx - 6, maskRelativeRect.width * geo.size.width))
-                        let mh = max(34, min(geo.size.height - my - 6, maskRelativeRect.height * geo.size.height))
+                        let rawRect = CGRect(
+                            x: fittedRect.minX + maskRelativeRect.minX * fittedRect.width,
+                            y: fittedRect.minY + maskRelativeRect.minY * fittedRect.height,
+                            width: maskRelativeRect.width * fittedRect.width,
+                            height: maskRelativeRect.height * fittedRect.height
+                        )
+                        let pad: CGFloat = 4
+                        let minAllowedX = max(pad, fittedRect.minX)
+                        let minAllowedY = max(pad, fittedRect.minY)
+                        let maxAllowedX = min(geo.size.width - pad, fittedRect.maxX)
+                        let maxAllowedY = min(geo.size.height - pad, fittedRect.maxY)
+                        let mw = min(max(rawRect.width, 64), max(24, maxAllowedX - minAllowedX))
+                        let mh = min(max(rawRect.height, 28), max(20, maxAllowedY - minAllowedY))
+                        let mx = min(max(rawRect.minX, minAllowedX), max(minAllowedX, maxAllowedX - mw))
+                        let my = min(max(rawRect.minY, minAllowedY), max(minAllowedY, maxAllowedY - mh))
                         let curtainShape = ArchitecturalChamferShape(topLeading: 1, topTrailing: 6, bottomTrailing: 1, bottomLeading: 4)
 
                         curtainShape
@@ -127,6 +144,20 @@ public struct OcclusionPageSnippetView: View {
         .task(id: mask.id) {
             await renderPageSnippetAsync()
         }
+    }
+
+    /// 计算 `.aspectRatio(contentMode: .fit)` 在固定容器内的实际渲染矩形，避免 letterbox 留白导致遮挡幕布错位。
+    public static func fittedImageRect(imageSize: CGSize, containerSize: CGSize) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
+            return CGRect(origin: .zero, size: containerSize)
+        }
+        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
+        let renderedW = imageSize.width * scale
+        let renderedH = imageSize.height * scale
+        let originX = (containerSize.width - renderedW) * 0.5
+        let originY = (containerSize.height - renderedH) * 0.5
+        return CGRect(x: originX, y: originY, width: renderedW, height: renderedH)
     }
 
     private func triggerUnveil() {

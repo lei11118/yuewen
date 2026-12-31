@@ -93,11 +93,14 @@ public struct CompactFragmentReviewView: View {
         .onDisappear {
             microToastTask?.cancel()
             microToastTask = nil
+            retrievalStopwatch.setSceneActive(false)
+            totalStopwatch.setSceneActive(false)
         }
-        .onChange(of: scenePhase) { _, newPhase in
-            let active = (newPhase == .active)
-            retrievalStopwatch.setSceneActive(active)
-            totalStopwatch.setSceneActive(active)
+        .onChange(of: scenePhase) { _, _ in
+            syncClockRunningState()
+        }
+        .onChange(of: showingCalibrationSheet) { _, _ in
+            syncClockRunningState()
         }
         .onChange(of: filterScope) { _, _ in
             reloadQueue()
@@ -123,8 +126,18 @@ public struct CompactFragmentReviewView: View {
         cachedQueue = memory.unifiedDueQueue(from: savedEntries, filter: filterScope)
     }
 
+    private var isReviewClockActive: Bool {
+        scenePhase == .active && !showingCalibrationSheet
+    }
+
+    private func syncClockRunningState() {
+        let active = isReviewClockActive
+        retrievalStopwatch.setSceneActive(active)
+        totalStopwatch.setSceneActive(active)
+    }
+
     private func resetCardClocks() {
-        let isActive = (scenePhase == .active)
+        let isActive = isReviewClockActive
         retrievalStopwatch.reset(isActive: isActive)
         totalStopwatch.reset(isActive: isActive)
         capturedRetrievalMs = nil

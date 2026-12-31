@@ -106,10 +106,6 @@ struct PersonalDictionarySheet: View {
                     Button {
                         withAnimation(YuewenMotion.snappyTap) {
                             selectedTab = tab
-                            if tab == .review {
-                                reloadReviewQueue()
-                                resetReviewCardInteraction()
-                            }
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -262,10 +258,27 @@ struct PersonalDictionarySheet: View {
         .atelierSheetSurface(showsTopAccentBar: false)
         .onAppear {
             reloadReviewQueue()
+            if selectedTab == .review {
+                resetReviewCardInteraction()
+            } else {
+                retrievalStopwatch.setSceneActive(false)
+                totalStopwatch.setSceneActive(false)
+            }
         }
         .onDisappear {
             microToastTask?.cancel()
             microToastTask = nil
+            retrievalStopwatch.setSceneActive(false)
+            totalStopwatch.setSceneActive(false)
+        }
+        .onChange(of: selectedTab) { _, newTab in
+            if newTab == .review {
+                reloadReviewQueue()
+                resetReviewCardInteraction()
+            } else {
+                retrievalStopwatch.setSceneActive(false)
+                totalStopwatch.setSceneActive(false)
+            }
         }
         .onChange(of: model.translationEngine.savedEntries.count) { _, _ in
             reloadReviewQueue()
@@ -278,10 +291,14 @@ struct PersonalDictionarySheet: View {
             reloadReviewQueue()
             resetReviewCardInteraction()
         }
-        .onChange(of: scenePhase) { _, newPhase in
-            let active = (newPhase == .active)
-            retrievalStopwatch.setSceneActive(active)
-            totalStopwatch.setSceneActive(active)
+        .onChange(of: scenePhase) { _, _ in
+            syncReviewClockRunningState()
+        }
+        .onChange(of: showingCalibrationSheet) { _, _ in
+            syncReviewClockRunningState()
+        }
+        .onChange(of: showingKnowledgeCardCreator) { _, _ in
+            syncReviewClockRunningState()
         }
         .sheet(isPresented: $showingCalibrationSheet) {
             MemoryCalibrationSheetView(
@@ -949,13 +966,23 @@ struct PersonalDictionarySheet: View {
         )
     }
 
+    private var isReviewClockActive: Bool {
+        scenePhase == .active && selectedTab == .review && !showingCalibrationSheet && !showingKnowledgeCardCreator
+    }
+
+    private func syncReviewClockRunningState() {
+        let active = isReviewClockActive
+        retrievalStopwatch.setSceneActive(active)
+        totalStopwatch.setSceneActive(active)
+    }
+
     private func resetReviewCardInteraction() {
         isReviewAnswerRevealed = false
         activeHintLevel = .none
         isContextHintRevealed = false
         hadHandwrittenAttempt = false
         scratchpadResetToken = UUID()
-        let active = (scenePhase == .active)
+        let active = isReviewClockActive
         retrievalStopwatch.reset(isActive: active)
         totalStopwatch.reset(isActive: active)
         capturedRetrievalMs = nil
@@ -1462,7 +1489,7 @@ struct PersonalDictionarySheet: View {
         )
         .contentShape(cardShape)
         .onAppear {
-            let active = (scenePhase == .active)
+            let active = isReviewClockActive
             retrievalStopwatch.reset(isActive: active)
             totalStopwatch.reset(isActive: active)
             capturedRetrievalMs = nil

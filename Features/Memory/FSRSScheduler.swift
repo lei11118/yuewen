@@ -217,7 +217,8 @@ public enum FSRSScheduler {
                 s0 *= handwrittenInitialStabilityBonusMultiplier
             }
             let baseD0 = w[4] - exp(w[5] * (g - 1.0)) + 1.0
-            let d0 = clampDifficulty(baseD0 + (rating.isRecallSuccess ? clampedDiffAdj : 0.0))
+            // 仅在 .good 时叠加连续反应时难度微调；.easy/.hard 已由 rating 自身按 w[5] 调整，避免 RT 双重计入 D
+            let d0 = clampDifficulty(baseD0 + (rating == .good ? clampedDiffAdj : 0.0))
             let nextDays: Double
             let nextPhase: FSRSCardPhase
             let dueDate: Date
@@ -262,7 +263,8 @@ public enum FSRSScheduler {
         )
         let d0Easy = clampDifficulty(w[4] - exp(w[5] * (4.0 - 1.0)) + 1.0)
         let baseNextD = nextDifficulty(current: state.difficulty, rating: rating, d0Easy: d0Easy, weights: w)
-        let nextD = clampDifficulty(baseNextD + (rating.isRecallSuccess ? clampedDiffAdj : 0.0))
+        // 仅在 .good 时叠加连续反应时难度微调；.easy/.hard 已通过 w[6] 完成难度偏移，避免二键 ARTS 双重计入 D
+        let nextD = clampDifficulty(baseNextD + (rating == .good ? clampedDiffAdj : 0.0))
 
         var nextS: Double
         if elapsedDays < 1.0 {
@@ -336,6 +338,17 @@ public enum FSRSScheduler {
                 nextShortMinutes = nil
                 dueDate = now.addingTimeInterval(nextDays * 86400.0)
             }
+        } else if (state.phase == .learning || state.phase == .relearning),
+                  rating == .good,
+                  let prevShort = state.shortTermStabilityMinutes,
+                  prevShort < initialShortTermMinutes - 0.5 {
+            // 连续多次遗忘导致 S_short 收缩至 < 9.5m 时，单次 .good 先推进一档同日短时巩固阶梯，避免直接跨日跳出短时循环
+            let rShort = shortTermRetrievability(shortTermStabilityMinutes: prevShort, elapsedMinutes: elapsedMinutes)
+            let grownShort = min(maxIntraDayShortTermMinutes * 0.5, max(initialShortTermMinutes, prevShort * (2.6 + 1.4 * (1.0 - rShort))))
+            nextDays = 0
+            nextPhase = state.phase
+            nextShortMinutes = grownShort
+            dueDate = now.addingTimeInterval(grownShort * 60.0)
         } else {
             nextDays = Double(nextIntervalDays(stability: nextS, parameters: parameters))
             nextPhase = .review

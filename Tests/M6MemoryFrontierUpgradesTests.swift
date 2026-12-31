@@ -736,4 +736,118 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
 
         await model.shutdownForTeardown()
     }
+
+    // MARK: - Test 11: P0/P1 复审修复（遮罩几何对齐、二键 D 去双计、S_short 阶梯、二键评分分布、手写去混淆与真实节能率）
+
+    func test11PostAuditFixesGeometryNoDoubleDAndRealSSPSavings() throws {
+        // 11a. OcclusionPageSnippetView aspect-fit letterbox 几何换算
+        let wideFit = OcclusionPageSnippetView.fittedImageRect(
+            imageSize: CGSize(width: 400, height: 100),
+            containerSize: CGSize(width: 300, height: 156)
+        )
+        XCTAssertEqual(wideFit.minX, 0.0, accuracy: 0.5)
+        XCTAssertEqual(wideFit.width, 300.0, accuracy: 0.5)
+        XCTAssertEqual(wideFit.height, 75.0, accuracy: 0.5)
+        XCTAssertEqual(wideFit.minY, (156.0 - 75.0) * 0.5, accuracy: 0.5)
+
+        let tallFit = OcclusionPageSnippetView.fittedImageRect(
+            imageSize: CGSize(width: 100, height: 200),
+            containerSize: CGSize(width: 300, height: 156)
+        )
+        XCTAssertEqual(tallFit.minY, 0.0, accuracy: 0.5)
+        XCTAssertEqual(tallFit.height, 156.0, accuracy: 0.5)
+        XCTAssertEqual(tallFit.width, 78.0, accuracy: 0.5)
+        XCTAssertEqual(tallFit.minX, (300.0 - 78.0) * 0.5, accuracy: 0.5)
+
+        // 11b. 二键 ARTS 不对 .easy/.hard 双重计入难度 D，仅在 .good 生效
+        let t0 = Date(timeIntervalSince1970: 1_767_000_000)
+        let baseCard = FSRSCardState(
+            stability: 8.0, difficulty: 5.5, reps: 3, lapses: 0, phase: .review,
+            dueAt: t0, lastReviewedAt: t0.addingTimeInterval(-8 * 86400.0)
+        )
+        let easyNoAdj = FSRSScheduler.schedule(state: baseCard, rating: .easy, now: t0, continuousDifficultyAdjustment: 0.0)
+        let easyWithAdj = FSRSScheduler.schedule(state: baseCard, rating: .easy, now: t0, continuousDifficultyAdjustment: -0.30)
+        XCTAssertEqual(easyNoAdj.nextState.difficulty, easyWithAdj.nextState.difficulty, accuracy: 1e-9, ".easy 不得叠加 continuousDifficultyAdjustment 造成双计")
+
+        let goodNoAdj = FSRSScheduler.schedule(state: baseCard, rating: .good, now: t0, continuousDifficultyAdjustment: 0.0)
+        let goodSlowAdj = FSRSScheduler.schedule(state: baseCard, rating: .good, now: t0, continuousDifficultyAdjustment: 0.25)
+        XCTAssertGreaterThan(goodSlowAdj.nextState.difficulty, goodNoAdj.nextState.difficulty + 0.20, ".good 应平滑吸收连续反应时难度微调")
+
+        // 11c. 连续遗忘收缩至 < 9.5m 后点 .good 先走同日短时巩固阶梯；首次 10m 遗忘点 .good 仍正常毕业
+        let firstAgain = FSRSScheduler.schedule(state: FSRSCardState(), rating: .again, now: t0)
+        let gradAfterFirst = FSRSScheduler.schedule(state: firstAgain.nextState, rating: .good, now: t0.addingTimeInterval(600))
+        XCTAssertEqual(gradAfterFirst.nextState.phase, .review, "首次 10m 遗忘后点 .good 保持正常毕业兼容")
+
+        let secondAgain = FSRSScheduler.schedule(state: firstAgain.nextState, rating: .again, now: t0.addingTimeInterval(600))
+        let stepAfterRepeatLapse = FSRSScheduler.schedule(
+            state: secondAgain.nextState,
+            rating: .good,
+            now: t0.addingTimeInterval(900)
+        )
+        XCTAssertEqual(stepAfterRepeatLapse.nextState.phase, .learning, "连续遗忘 S_short < 9.5m 后点 .good 应先推进同日短时阶梯")
+        XCTAssertNotNil(stepAfterRepeatLapse.nextState.shortTermStabilityMinutes)
+
+        // 11d. 默认二键模式下 RatingDistribution 不再退化为 .singleGood；手写耗时不污染 ACT-R 斜率
+        let cid = UUID()
+        var binaryHandLogs: [ReviewTrainingLogRecord] = []
+        for i in 0..<60 {
+            let r = 0.65 + 0.30 * Double(i % 15) / 14.0
+            let rating: MemoryReviewRating = (i % 6 == 0) ? .hard : ((i % 6 == 5) ? .easy : .good)
+            // 纯检索耗时恒定 2.5s，刻意在低 R 上叠加 25s 手写动作耗时：去混淆后斜率应接近 0
+            let isLowR = r < 0.80
+            binaryHandLogs.append(ReviewTrainingLogRecord(
+                cardID: cid,
+                cardRevision: 1,
+                reviewedAt: t0.addingTimeInterval(Double(i) * 180),
+                recalledSuccessfully: true,
+                hintLevelUsed: .none,
+                userRating: rating,
+                hadHandwrittenAttempt: isLowR,
+                actualElapsedDays: 3,
+                scheduledNextDays: 6,
+                evaluatedDimension: .activeRecall,
+                recallLatencyMs: 2500,
+                totalInteractionMs: isLowR ? 27_500 : 2500,
+                predictedRetrievability: r,
+                isBinarySynthesizedRating: true,
+                materialKind: .vocabulary
+            ))
+        }
+        let dist = SSPMMCController.RatingDistribution.estimate(from: binaryHandLogs)
+        XCTAssertTrue(dist.isMultiRating, "二键 ARTS 日志满 30 条应启用多档条件转移分布")
+        let profiles = SSPMMCController.estimateCostProfiles(from: binaryHandLogs)
+        let vocabProf = try XCTUnwrap(profiles[.vocabularyTerm])
+        XCTAssertTrue(vocabProf.usesPersonalACTRFit)
+        XCTAssertLessThan(vocabProf.actrSlopeSeconds, 1.0, "低 R 手写动作耗时不应虚高纯检索 ACT-R 斜率")
+
+        // 11e. 考前冲刺截断严格基于复习后真实稳定性，且策略表缓存真实相对 R=0.90 节能率
+        let examDate = t0.addingTimeInterval(15 * 86400.0)
+        let capLowS = try XCTUnwrap(SSPMMCController.cappedExamSprintIntervalDays(
+            postReviewStability: 12.0, scheduledIntervalDays: 20.0, examDate: examDate, now: t0
+        ))
+        let capHighS = try XCTUnwrap(SSPMMCController.cappedExamSprintIntervalDays(
+            postReviewStability: 200.0, scheduledIntervalDays: 200.0, examDate: examDate, now: t0
+        ))
+        XCTAssertLessThan(capLowS, capHighS, "复习后低稳定性卡片应更早回练，高稳定性卡片截断到考前 1 天")
+        XCTAssertEqual(capHighS, 14)
+
+        let table = SSPMMCController.solvePolicyTable(parameters: .default, targetStabilityDays: 180.0, bypassCache: true)
+        let vocabSurface = try XCTUnwrap(table.surfaces[.vocabularyTerm])
+        XCTAssertGreaterThan(vocabSurface.estimatedSavingRatioVsFixed90, 0.0)
+        XCTAssertLessThan(vocabSurface.estimatedSavingRatioVsFixed90, 0.50)
+
+        // 冲刺核心档（β=2.40）下按未加权真实物理耗时评估，不得因代理权重放大虚报高于均衡档的假节能率
+        let sprintTable = SSPMMCController.solvePolicyTable(
+            parameters: .default,
+            targetStabilityDays: 180.0,
+            paretoPreset: .examSprintCore,
+            bypassCache: true
+        )
+        let sprintSurface = try XCTUnwrap(sprintTable.surfaces[.vocabularyTerm])
+        XCTAssertLessThanOrEqual(
+            sprintSurface.estimatedSavingRatioVsFixed90,
+            vocabSurface.estimatedSavingRatioVsFixed90 + 0.01,
+            "冲刺核心档的真实物理节能率不得高于均衡最短时间最优解"
+        )
+    }
 }
