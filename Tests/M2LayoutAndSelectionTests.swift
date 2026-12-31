@@ -609,7 +609,8 @@ final class M2LayoutAndSelectionTests: XCTestCase {
             pageHeight: 792
         )
         let copyrightTree = try XCTUnwrap(copyrightLayer.layoutTree)
-        XCTAssertEqual(copyrightTree.maxBodyColumnCount, 1, "单栏版权页偶发词间空白对齐绝不可误切为多栏")
+        let maxBodyCols = copyrightTree.regions.filter { $0.kind == .body }.map(\.columns.count).max() ?? 0
+        XCTAssertEqual(maxBodyCols, 1, "单栏版权页偶发词间空白对齐绝不可误切为多栏")
 
         let selector = RangeSelectionEngine()
         // 从第 1 行左端横跨到第 2 行右端拖选：必须连贯选中两整行，绝不竖着截断
