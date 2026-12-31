@@ -594,7 +594,7 @@ final class M6MemoryFrontierUpgradesTests: XCTestCase {
             sourceKind: .nativePDF
         )
         model.lookup.activeSelection = sel
-        let mask = try XCTUnwrap(model.createOcclusionCardFromCurrentSelection(label: "微积分基本定理"))
+        let mask = try XCTUnwrap(model.createOcclusionCardFromCurrentSelection(customLabel: "微积分基本定理"))
         XCTAssertNotNil(mask.linkedCardID)
         XCTAssertNil(model.lookup.activeSelection, "创建遮挡卡后应自动收起选区操作条")
 
