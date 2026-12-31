@@ -125,7 +125,7 @@ public final class MemoryManager {
         let targetDaysSnapshot = sspMMCTargetDays
         let combinedLogs = reviewLogs + extraLogs
 
-        let task = Task.detached(priority: .utility) { [weak self] in
+        let task = Task.detached(priority: .background) { [weak self] in
             let table = SSPMMCController.solvePolicyTable(
                 parameters: paramsSnapshot,
                 targetStabilityDays: targetDaysSnapshot,

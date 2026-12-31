@@ -481,7 +481,8 @@ final class M5UnifiedMemoryEngineTests: XCTestCase {
     func test04SSPMMCConvergenceMonotonicityAndBeatsBestFixedRetention() throws {
         let table = SSPMMCController.solvePolicyTable(
             parameters: .default,
-            targetStabilityDays: 180.0
+            targetStabilityDays: 180.0,
+            bypassCache: true
         )
 
         print(String(

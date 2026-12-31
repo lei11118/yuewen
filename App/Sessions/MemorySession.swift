@@ -332,11 +332,14 @@ public final class MemorySession {
             ? 0
             : FSRS6Optimizer.countValidTransitions(from: combinedExplicit, implicitLedger: combinedImplicitLedger)
 
-        scheduleParetoProjectionRefresh()
-        scheduleSSPMMCPolicyTableRefresh()
+        let hasMemoryPayload = !cards.isEmpty || !allLogs.isEmpty || !vocabFSRSStates.isEmpty || dbTargetDays != nil
+        if shouldPersistDefaults || hasMemoryPayload {
+            scheduleParetoProjectionRefresh()
+            scheduleSSPMMCPolicyTableRefresh()
+        }
     }
 
-    /// 异步后台计算三材料组 SSP-MMC 策略表，避免阻塞 @MainActor。
+    /// 异步后台计算三材料组 SSP-MMC 策略表（低优先级 `.background`，绝不抢占阅读页预取 `.utility` 线程池）。
     public func scheduleSSPMMCPolicyTableRefresh() {
         policyTableRevision &+= 1
         let revision = policyTableRevision
@@ -344,7 +347,7 @@ public final class MemorySession {
         let targetDays = sspMMCTargetDays
         let combinedLogs = vocabReviewLogs + memoryManager.reviewLogs
 
-        let task = Task.detached(priority: .utility) { [weak self] in
+        let task = Task.detached(priority: .background) { [weak self] in
             let table = SSPMMCController.solvePolicyTable(
                 parameters: parameters,
                 targetStabilityDays: targetDays,
@@ -386,7 +389,7 @@ public final class MemorySession {
         let existingCardCount = vocabFSRSStates.count + memoryManager.cards.count
         let combinedLogs = vocabReviewLogs + memoryManager.reviewLogs
 
-        let task = Task.detached(priority: .utility) { [weak self] in
+        let task = Task.detached(priority: .background) { [weak self] in
             let report = ParetoRetentionSimulator.simulate365Days(
                 parameters: parameters,
                 dailyNewCards: dailyNewCards,

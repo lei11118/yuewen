@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// M5 第 3 层：SSP-MMC（Stochastic Shortest Path – Minimize Memorization Cost）180+ 天最短时间最优控制器：
 /// - 以「推至 `S >= S_target`（默认 180 天，可配 365 天）不遗忘稳态所需总期望耗时最少」为唯一优化目标，
@@ -383,14 +384,61 @@ public enum SSPMMCController {
         let failTarget: BilinearTarget
     }
 
+    private struct PolicyCacheKey: Hashable, Sendable {
+        let weights: [Double]
+        let targetStabilityDays: Double
+        let vocabRecall: Double
+        let vocabLapse: Double
+        let conceptRecall: Double
+        let conceptLapse: Double
+        let derivRecall: Double
+        let derivLapse: Double
+    }
+
+    private static let policyCacheLock = OSAllocatedUnfairLock<[PolicyCacheKey: PolicyTable]>(initialState: [:])
+
     public static func solvePolicyTable(
         parameters: FSRSParameters = .default,
         targetStabilityDays: Double = defaultTargetStabilityDays,
         reviewLogs: [ReviewTrainingLogRecord] = [],
-        customCostProfiles: [MemoryMaterialGroup: MaterialCostProfile]? = nil
+        customCostProfiles: [MemoryMaterialGroup: MaterialCostProfile]? = nil,
+        bypassCache: Bool = false
     ) -> PolicyTable {
         let tStart = CFAbsoluteTimeGetCurrent()
         let clampedTarget = max(30.0, min(3650.0, targetStabilityDays))
+        let w = FSRSParameters.normalizeWeights(parameters.weights)
+        let profiles = customCostProfiles ?? estimateCostProfiles(from: reviewLogs)
+
+        let vocabP = profiles[.vocabularyTerm] ?? MaterialCostProfile(
+            group: .vocabularyTerm,
+            recallSeconds: MemoryMaterialGroup.vocabularyTerm.coldStartRecallSeconds,
+            lapseSeconds: MemoryMaterialGroup.vocabularyTerm.coldStartLapseSeconds
+        )
+        let conceptP = profiles[.conceptDefinition] ?? MaterialCostProfile(
+            group: .conceptDefinition,
+            recallSeconds: MemoryMaterialGroup.conceptDefinition.coldStartRecallSeconds,
+            lapseSeconds: MemoryMaterialGroup.conceptDefinition.coldStartLapseSeconds
+        )
+        let derivP = profiles[.derivationOcclusion] ?? MaterialCostProfile(
+            group: .derivationOcclusion,
+            recallSeconds: MemoryMaterialGroup.derivationOcclusion.coldStartRecallSeconds,
+            lapseSeconds: MemoryMaterialGroup.derivationOcclusion.coldStartLapseSeconds
+        )
+
+        let cacheKey = PolicyCacheKey(
+            weights: w,
+            targetStabilityDays: clampedTarget,
+            vocabRecall: vocabP.recallSeconds,
+            vocabLapse: vocabP.lapseSeconds,
+            conceptRecall: conceptP.recallSeconds,
+            conceptLapse: conceptP.lapseSeconds,
+            derivRecall: derivP.recallSeconds,
+            derivLapse: derivP.lapseSeconds
+        )
+        if !bypassCache, let cached = policyCacheLock.withLock({ $0[cacheKey] }) {
+            return cached
+        }
+
         let nd = difficultyGridSize
         let ns = stabilityGridSize
         let logMin = log(minGridStability)
@@ -399,7 +447,6 @@ public enum SSPMMCController {
         let dStepScale = Double(nd - 1) / 9.0
         let sStepScale = Double(ns - 1) * invLogSpan
 
-        let w = FSRSParameters.normalizeWeights(parameters.weights)
         let d0Easy = min(10.0, max(1.0, w[4] - exp(w[5] * 3.0) + 1.0))
         let expW8 = exp(w[8])
 
@@ -480,7 +527,6 @@ public enum SSPMMCController {
         }
 
         // 2. 分材料组执行 Gauss-Seidel 值迭代
-        let profiles = customCostProfiles ?? estimateCostProfiles(from: reviewLogs)
         var surfaces: [MemoryMaterialGroup: GroupPolicySurface] = [:]
         surfaces.reserveCapacity(MemoryMaterialGroup.allCases.count)
 
@@ -575,7 +621,7 @@ public enum SSPMMCController {
         }
 
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0
-        return PolicyTable(
+        let table = PolicyTable(
             targetStabilityDays: clampedTarget,
             parametersVersion: parameters.parameterVersion,
             difficultyGridSize: nd,
@@ -584,6 +630,13 @@ public enum SSPMMCController {
             surfaces: surfaces,
             solveElapsedMs: elapsedMs
         )
+        policyCacheLock.withLock { cache in
+            if cache.count >= 8 {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[cacheKey] = table
+        }
+        return table
     }
 
     // MARK: - 确定性对照仿真（与贝尔曼方程一致的 good/again 二项转移，供基准测试与自检）
