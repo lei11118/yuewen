@@ -389,7 +389,7 @@ public final class MemorySession {
         let existingCardCount = vocabFSRSStates.count + memoryManager.cards.count
         let combinedLogs = vocabReviewLogs + memoryManager.reviewLogs
 
-        let task = Task.detached(priority: .background) { [weak self] in
+        let task = Task.detached(priority: .utility) { [weak self] in
             let report = ParetoRetentionSimulator.simulate365Days(
                 parameters: parameters,
                 dailyNewCards: dailyNewCards,
