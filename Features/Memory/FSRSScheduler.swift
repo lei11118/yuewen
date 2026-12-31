@@ -122,6 +122,16 @@ public enum FSRSScheduler {
     public static let algorithmVersion = "FSRS-6.0"
     public static let parameterVersion = "fsrs6-default-21w"
 
+    /// 独立无提示手写主动提取编码加成（经验值，未验证，不参与 FSRS-6 参数拟合）。
+    public static let handwrittenInitialStabilityBonusMultiplier: Double = 1.14
+    /// 早期阶段（`reps <= 3` 且跨日复习）独立无提示手写巩固加成（经验值，未验证，不参与拟合）。
+    public static let handwrittenEarlyReviewBonusMultiplier: Double = 1.08
+
+    /// M5 负荷均衡 Fuzz 最小触发间隔天数（`< 4` 天不做 Fuzz，保持短间隔精度）。
+    public static let minimumFuzzIntervalDays: Int = 4
+    /// M5 负荷均衡 Fuzz 窗口比例（`±5%`，至少 `±1` 天）。
+    public static let fuzzWindowRatio: Double = 0.05
+
     /// 计算 FSRS-6 提取概率 `R(t, S) = (1 + factor * t / S)^(-w[20])`，恒满足 `R(S, S) == 0.90`。
     public static func currentRetrievability(
         stability: Double,
@@ -169,9 +179,9 @@ public enum FSRSScheduler {
         // 1. 首次学习或尚未建立记忆状态的新卡片
         if state.phase == .new || state.stability <= 0.0 {
             var s0 = max(0.05, initialStability(rating: rating, weights: w))
-            // 手写主动提取编码加成：独立无提示手写回忆成功时给予 +14% 初始稳定性修正
+            // 手写主动提取编码加成：独立无提示手写回忆成功时给予具名经验常量修正
             if handwrittenActiveBonus && rating.isRecallSuccess {
-                s0 *= 1.14
+                s0 *= handwrittenInitialStabilityBonusMultiplier
             }
             let d0 = clampDifficulty(w[4] - exp(w[5] * (g - 1.0)) + 1.0)
             let nextDays: Double
@@ -244,9 +254,9 @@ public enum FSRSScheduler {
             nextS = max(0.05, state.stability * max(1.0, growth))
         }
 
-        // 早期阶段独立手写提取成功额外巩固（最多 +8% 封顶，不破坏长期收敛）
+        // 早期阶段独立手写提取成功额外巩固（具名经验常量，不参与拟合）
         if handwrittenActiveBonus && rating.isRecallSuccess && state.reps <= 3 && elapsedDays >= 1.0 {
-            nextS *= 1.08
+            nextS *= handwrittenEarlyReviewBonusMultiplier
         }
 
         let nextDays: Double
@@ -299,6 +309,120 @@ public enum FSRSScheduler {
         guard factor > 1e-9 else { return 1 }
         let raw = (stability / factor) * (pow(parameters.requestRetention, 1.0 / decay) - 1.0)
         return max(1, min(parameters.maximumIntervalDays, Int(raw.rounded())))
+    }
+
+    /// M5 负荷均衡 Fuzz（Load-Balanced Fuzz）：
+    /// - 当基础间隔 `< 4` 天时原样返回；
+    /// - 当基础间隔 `>= 4` 天时，在 `±5%`（至少 `±1` 天）窗口内选择未来每日到期负载 `dailyDueCounts[dayOffset]` 最轻的一天，
+    ///   同负载下优先贴近原始基础间隔，彻底消除同日批量建卡导致的周期性复习爆仓。
+    public static func loadBalancedIntervalDays(
+        baseDays: Int,
+        maximumIntervalDays: Int = 36500,
+        dailyDueCounts: [Int: Int]
+    ) -> Int {
+        let clampedBase = max(1, min(maximumIntervalDays, baseDays))
+        guard clampedBase >= minimumFuzzIntervalDays else { return clampedBase }
+
+        let halfWidth = max(1, Int((Double(clampedBase) * fuzzWindowRatio).rounded()))
+        let lo = max(1, clampedBase - halfWidth)
+        let hi = min(maximumIntervalDays, clampedBase + halfWidth)
+        guard lo < hi else { return clampedBase }
+
+        var bestDay = clampedBase
+        var bestLoad = dailyDueCounts[clampedBase, default: 0]
+        var bestDist = 0
+
+        for candidate in lo...hi {
+            let load = dailyDueCounts[candidate, default: 0]
+            let dist = abs(candidate - clampedBase)
+            if load < bestLoad || (load == bestLoad && dist < bestDist) {
+                bestLoad = load
+                bestDist = dist
+                bestDay = candidate
+            }
+        }
+        return bestDay
+    }
+
+    /// M5 SSP-MMC + 负荷均衡 Fuzz 联合调度重载（完整保留旧 `schedule(...)` 签名确保历史测试 100% 兼容）。
+    /// - 若 `policyTable` 存在且对应材料组已收敛，查表 `π*(D_next, S_next)` 动态决定目标留存率；
+    ///   未收敛或未传入时平滑回退 `parameters.requestRetention`；
+    /// - 若传入 `dailyDueCounts`（按相对 `now` 的整数天偏移聚合的待复习计数），对 `>= 4` 天间隔执行负荷均衡 Fuzz。
+    public static func schedule(
+        state: FSRSCardState,
+        rating: MemoryReviewRating,
+        now: Date = Date(),
+        parameters: FSRSParameters = .default,
+        materialKind: MemoryMaterialKind,
+        policyTable: SSPMMCController.PolicyTable?,
+        dailyDueCounts: [Int: Int]? = nil,
+        handwrittenActiveBonus: Bool = false
+    ) -> FSRSScheduleOutcome {
+        let baseOutcome = schedule(
+            state: state,
+            rating: rating,
+            now: now,
+            parameters: parameters,
+            handwrittenActiveBonus: handwrittenActiveBonus
+        )
+        guard rating != .again else {
+            return baseOutcome
+        }
+
+        let group = MemoryMaterialGroup.group(for: materialKind)
+        let targetRetention: Double
+        if let policyTable, policyTable.isConverged(for: group) {
+            targetRetention = policyTable.optimalRetention(
+                group: group,
+                difficulty: baseOutcome.nextState.difficulty,
+                stability: baseOutcome.nextState.stability,
+                fallbackRetention: parameters.requestRetention
+            )
+        } else {
+            targetRetention = parameters.requestRetention
+        }
+
+        let effectiveParams = parameters.withRequestRetention(targetRetention)
+        let rawInterval = nextIntervalDays(stability: baseOutcome.nextState.stability, parameters: effectiveParams)
+        let finalInterval: Int
+        if let dailyDueCounts {
+            finalInterval = loadBalancedIntervalDays(
+                baseDays: rawInterval,
+                maximumIntervalDays: effectiveParams.maximumIntervalDays,
+                dailyDueCounts: dailyDueCounts
+            )
+        } else {
+            finalInterval = rawInterval
+        }
+
+        var adjustedState = baseOutcome.nextState
+        adjustedState.scheduledDays = finalInterval
+        adjustedState.dueAt = now.addingTimeInterval(Double(finalInterval) * 86400.0)
+        return FSRSScheduleOutcome(
+            nextState: adjustedState,
+            predictedRetrievabilityNow: baseOutcome.predictedRetrievabilityNow,
+            actualElapsedDays: baseOutcome.actualElapsedDays,
+            scheduledIntervalDays: Double(finalInterval)
+        )
+    }
+
+    /// 按相对 `now` 的自然日偏移统计未来到期负荷分布，供 `loadBalancedIntervalDays` 使用。
+    public static func buildDailyDueCounts(
+        dueDates: [Date],
+        now: Date,
+        calendar: Calendar = .current
+    ) -> [Int: Int] {
+        let todayStart = calendar.startOfDay(for: now)
+        var counts: [Int: Int] = [:]
+        counts.reserveCapacity(min(dueDates.count, 128))
+        for due in dueDates {
+            let dueStart = calendar.startOfDay(for: due)
+            let dayOffset = calendar.dateComponents([.day], from: todayStart, to: dueStart).day ?? 0
+            if dayOffset >= 1 {
+                counts[dayOffset, default: 0] += 1
+            }
+        }
+        return counts
     }
 
     private static func initialStability(rating: MemoryReviewRating, weights w: [Double]) -> Double {

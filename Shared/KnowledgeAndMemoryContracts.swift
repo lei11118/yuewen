@@ -370,12 +370,203 @@ public struct DeckMemoryPolicy: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+/// M5 统一材料成本与工作记忆槽位分组（穷尽覆盖 `MemoryMaterialKind` 全部 8 个枚举值及历史 `nil` 回退）。
+public enum MemoryMaterialGroup: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    /// 词汇与专业术语（1.0 槽；冷启动 4.5s / 16s）
+    case vocabularyTerm = "vocabularyTerm"
+    /// 概念定义与自定义材料（1.5 槽；冷启动 10s / 30s）
+    case conceptDefinition = "conceptDefinition"
+    /// 公式推导、核心定理与原页自由遮挡（2.0 槽；冷启动 30s / 80s）
+    case derivationOcclusion = "derivationOcclusion"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .vocabularyTerm: return "词汇术语"
+        case .conceptDefinition: return "概念定义"
+        case .derivationOcclusion: return "推导与遮挡"
+        }
+    }
+
+    public var workingMemorySlotWeight: Double {
+        switch self {
+        case .vocabularyTerm: return 1.0
+        case .conceptDefinition: return 1.5
+        case .derivationOcclusion: return 2.0
+        }
+    }
+
+    public var coldStartRecallSeconds: Double {
+        switch self {
+        case .vocabularyTerm: return 4.5
+        case .conceptDefinition: return 10.0
+        case .derivationOcclusion: return 30.0
+        }
+    }
+
+    public var coldStartLapseSeconds: Double {
+        switch self {
+        case .vocabularyTerm: return 16.0
+        case .conceptDefinition: return 30.0
+        case .derivationOcclusion: return 80.0
+        }
+    }
+
+    /// 穷尽映射 `MemoryMaterialKind?` 至三组材料分类（`nil` 历史日志统一回退至 `.conceptDefinition`）。
+    public static func group(for kind: MemoryMaterialKind?) -> MemoryMaterialGroup {
+        guard let kind else { return .conceptDefinition }
+        switch kind {
+        case .vocabulary, .term:
+            return .vocabularyTerm
+        case .definition, .concept, .custom:
+            return .conceptDefinition
+        case .formulaDerivation, .theorem, .visualOcclusion:
+            return .derivationOcclusion
+        }
+    }
+}
+
+/// M5 会话疲劳熔断与冷却状态（纯值类型，跨端共享）。
+public struct MemorySessionFatigueState: Hashable, Codable, Sendable {
+    public enum Level: String, Codable, Hashable, Sendable {
+        case normal = "normal"
+        case elevated = "elevated"
+    }
+
+    public enum TriggerReason: String, Codable, Hashable, Sendable {
+        case none = "none"
+        case lapseBurst = "lapseBurst"
+        case responseTimeSlowdown = "responseTimeSlowdown"
+        case both = "both"
+    }
+
+    public var level: Level
+    public var reason: TriggerReason
+    public var windowSize: Int
+    public var windowLapses: Int
+    public var lapseTailProbability: Double?
+    public var medianLogRTZ: Double?
+    public var sessionReviewedCount: Int
+    public var cooldownRemainingCards: Int
+    public var lastReviewedAt: Date?
+
+    public static let normal = MemorySessionFatigueState()
+
+    public var isElevated: Bool { level == .elevated }
+
+    public var bannerMessage: String {
+        "专注度下降，建议休息或切轻量巩固"
+    }
+
+    public init(
+        level: Level = .normal,
+        reason: TriggerReason = .none,
+        windowSize: Int = 0,
+        windowLapses: Int = 0,
+        lapseTailProbability: Double? = nil,
+        medianLogRTZ: Double? = nil,
+        sessionReviewedCount: Int = 0,
+        cooldownRemainingCards: Int = 0,
+        lastReviewedAt: Date? = nil
+    ) {
+        self.level = level
+        self.reason = reason
+        self.windowSize = windowSize
+        self.windowLapses = windowLapses
+        self.lapseTailProbability = lapseTailProbability
+        self.medianLogRTZ = medianLogRTZ
+        self.sessionReviewedCount = sessionReviewedCount
+        self.cooldownRemainingCards = cooldownRemainingCards
+        self.lastReviewedAt = lastReviewedAt
+    }
+}
+
+/// M5 高成本水蛭卡（Leech）轻提示契约（基于 SSP-MMC `V*(D, S)` 与同组未毕业中位数）。
+public struct LeechInterventionHint: Hashable, Codable, Sendable {
+    public let cardID: UUID
+    public let isHighCostLeech: Bool
+    public let expectedRemainingSeconds: Double
+    public let groupMedianRemainingSeconds: Double
+    public let lapses: Int
+    public let suggestedActionTitle: String
+    public let sourceDocumentFingerprint: String?
+    public let sourcePageIndex: Int?
+
+    public init(
+        cardID: UUID,
+        isHighCostLeech: Bool,
+        expectedRemainingSeconds: Double,
+        groupMedianRemainingSeconds: Double,
+        lapses: Int,
+        suggestedActionTitle: String = "建议回看原页 / 手写拆解",
+        sourceDocumentFingerprint: String? = nil,
+        sourcePageIndex: Int? = nil
+    ) {
+        self.cardID = cardID
+        self.isHighCostLeech = isHighCostLeech
+        self.expectedRemainingSeconds = expectedRemainingSeconds
+        self.groupMedianRemainingSeconds = groupMedianRemainingSeconds
+        self.lapses = lapses
+        self.suggestedActionTitle = suggestedActionTitle
+        self.sourceDocumentFingerprint = sourceDocumentFingerprint
+        self.sourcePageIndex = sourcePageIndex
+    }
+}
+
+/// M5 前台活跃单调秒表：仅在 `.active` 态累加 `ContinuousClock` 耗时，退后台或锁屏自动暂停。
+public struct ForegroundActiveStopwatch: Hashable, Sendable {
+    public private(set) var accumulatedNanoseconds: UInt64 = 0
+    private var activeSegmentStart: ContinuousClock.Instant?
+
+    public init(startsActive: Bool = true, now: ContinuousClock.Instant = ContinuousClock.now) {
+        self.accumulatedNanoseconds = 0
+        self.activeSegmentStart = startsActive ? now : nil
+    }
+
+    public mutating func reset(isActive: Bool, now: ContinuousClock.Instant = ContinuousClock.now) {
+        accumulatedNanoseconds = 0
+        activeSegmentStart = isActive ? now : nil
+    }
+
+    public mutating func setSceneActive(_ isActive: Bool, now: ContinuousClock.Instant = ContinuousClock.now) {
+        if isActive {
+            if activeSegmentStart == nil {
+                activeSegmentStart = now
+            }
+        } else if let start = activeSegmentStart {
+            accumulatedNanoseconds &+= Self.durationNanoseconds(from: start, to: now)
+            activeSegmentStart = nil
+        }
+    }
+
+    public func elapsedMilliseconds(now: ContinuousClock.Instant = ContinuousClock.now) -> Int {
+        var totalNs = accumulatedNanoseconds
+        if let start = activeSegmentStart {
+            totalNs &+= Self.durationNanoseconds(from: start, to: now)
+        }
+        return Int((Double(totalNs) / 1_000_000.0).rounded())
+    }
+
+    private static func durationNanoseconds(from start: ContinuousClock.Instant, to end: ContinuousClock.Instant) -> UInt64 {
+        let dur = start.duration(to: end)
+        guard dur > .zero else { return 0 }
+        let components = dur.components
+        let sec = max(Int64(0), components.seconds)
+        let atto = max(Int64(0), components.attoseconds)
+        let secNs = UInt64(sec) &* 1_000_000_000
+        let subNs = UInt64(atto) / 1_000_000_000
+        return secNs &+ subNs
+    }
+}
+
 /// 确定性隐式复习双账本流水（独立审计，绝不与显式主动提取日志混淆）。
 public struct ImplicitReviewLedgerEntry: Identifiable, Hashable, Codable, Sendable {
     public enum Channel: String, Codable, Hashable, Sendable {
         case phraseToWord = "phraseToWord"
         case siblingBurying = "siblingBurying"
         case fluentReadingExposure = "fluentReadingExposure"
+        case knowledgeGraphDependency = "knowledgeGraphDependency"
     }
 
     public let id: UUID
@@ -544,10 +735,11 @@ public struct FreeOcclusionMask: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// 第 13.14 节 + M4：独立不可变的原始记忆训练日志记录（含单卡净回忆耗时 `recallLatencyMs` 与隐式账本标记）。
+/// 第 13.14 节 + M4/M5：独立不可变的原始记忆训练日志记录（含单卡净回忆耗时 `recallLatencyMs` 与隐式账本标记）。
 public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable {
-    /// 挂机离群时延截断阈值：超过 30 秒的回忆耗时视为离群挂机时间，在统计与 ARTS 建模中自动剔除。
-    public static let maxValidRecallLatencyMs: Int = 30_000
+    /// M5 极端挂机离群截断上限（10 分钟 = 600,000ms）；不再按 30s 一刀切丢弃长推导卡，
+    /// 具体统计与时延融合由 `ARTSRatingMapper` 与 `SSPMMCController` 按材料组 95 分位截尾（Winsorization）。
+    public static let maxValidRecallLatencyMs: Int = 600_000
 
     public let id: UUID
     public let cardID: UUID
@@ -563,7 +755,7 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
     public let algorithmVersion: String
     public let parameterVersion: String
     public let evaluatedDimension: MemoryAbilityDimension
-    /// 单卡净回忆耗时（毫秒）；自动剔除 > 30,000ms 的挂机离群时间，nil 表示未采集或已剔除。
+    /// 单卡净回忆耗时（毫秒，基于前台活跃单调秒表）；自动剔除 > 600,000ms 极端挂机与 < 150ms 误触。
     public let recallLatencyMs: Int?
     /// 是否由隐式巩固账本写入（与显式主动提取严格分离，不参与 FSRS 拟合与独立提取率虚增）。
     public let isImplicitReview: Bool

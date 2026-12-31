@@ -252,6 +252,7 @@ public final class PrototypeWorkspaceModel {
         bootstrapTask?.cancel()
         bootstrapTask = nil
         taskBag.cancelAll()
+        await memory.flushPendingPersistence()
         await databaseStore.close()
     }
 

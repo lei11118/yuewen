@@ -29,6 +29,7 @@ struct PersonalDictionarySheet: View {
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var model: PrototypeWorkspaceModel
 
     @State private var selectedTab: DictionaryTab = .packs
@@ -49,10 +50,10 @@ struct PersonalDictionarySheet: View {
     @State private var revealedEntryIDs: Set<UUID> = []
     @State private var manuallyMaskedEntryIDs: Set<UUID> = []
 
-    // FSRS-6 间隔记忆复习状态（ARTS 二键极简 + 手写默写闭环 + 帕累托耗时控制）
+    // FSRS-6 / M5 间隔记忆复习状态（ARTS 二键极简 + 前台活跃单调秒表 + 手写默写闭环 + SSP-MMC）
     @State private var isReviewAnswerRevealed: Bool = false
     @State private var includeAheadCards: Bool = false
-    @State private var reviewCardShownAt: Date = Date()
+    @State private var activeStopwatch = ForegroundActiveStopwatch(startsActive: true)
     @State private var capturedLatencyMs: Int?
     @State private var isScratchpadExpanded: Bool = false
     @State private var hadHandwrittenAttempt: Bool = false
@@ -228,6 +229,10 @@ struct PersonalDictionarySheet: View {
                         savedEntries: model.translationEngine.savedEntries,
                         onSpeak: { text, lang in
                             model.speakSelectionText(text, languageCode: lang)
+                        },
+                        onJumpToSourcePage: { fp, page in
+                            model.isDictionarySheetOpen = false
+                            model.navigateToSourceCitation(documentFingerprint: fp, pageIndex: page)
                         },
                         onExportFormat: { fmt in
                             if let url = model.exportOpenMemoryFile(format: fmt) {
@@ -900,20 +905,30 @@ struct PersonalDictionarySheet: View {
                         let report = model.memory.runPersonalFitNow()
                         if report.adoptedPersonalWeights {
                             exportFeedbackMessage = String(
-                                format: "FSRS-6 个人权重已更新（%d 条日志 · %.0fms · LogLoss %.3f → %.3f）",
-                                report.sampleCount,
+                                format: "FSRS-6 个人权重已通过时序验证并更新（%d 条有效转移 · %.0fms · LogLoss %.3f → %.3f）",
+                                report.evaluatedTransitions,
                                 report.elapsedMs,
                                 report.priorFSRS6LogLoss,
                                 report.fittedLogLoss
                             )
-                        } else if report.evaluatedTransitions < 16 {
-                            exportFeedbackMessage = "当前显式复习样本 \(report.evaluatedTransitions) 条，累计满 16 条后启用个人拟合（每 +50 条自动静默更新）"
+                        } else if report.evaluatedTransitions < FSRS6Optimizer.minimumEvaluatedTransitions
+                                    || report.validationDistinctDays < FSRS6Optimizer.minimumValidationDistinctDays {
+                            exportFeedbackMessage = "当前有效转移 \(report.evaluatedTransitions)/\(FSRS6Optimizer.minimumEvaluatedTransitions) 条（验证区 \(report.validationDistinctDays)/\(FSRS6Optimizer.minimumValidationDistinctDays) 天），达标后自动启用防过拟合个人拟合"
                         } else {
                             exportFeedbackMessage = String(
-                                format: "当前默认先验已最优（%.0fms · LogLoss %.3f）",
+                                format: "当前官方默认先验在时序验证上已最优（%.0fms · LogLoss %.3f）",
                                 report.elapsedMs,
                                 report.priorFSRS6LogLoss
                             )
+                        }
+                    }
+                    Divider()
+                    ForEach(SSPMMCController.supportedTargetDaysOptions, id: \.self) { days in
+                        Button {
+                            model.memory.sspMMCTargetDays = days
+                        } label: {
+                            let mark = abs(model.memory.sspMMCTargetDays - days) < 1.0 ? "✓ " : ""
+                            Text("\(mark)稳态目标：\(Int(days)) 天（预测回忆概率 90%）")
                         }
                     }
                     Divider()
@@ -931,6 +946,38 @@ struct PersonalDictionarySheet: View {
                         .frame(width: 28, height: 24)
                 }
                 .accessibilityIdentifier("dict.review.exportMenu")
+            }
+
+            // M5 顶部非阻塞疲劳熔断轻提示条（仅在 .elevated 时出现，支持“继续正常复习”10 卡冷却解锁）
+            if model.memory.vocabFatigueState.isElevated {
+                let bannerShape = ArchitecturalChamferShape(topLeading: 0, topTrailing: 6, bottomTrailing: 0, bottomLeading: 4)
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                    Text(model.memory.vocabFatigueState.bannerMessage)
+                        .font(YuewenFonts.humanistUI(size: 11.5, weight: .medium))
+                        .foregroundStyle(YuewenTheme.Colors.primaryText)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button("继续正常复习") {
+                        withAnimation(YuewenMotion.snappyTap) {
+                            model.memory.acknowledgeVocabFatigueAndContinue()
+                        }
+                    }
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dict.review.fatigue.continueBtn")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    bannerShape
+                        .fill(YuewenAtelierTokens.vermilionAmber.opacity(0.11))
+                        .overlay(bannerShape.strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.55), lineWidth: 0.9))
+                )
+                .accessibilityIdentifier("dict.review.fatigueBanner")
             }
 
             // 三档帕累托目标留存率—每日耗时控制器
@@ -1028,6 +1075,11 @@ struct PersonalDictionarySheet: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             fsrsCardHeaderRow(for: entry)
+            fsrsSteadyStateProgressRow(for: entry)
+
+            if let leech = model.memory.leechHint(for: entry), leech.isHighCostLeech {
+                fsrsLeechInterventionRow(for: entry, hint: leech)
+            }
 
             Text(entry.wordOrPhrase)
                 .font(YuewenFonts.displaySerif(size: 24, bold: true))
@@ -1094,17 +1146,106 @@ struct PersonalDictionarySheet: View {
         )
         .contentShape(cardShape)
         .onAppear {
-            reviewCardShownAt = Date()
+            activeStopwatch.reset(isActive: scenePhase == .active)
             capturedLatencyMs = nil
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            activeStopwatch.setSceneActive(newPhase == .active)
+        }
         .onChange(of: entry.id) { _, _ in
-            reviewCardShownAt = Date()
+            activeStopwatch.reset(isActive: scenePhase == .active)
             capturedLatencyMs = nil
             hadHandwrittenAttempt = false
             scratchpadResetToken = UUID()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dict.review.card")
+    }
+
+    /// M5 极简 180/365 天稳态进度条与毕业标识。
+    private func fsrsSteadyStateProgressRow(for entry: SavedDictionaryEntry) -> some View {
+        let targetDays = Int(model.memory.sspMMCTargetDays.rounded())
+        let graduated = model.memory.isGraduated(entryID: entry.id)
+        let progress = model.memory.graduationProgress(for: entry.id)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                if graduated {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                    Text("已达 \(targetDays) 天稳态（预测第 \(targetDays) 天回忆概率 90%）")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+                } else {
+                    Text("距 \(targetDays) 天稳态 · \(Int((progress * 100.0).rounded()))%")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(YuewenTheme.Colors.secondaryText)
+                }
+                Spacer()
+            }
+
+            GeometryReader { geo in
+                let w = max(0, geo.size.width)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(YuewenTheme.Colors.hairlineBorder.opacity(0.45))
+                    Capsule()
+                        .fill(graduated ? YuewenTheme.Colors.botanicalEmerald : YuewenAtelierTokens.vermilionAmber.opacity(0.85))
+                        .frame(width: max(graduated ? w : 4, w * CGFloat(progress)))
+                }
+            }
+            .frame(height: 3)
+        }
+        .accessibilityIdentifier("dict.review.steadyProgress")
+    }
+
+    /// M5 高成本水蛭卡轻胶囊提示：一键展开手写默写板或跳回原书页锚点。
+    private func fsrsLeechInterventionRow(
+        for entry: SavedDictionaryEntry,
+        hint: LeechInterventionHint
+    ) -> some View {
+        let hasSource = !entry.documentFingerprint.isEmpty
+        return HStack(spacing: 6) {
+            Image(systemName: "sparkles.rectangle.stack")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+            Text(hint.suggestedActionTitle)
+                .font(YuewenFonts.humanistUI(size: 11, weight: .semibold))
+                .foregroundStyle(YuewenTheme.Colors.primaryText)
+            Spacer(minLength: 4)
+            Button("手写拆解") {
+                withAnimation(YuewenMotion.snappyTap) {
+                    isScratchpadExpanded = true
+                }
+            }
+            .font(.system(size: 10.5, weight: .bold))
+            .foregroundStyle(YuewenTheme.Colors.botanicalEmerald)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dict.review.leech.handwriteBtn")
+
+            if hasSource {
+                Button("回看原页") {
+                    model.isDictionarySheetOpen = false
+                    model.navigateToSourceCitation(
+                        documentFingerprint: entry.documentFingerprint,
+                        pageIndex: entry.pageIndex
+                    )
+                }
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(YuewenAtelierTokens.vermilionAmber)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dict.review.leech.sourcePageBtn")
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(YuewenTheme.Colors.botanicalVeil.opacity(0.75))
+                .overlay(Capsule().strokeBorder(YuewenAtelierTokens.vermilionAmber.opacity(0.45), lineWidth: 0.8))
+        )
+        .accessibilityIdentifier("dict.review.leechPill")
     }
 
     private func fsrsCardHeaderRow(for entry: SavedDictionaryEntry) -> some View {
@@ -1138,7 +1279,7 @@ struct PersonalDictionarySheet: View {
     private var fsrsRevealAnswerButton: some View {
         Button {
             withAnimation(YuewenMotion.snappyTap) {
-                let rawMs = Int((Date().timeIntervalSince(reviewCardShownAt) * 1000.0).rounded())
+                let rawMs = activeStopwatch.elapsedMilliseconds()
                 capturedLatencyMs = ReviewTrainingLogRecord.sanitizeLatencyMs(rawMs)
                 isReviewAnswerRevealed = true
             }
@@ -1245,7 +1386,7 @@ struct PersonalDictionarySheet: View {
                 isReviewAnswerRevealed = false
                 hadHandwrittenAttempt = false
                 scratchpadResetToken = UUID()
-                reviewCardShownAt = Date()
+                activeStopwatch.reset(isActive: scenePhase == .active)
             }
         } label: {
             VStack(spacing: 3) {
@@ -1274,8 +1415,18 @@ struct PersonalDictionarySheet: View {
 
         return Button {
             withAnimation(YuewenMotion.snappyTap) {
-                model.reviewVocabularyEntry(entry.id, rating: spec.rating)
+                model.memory.reviewVocabularyEntry(
+                    entry.id,
+                    rating: spec.rating,
+                    recallLatencyMs: capturedLatencyMs,
+                    hintLevelUsed: .none,
+                    hadHandwrittenAttempt: hadHandwrittenAttempt,
+                    allSavedEntries: model.translationEngine.savedEntries
+                )
                 isReviewAnswerRevealed = false
+                hadHandwrittenAttempt = false
+                scratchpadResetToken = UUID()
+                activeStopwatch.reset(isActive: scenePhase == .active)
             }
         } label: {
             VStack(spacing: 3) {

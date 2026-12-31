@@ -1,8 +1,8 @@
 import Foundation
 
-/// M4 ARTS（Adaptive Response-Time-based Scheduling）响应时延融合 + 二键极简评级映射器：
-/// - 自动清洗单卡净回忆耗时 `recallLatencyMs`（剔除 `> 30,000ms` 挂机离群时间与 `< 150ms` 误触）；
-/// - 将单卡净回忆耗时与用户同类卡片（`MemoryMaterialKind`）历史分布对比，算出个人 RT 分位数 `rtQuantile ∈ [0, 1]`；
+/// M4/M5 ARTS（Adaptive Response-Time-based Scheduling）响应时延融合 + 二键极简评级映射器：
+/// - 消费前台活跃单调秒表记录的单卡净回忆耗时 `recallLatencyMs`（极端挂机上限 600,000ms，不再按 30s 一刀切丢弃长推导卡）；
+/// - 按 `MemoryMaterialGroup` 材料组做 95 分位截尾（Winsorization），计算个人 RT 分位数 `rtQuantile ∈ [0, 1]`；
 /// - 复习界面默认「忘了 / 记住」二键交互（可切换 4 档），由算法结合 `recallLatencyMs + hintLevelUsed + hadHandwrittenAttempt`
 ///   自动映射等效 FSRS-6 评级，大幅降低四键心理负担与复习疲劳。
 public enum ARTSRatingMapper {
@@ -15,22 +15,56 @@ public enum ARTSRatingMapper {
         public let rationale: String
     }
 
-    /// 统计用户在同类卡片上的有效净回忆耗时分布（自动剔除隐式日志与 > 30s 挂机离群值）。
+    /// 按材料组提取有效前台作答耗时并做 95 分位截尾（Winsorization，样本 >= 10 时将高于 P95 的值截到 P95，不丢弃合法长推导卡）。
+    public static func winsorizedLatenciesMs(
+        for group: MemoryMaterialGroup,
+        in logs: [ReviewTrainingLogRecord],
+        includeFailed: Bool = false
+    ) -> (sortedWinsorized: [Int], p95CapMs: Int?) {
+        var matching: [Int] = []
+        for log in logs where !log.isImplicitReview {
+            if !includeFailed && !log.recalledSuccessfully { continue }
+            guard MemoryMaterialGroup.group(for: log.materialKind) == group,
+                  let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.recallLatencyMs) else {
+                continue
+            }
+            matching.append(ms)
+        }
+        return winsorizeAscending(matching)
+    }
+
+    /// 对任意毫秒数组排序并在样本量 `>= 10` 时执行 95 分位截尾（Winsorization）。
+    public static func winsorizeAscending(_ rawValues: [Int]) -> (sortedWinsorized: [Int], p95CapMs: Int?) {
+        guard !rawValues.isEmpty else { return ([], nil) }
+        var sorted = rawValues.sorted()
+        guard sorted.count >= 10 else {
+            return (sorted, nil)
+        }
+        let p95Index = min(sorted.count - 1, Int(floor(0.95 * Double(sorted.count - 1))))
+        let cap = sorted[p95Index]
+        for idx in sorted.indices where sorted[idx] > cap {
+            sorted[idx] = cap
+        }
+        return (sorted, cap)
+    }
+
+    /// 统计用户在同材料组卡片上的有效净回忆耗时分布（按材料组 95 分位截尾；同组不足 6 条时回退全量有效日志）。
     public static func sortedPersonalLatenciesMs(
         for materialKind: MemoryMaterialKind,
         in logs: [ReviewTrainingLogRecord]
     ) -> [Int] {
-        var matching: [Int] = []
+        let group = MemoryMaterialGroup.group(for: materialKind)
+        let groupResult = winsorizedLatenciesMs(for: group, in: logs, includeFailed: false)
+        if groupResult.sortedWinsorized.count >= 6 {
+            return groupResult.sortedWinsorized
+        }
         var fallbackAll: [Int] = []
         for log in logs where !log.isImplicitReview && log.recalledSuccessfully {
-            guard let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.recallLatencyMs) else { continue }
-            fallbackAll.append(ms)
-            if log.materialKind == materialKind || log.materialKind == nil {
-                matching.append(ms)
+            if let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.recallLatencyMs) {
+                fallbackAll.append(ms)
             }
         }
-        let chosen = matching.count >= 6 ? matching : fallbackAll
-        return chosen.sorted()
+        return winsorizeAscending(fallbackAll).sortedWinsorized
     }
 
     /// 计算当前净回忆耗时在用户个人历史分布中的经验分位数（0.0 = 极快秒答，1.0 = 极慢费力）。
@@ -51,15 +85,15 @@ public enum ARTSRatingMapper {
             return Double(lessOrEqual) / Double(sortedHistoryMs.count)
         }
 
-        // 冷启动先验中位数：词汇类 ~3.2s，公式推导/定理/自由遮挡类 ~7.5s
+        // 冷启动先验中位数（覆盖全部 3 个材料组 / 8 种材料枚举）
         let priorMedianMs: Double
-        switch materialKind {
-        case .vocabulary, .term:
+        switch MemoryMaterialGroup.group(for: materialKind) {
+        case .vocabularyTerm:
             priorMedianMs = 3200.0
-        case .formulaDerivation, .theorem, .visualOcclusion:
-            priorMedianMs = 7500.0
-        default:
+        case .conceptDefinition:
             priorMedianMs = 4800.0
+        case .derivationOcclusion:
+            priorMedianMs = 7500.0
         }
         let ratio = Double(latencyMs) / priorMedianMs
         // 使用平滑对数 S 曲线映射到 [0, 1]，ratio == 1.0 -> 0.50

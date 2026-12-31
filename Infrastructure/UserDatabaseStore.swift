@@ -133,12 +133,16 @@ public struct DatabaseBackupPayload: Codable, Sendable {
     public let vocabFSRSStates: [String: FSRSCardState]
     public let fsrsParameters: FSRSParameters?
     public let paretoPresetRaw: String?
+    public let deckPolicies: [String: DeckMemoryPolicy]
+    public let sspMMCTargetDays: Double?
+    public let implicitLedger: [ImplicitReviewLedgerEntry]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, strokeFormatVersion, assets, strokes, highlights, ocrCorrections
         case dictionaryEntries, preferences, knowledgeNodes, knowledgeRelations
         case memoryCards, reviewLogs, occlusions
         case vocabFSRSStates, fsrsParameters, paretoPresetRaw
+        case deckPolicies, sspMMCTargetDays, implicitLedger
     }
 
     public init(
@@ -157,7 +161,10 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         occlusions: [FreeOcclusionMask] = [],
         vocabFSRSStates: [String: FSRSCardState] = [:],
         fsrsParameters: FSRSParameters? = nil,
-        paretoPresetRaw: String? = nil
+        paretoPresetRaw: String? = nil,
+        deckPolicies: [String: DeckMemoryPolicy] = [:],
+        sspMMCTargetDays: Double? = nil,
+        implicitLedger: [ImplicitReviewLedgerEntry] = []
     ) {
         self.schemaVersion = schemaVersion
         self.strokeFormatVersion = strokeFormatVersion
@@ -175,6 +182,9 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         self.vocabFSRSStates = vocabFSRSStates
         self.fsrsParameters = fsrsParameters
         self.paretoPresetRaw = paretoPresetRaw
+        self.deckPolicies = deckPolicies
+        self.sspMMCTargetDays = sspMMCTargetDays
+        self.implicitLedger = implicitLedger
     }
 
     public init(from decoder: Decoder) throws {
@@ -195,6 +205,9 @@ public struct DatabaseBackupPayload: Codable, Sendable {
         vocabFSRSStates = try c.decodeIfPresent([String: FSRSCardState].self, forKey: .vocabFSRSStates) ?? [:]
         fsrsParameters = try c.decodeIfPresent(FSRSParameters.self, forKey: .fsrsParameters)
         paretoPresetRaw = try c.decodeIfPresent(String.self, forKey: .paretoPresetRaw)
+        deckPolicies = try c.decodeIfPresent([String: DeckMemoryPolicy].self, forKey: .deckPolicies) ?? [:]
+        sspMMCTargetDays = try c.decodeIfPresent(Double.self, forKey: .sspMMCTargetDays)
+        implicitLedger = try c.decodeIfPresent([ImplicitReviewLedgerEntry].self, forKey: .implicitLedger) ?? []
     }
 }
 
@@ -612,6 +625,9 @@ public actor UserDatabaseStore: DictionaryPersisting {
         let vocabStates = Dictionary(uniqueKeysWithValues: loadVocabFSRSStates().map { ($0.key.uuidString, $0.value) })
         let fsrsParams = loadFSRSParameters()
         let paretoRaw = loadParetoPresetRaw()
+        let deckPolicies = loadDeckPolicies()
+        let targetDays = loadSSPMMCTargetDays()
+        let implicitLedger = loadImplicitReviewLedger()
 
         return DatabaseBackupPayload(
             schemaVersion: Self.currentSchemaVersion,
@@ -629,7 +645,10 @@ public actor UserDatabaseStore: DictionaryPersisting {
             occlusions: occlusions,
             vocabFSRSStates: vocabStates,
             fsrsParameters: fsrsParams,
-            paretoPresetRaw: paretoRaw
+            paretoPresetRaw: paretoRaw,
+            deckPolicies: deckPolicies,
+            sspMMCTargetDays: targetDays,
+            implicitLedger: implicitLedger
         )
     }
 
@@ -935,10 +954,12 @@ public actor UserDatabaseStore: DictionaryPersisting {
         sqlite3_step(stmt)
     }
 
-    // MARK: - Vocab FSRS State & Memory Settings Persistence (P0-3 SQLite)
+    // MARK: - Vocab FSRS State, Implicit Ledger & Memory Settings Persistence (P0-3 + M5 SQLite)
 
     private static let settingKeyFSRSParameters = "fsrs6_parameters"
     private static let settingKeyParetoPreset = "pareto_preset"
+    private static let settingKeyDeckPolicies = "deck_policies_v1"
+    private static let settingKeySSPMMCTargetDays = "sspmmc_target_days_v1"
 
     public func loadVocabFSRSStates() -> [UUID: FSRSCardState] {
         guard let db = handleBox.pointer else { return [:] }
@@ -1020,6 +1041,72 @@ public actor UserDatabaseStore: DictionaryPersisting {
         return String(data: data, encoding: .utf8)
     }
 
+    public func saveDeckPolicies(_ policies: [String: DeckMemoryPolicy]) {
+        guard let data = try? encoder.encode(policies) else { return }
+        saveMemoryKVSetting(key: Self.settingKeyDeckPolicies, payload: data)
+    }
+
+    public func loadDeckPolicies() -> [String: DeckMemoryPolicy] {
+        guard let data = loadMemoryKVSetting(key: Self.settingKeyDeckPolicies) else { return [:] }
+        return (try? decoder.decode([String: DeckMemoryPolicy].self, from: data)) ?? [:]
+    }
+
+    public func saveSSPMMCTargetDays(_ targetDays: Double) {
+        let clamped = max(30.0, min(3650.0, targetDays))
+        guard let data = try? encoder.encode(clamped) else { return }
+        saveMemoryKVSetting(key: Self.settingKeySSPMMCTargetDays, payload: data)
+    }
+
+    public func loadSSPMMCTargetDays() -> Double? {
+        guard let data = loadMemoryKVSetting(key: Self.settingKeySSPMMCTargetDays) else { return nil }
+        return try? decoder.decode(Double.self, from: data)
+    }
+
+    public func loadImplicitReviewLedger() -> [ImplicitReviewLedgerEntry] {
+        loadJSONTableRows(table: "implicit_review_ledger", orderBy: "timestamp DESC", as: ImplicitReviewLedgerEntry.self)
+    }
+
+    public func appendImplicitReviewEntry(_ entry: ImplicitReviewLedgerEntry) {
+        guard let db = handleBox.pointer else { return }
+        appendImplicitReviewRow(db: db, entry: entry)
+    }
+
+    public func appendImplicitReviewEntries(_ entries: [ImplicitReviewLedgerEntry]) {
+        guard !entries.isEmpty, let db = handleBox.pointer else { return }
+        if entries.count == 1 {
+            appendImplicitReviewRow(db: db, entry: entries[0])
+            return
+        }
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil) == SQLITE_OK else {
+            for entry in entries {
+                appendImplicitReviewRow(db: db, entry: entry)
+            }
+            return
+        }
+        for entry in entries {
+            appendImplicitReviewRow(db: db, entry: entry)
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+    }
+
+    private func appendImplicitReviewRow(db: OpaquePointer, entry: ImplicitReviewLedgerEntry) {
+        guard let data = try? encoder.encode(entry) else { return }
+        let sql = """
+        INSERT OR IGNORE INTO implicit_review_ledger (entry_id, target_card_id, timestamp, payload_json)
+        VALUES (?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, entry.id.uuidString, -1, userDBTransient)
+        sqlite3_bind_text(stmt, 2, entry.targetCardID.uuidString, -1, userDBTransient)
+        sqlite3_bind_double(stmt, 3, entry.timestamp.timeIntervalSince1970)
+        data.withUnsafeBytes { rawBuf in
+            _ = sqlite3_bind_blob(stmt, 4, rawBuf.baseAddress, Int32(data.count), userDBTransient)
+        }
+        sqlite3_step(stmt)
+    }
+
     private func saveMemoryKVSetting(key: String, payload: Data) {
         guard let db = handleBox.pointer else { return }
         let sql = """
@@ -1067,6 +1154,7 @@ public actor UserDatabaseStore: DictionaryPersisting {
         DELETE FROM free_occlusions;
         DELETE FROM vocab_fsrs_states;
         DELETE FROM memory_kv_settings;
+        DELETE FROM implicit_review_ledger;
         """
         guard sqlite3_exec(db, clearSQL, nil, nil, nil) == SQLITE_OK else {
             sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
@@ -1127,6 +1215,15 @@ public actor UserDatabaseStore: DictionaryPersisting {
         }
         if let presetRaw = payload.paretoPresetRaw {
             saveParetoPresetRaw(presetRaw)
+        }
+        if !payload.deckPolicies.isEmpty {
+            saveDeckPolicies(payload.deckPolicies)
+        }
+        if let targetDays = payload.sspMMCTargetDays {
+            saveSSPMMCTargetDays(targetDays)
+        }
+        for entry in payload.implicitLedger {
+            appendImplicitReviewRow(db: db, entry: entry)
         }
 
         sqlite3_exec(db, "PRAGMA user_version = \(Self.currentSchemaVersion);", nil, nil, nil)
@@ -1362,6 +1459,13 @@ public actor UserDatabaseStore: DictionaryPersisting {
             payload_json BLOB NOT NULL,
             updated_at REAL NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS implicit_review_ledger (
+            entry_id TEXT PRIMARY KEY NOT NULL,
+            target_card_id TEXT NOT NULL,
+            timestamp REAL NOT NULL,
+            payload_json BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_implicit_ledger_target ON implicit_review_ledger(target_card_id, timestamp);
         """
         sqlite3_exec(db, schemaV3SQL, nil, nil, nil)
         sqlite3_exec(db, "CREATE VIRTUAL TABLE IF NOT EXISTS search_index_fts USING fts5(domain, title, body, tokenize='unicode61');", nil, nil, nil)

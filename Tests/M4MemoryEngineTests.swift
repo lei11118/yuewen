@@ -197,7 +197,7 @@ final class M4MemoryEngineTests: XCTestCase {
                 materialKind: .vocabulary
             )
         }
-        // 注入挂机 120s 离群样本（构造器自动清洗为 nil，不得拉高平均耗时）
+        // 注入极端挂机 900s 离群样本（构造器自动清洗为 nil，不得拉高平均耗时；90s 级长推导卡则由 M5 按材料组 95 分位截尾保留）
         let outlierLog = ReviewTrainingLogRecord(
             cardID: cardID,
             cardRevision: 1,
@@ -209,10 +209,10 @@ final class M4MemoryEngineTests: XCTestCase {
             actualElapsedDays: 1,
             scheduledNextDays: 3,
             evaluatedDimension: .activeRecall,
-            recallLatencyMs: 120_000,
+            recallLatencyMs: 900_000,
             materialKind: .vocabulary
         )
-        XCTAssertNil(outlierLog.recallLatencyMs, "> 30s 挂机耗时必须自动剔除")
+        XCTAssertNil(outlierLog.recallLatencyMs, "> 600s 极端挂机耗时必须自动剔除")
         logs.append(outlierLog)
 
         let meanSec = ParetoRetentionSimulator.estimateMeanSecondsPerReview(from: logs)

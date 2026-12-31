@@ -58,18 +58,19 @@ public enum ParetoRetentionSimulator {
         var lastReviewDay: Int
     }
 
-    /// 从用户历史复习日志统计剔除 > 30s 离群挂机时间后的单卡平均回忆秒数。
+    /// 从用户历史复习日志统计 95 分位截尾后的单卡平均回忆秒数（自动剔除 > 600s 极端挂机离群时间）。
     public static func estimateMeanSecondsPerReview(
         from logs: [ReviewTrainingLogRecord],
         fallbackSeconds: Double = 4.2
     ) -> Double {
-        let validMs = logs
+        let rawValidMs = logs
             .filter { !$0.isImplicitReview }
             .compactMap { ReviewTrainingLogRecord.sanitizeLatencyMs($0.recallLatencyMs) }
-        guard validMs.count >= 5 else { return fallbackSeconds }
-        let sumMs = validMs.reduce(0, +)
-        let meanSec = (Double(sumMs) / Double(validMs.count)) / 1000.0
-        return min(18.0, max(1.5, meanSec))
+        guard rawValidMs.count >= 5 else { return fallbackSeconds }
+        let winsorized = ARTSRatingMapper.winsorizeAscending(rawValidMs).sortedWinsorized
+        let sumMs = winsorized.reduce(0, +)
+        let meanSec = (Double(sumMs) / Double(winsorized.count)) / 1000.0
+        return min(60.0, max(1.5, meanSec))
     }
 
     /// 运行 365 天轻量 Monte Carlo 帕累托仿真（单次全三档 + 90% 参考线耗时 < 40ms）。

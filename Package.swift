@@ -57,6 +57,8 @@ let package = Package(
                 "Features/Knowledge/KnowledgeManager.swift",
                 "Features/Memory/FSRSScheduler.swift",
                 "Features/Memory/FSRS6Optimizer.swift",
+                "Features/Memory/SSPMMCController.swift",
+                "Features/Memory/WorkingMemoryLoadController.swift",
                 "Features/Memory/ParetoRetentionSimulator.swift",
                 "Features/Memory/ARTSRatingMapper.swift",
                 "Features/Memory/MemoryManager.swift",
