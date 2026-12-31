@@ -1,0 +1,99 @@
+name: Publish Verified IPA to GitHub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Verified iPadOS CI run ID containing yuewen-prototype-unsigned-ipa"
+        required: true
+        type: string
+      tag:
+        description: "Release tag (e.g. v7.0.0-unified-memory-ipa)"
+        required: true
+        type: string
+      target_commit:
+        description: "Verified commit SHA for the release tag"
+        required: true
+        type: string
+      title:
+        description: "Release display title"
+        required: true
+        type: string
+      draft_release_id:
+        description: "Optional existing draft release ID to upload asset & publish"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    name: Publish IPA Artifact to Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download verified unsigned IPA from CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ./release_stage
+          gh run download "${{ inputs.run_id }}" \
+            --repo "${{ github.repository }}" \
+            --name "yuewen-prototype-unsigned-ipa" \
+            --dir ./release_stage
+          ls -lh ./release_stage
+
+      - name: Upload IPA and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_release_id }}
+          TAG: ${{ inputs.tag }}
+          TARGET_COMMIT: ${{ inputs.target_commit }}
+          TITLE: ${{ inputs.title }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          IPA_FILE=$(find ./release_stage -maxdepth 2 -name '*.ipa' | head -n 1)
+          if [ -z "$IPA_FILE" ]; then
+            echo "ERROR: No .ipa file found in artifact"
+            exit 1
+          fi
+          IPA_NAME=$(basename "$IPA_FILE")
+          IPA_SIZE=$(stat -c%s "$IPA_FILE")
+          IPA_SHA=$(sha256sum "$IPA_FILE" | awk '{print $1}')
+          echo "Prepared $IPA_NAME ($IPA_SIZE bytes, SHA-256=$IPA_SHA)"
+
+          if [ -n "$DRAFT_ID" ]; then
+            # Clean any partial asset with the same name on existing draft release
+            OLD_ASSET_IDS=$(gh api "repos/${{ github.repository }}/releases/${DRAFT_ID}" --jq ".assets[] | select(.name == \"${IPA_NAME}\") | .id" || true)
+            for AID in $OLD_ASSET_IDS; do
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${AID}"
+            done
+
+            UPLOAD_BASE=$(gh api "repos/${{ github.repository }}/releases/${DRAFT_ID}" --jq '.upload_url' | sed 's/{.*//')
+            curl --fail-with-body -sS \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@${IPA_FILE}" \
+              "${UPLOAD_BASE}?name=${IPA_NAME}" > /tmp/asset.json
+            cat /tmp/asset.json | jq '{id, name, state, size, browser_download_url}'
+
+            gh api -X PATCH "repos/${{ github.repository }}/releases/${DRAFT_ID}" \
+              -F draft=false \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${TARGET_COMMIT}" \
+              -f make_latest=true \
+              --jq '{html_url, tag_name, draft, assets: [.assets[] | {name, size, browser_download_url}]}'
+          else
+            gh release create "${TAG}" "${IPA_FILE}" \
+              --repo "${{ github.repository }}" \
+              --target "${TARGET_COMMIT}" \
+              --title "${TITLE}" \
+              --notes "Verified CI Run: https://github.com/${{ github.repository }}/actions/runs/${RUN_ID}\nCommit: \`${TARGET_COMMIT}\`\nSHA-256: \`${IPA_SHA}\`" \
+              --latest
+          fi
