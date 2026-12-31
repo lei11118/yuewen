@@ -574,8 +574,9 @@ public enum FSRS6Optimizer {
                 deltas.append((Int(hotEvents[evIdx].calendarDayKey), localLosses[evIdx] - immutablePrior[evIdx]))
             }
 
+            let foldResult = FoldResult(dayDeltas: deltas, selectedLambda: chosenLam)
             foldResultsLock.withLock { box in
-                box[foldOffset] = FoldResult(dayDeltas: deltas, selectedLambda: chosenLam)
+                box[foldOffset] = foldResult
             }
         }
 
