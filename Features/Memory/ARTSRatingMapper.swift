@@ -12,7 +12,50 @@ public enum ARTSRatingMapper {
         public let sanitizedLatencyMs: Int?
         public let personalRTQuantile: Double?
         public let grantsHandwrittenActiveBonus: Bool
+        /// 基于连续反应时分位与提示级别的平滑难度微调 ΔD ∈ [-0.35, +0.45]，消除 0.25/0.82 硬边界跳变。
+        public let continuousDifficultyDelta: Double
         public let rationale: String
+
+        public init(
+            remembered: Bool,
+            mappedRating: MemoryReviewRating,
+            sanitizedLatencyMs: Int?,
+            personalRTQuantile: Double?,
+            grantsHandwrittenActiveBonus: Bool,
+            continuousDifficultyDelta: Double = 0.0,
+            rationale: String
+        ) {
+            self.remembered = remembered
+            self.mappedRating = mappedRating
+            self.sanitizedLatencyMs = sanitizedLatencyMs
+            self.personalRTQuantile = personalRTQuantile
+            self.grantsHandwrittenActiveBonus = grantsHandwrittenActiveBonus
+            self.continuousDifficultyDelta = continuousDifficultyDelta
+            self.rationale = rationale
+        }
+    }
+
+    /// 连续单卡级难度微调（SlimStampen 思想）：流畅秒答轻微降 D，吃力卡壳或依赖提示轻微升 D，全程无硬阈值跳变。
+    public static func continuousDifficultyDelta(
+        rtQuantile: Double?,
+        hintLevelUsed: HintDisclosureLevel,
+        hadHandwrittenAttempt: Bool
+    ) -> Double {
+        let rtTerm: Double
+        if let q = rtQuantile {
+            let clamped = min(1.0, max(0.0, q))
+            rtTerm = 0.60 * (clamped - 0.50) // [-0.30, +0.30]
+        } else {
+            rtTerm = 0.0
+        }
+        let hintPenalty: Double
+        switch hintLevelUsed {
+        case .none: hintPenalty = 0.0
+        case .keywords: hintPenalty = 0.14
+        case .partialStructure, .fullAnswer: hintPenalty = 0.26
+        }
+        let handBonus = (hadHandwrittenAttempt && hintLevelUsed == .none) ? -0.06 : 0.0
+        return min(0.45, max(-0.35, rtTerm + hintPenalty + handBonus))
     }
 
     /// 按材料组提取有效前台作答耗时并做 95 分位截尾（Winsorization，样本 >= 10 时将高于 P95 的值截到 P95，不丢弃合法长推导卡）。
@@ -119,7 +162,8 @@ public enum ARTSRatingMapper {
                 sanitizedLatencyMs: sanitized,
                 personalRTQuantile: nil,
                 grantsHandwrittenActiveBonus: false,
-                rationale: "未回忆出 → 重来（10 分钟后再练）"
+                continuousDifficultyDelta: 0.0,
+                rationale: "未回忆出 → 短时自适应重练"
             )
         }
 
@@ -127,6 +171,11 @@ public enum ARTSRatingMapper {
         let quantile: Double? = sanitized.map {
             personalRTQuantile(latencyMs: $0, sortedHistoryMs: sortedHistory, materialKind: materialKind)
         }
+        let diffDelta = continuousDifficultyDelta(
+            rtQuantile: quantile,
+            hintLevelUsed: hintLevelUsed,
+            hadHandwrittenAttempt: hadHandwrittenAttempt
+        )
 
         let independentHandwriting = hadHandwrittenAttempt && hintLevelUsed == .none
 
@@ -138,6 +187,7 @@ public enum ARTSRatingMapper {
                 sanitizedLatencyMs: sanitized,
                 personalRTQuantile: quantile,
                 grantsHandwrittenActiveBonus: false,
+                continuousDifficultyDelta: diffDelta,
                 rationale: "借助深度提示回忆 → 困难"
             )
         }
@@ -151,6 +201,7 @@ public enum ARTSRatingMapper {
                     sanitizedLatencyMs: sanitized,
                     personalRTQuantile: q,
                     grantsHandwrittenActiveBonus: false,
+                    continuousDifficultyDelta: diffDelta,
                     rationale: "关键词提示且检索偏慢 → 困难"
                 )
             }
@@ -160,6 +211,7 @@ public enum ARTSRatingMapper {
                 sanitizedLatencyMs: sanitized,
                 personalRTQuantile: quantile,
                 grantsHandwrittenActiveBonus: false,
+                continuousDifficultyDelta: diffDelta,
                 rationale: "关键词提示后想起 → 良好"
             )
         }
@@ -173,6 +225,7 @@ public enum ARTSRatingMapper {
                     sanitizedLatencyMs: sanitized,
                     personalRTQuantile: q,
                     grantsHandwrittenActiveBonus: independentHandwriting,
+                    continuousDifficultyDelta: diffDelta,
                     rationale: independentHandwriting ? "无提示手写秒答 → 轻松" : "极快独立提取 → 轻松"
                 )
             }
@@ -183,6 +236,7 @@ public enum ARTSRatingMapper {
                     sanitizedLatencyMs: sanitized,
                     personalRTQuantile: q,
                     grantsHandwrittenActiveBonus: false,
+                    continuousDifficultyDelta: diffDelta,
                     rationale: "无提示但检索耗时偏长 → 困难"
                 )
             }
@@ -192,17 +246,19 @@ public enum ARTSRatingMapper {
                 sanitizedLatencyMs: sanitized,
                 personalRTQuantile: q,
                 grantsHandwrittenActiveBonus: independentHandwriting,
+                continuousDifficultyDelta: diffDelta,
                 rationale: independentHandwriting ? "无提示手写默写成功 → 良好+" : "稳定独立提取 → 良好"
             )
         }
 
-        // 4. 挂机超 30s 被剔除或未计时时回退稳健 .good（避免误判）
+        // 4. 极端挂机被剔除或未计时时回退稳健 .good（避免误判）
         return MappingDecision(
             remembered: true,
             mappedRating: .good,
             sanitizedLatencyMs: nil,
             personalRTQuantile: nil,
             grantsHandwrittenActiveBonus: independentHandwriting,
+            continuousDifficultyDelta: diffDelta,
             rationale: independentHandwriting ? "无提示手写默写成功 → 良好+" : "记住 → 良好"
         )
     }

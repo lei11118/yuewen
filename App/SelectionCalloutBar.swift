@@ -10,6 +10,7 @@ public struct SelectionCalloutBar: View {
     public let onEdit: () -> Void
     public let onQuery: () -> Void
     public let onShare: () -> Void
+    public let onCreateOcclusion: (() -> Void)?
     public let onSpeak: () -> Void
     public let onDismiss: () -> Void
 
@@ -21,6 +22,7 @@ public struct SelectionCalloutBar: View {
         onEdit: @escaping () -> Void,
         onQuery: @escaping () -> Void,
         onShare: @escaping () -> Void,
+        onCreateOcclusion: (() -> Void)? = nil,
         onSpeak: @escaping () -> Void,
         onDismiss: @escaping () -> Void
     ) {
@@ -31,13 +33,14 @@ public struct SelectionCalloutBar: View {
         self.onEdit = onEdit
         self.onQuery = onQuery
         self.onShare = onShare
+        self.onCreateOcclusion = onCreateOcclusion
         self.onSpeak = onSpeak
         self.onDismiss = onDismiss
     }
 
     public var body: some View {
         GeometryReader { geo in
-            let barW: CGFloat = min(504, max(372, geo.size.width - 28))
+            let barW: CGFloat = min(576, max(416, geo.size.width - 28))
             let anchorX = selectionScreenRect.isEmpty ? geo.size.width * 0.5 : selectionScreenRect.midX
             let clampedX = max(barW * 0.5 + 14, min(geo.size.width - barW * 0.5 - 14, anchorX))
             let anchorY: CGFloat = {
@@ -60,6 +63,10 @@ public struct SelectionCalloutBar: View {
                     calloutActionButton(title: "查询", icon: "magnifyingglass", id: "query", action: onQuery)
                     calloutDivider
                     calloutActionButton(title: "共享", icon: "square.and.arrow.up", id: "share", action: onShare)
+                    if let onCreateOcclusion {
+                        calloutDivider
+                        calloutActionButton(title: "遮挡", icon: "rectangle.dashed", id: "occlusion", action: onCreateOcclusion)
+                    }
                     calloutDivider
 
                     Button(action: onSpeak) {

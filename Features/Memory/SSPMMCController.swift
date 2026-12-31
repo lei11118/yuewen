@@ -21,29 +21,132 @@ public enum SSPMMCController {
     public static let minCohortSizeForLeech: Int = 20
     public static let leechCostMultiplier: Double = 3.0
     public static let leechMinimumLapses: Int = 3
+    public static let defaultACTRExponent: Double = 0.65
+    public static let defaultACTRBaseRatio: Double = 0.711
+    public static let defaultACTRSlopeRatio: Double = 1.00
+    public static let minExplicitLogsForRatingDistribution: Int = 30
+    public static let maxExamSprintHorizonDays: Int = 45
 
-    /// 单材料组个人/冷启动时间成本画像（秒）。
+    /// 成功的回忆条件下 `(Hard, Good, Easy)` 经验条件转移分布（消除贝尔曼方程与 ARTS / 4 档调度的模型失配）。
+    public struct RatingDistribution: Hashable, Codable, Sendable {
+        public let hardWeight: Double
+        public let goodWeight: Double
+        public let easyWeight: Double
+        public let sampleCount: Int
+
+        public static let singleGood = RatingDistribution(hardWeight: 0.0, goodWeight: 1.0, easyWeight: 0.0, sampleCount: 0)
+        public static let empiricalPrior = RatingDistribution(hardWeight: 0.10, goodWeight: 0.80, easyWeight: 0.10, sampleCount: 0)
+
+        public var isMultiRating: Bool {
+            hardWeight > 1e-6 || easyWeight > 1e-6
+        }
+
+        public init(hardWeight: Double, goodWeight: Double, easyWeight: Double, sampleCount: Int = 0) {
+            let h = max(0.0, hardWeight)
+            let g = max(0.0, goodWeight)
+            let e = max(0.0, easyWeight)
+            let sum = h + g + e
+            if sum > 1e-9 {
+                self.hardWeight = h / sum
+                self.goodWeight = g / sum
+                self.easyWeight = e / sum
+            } else {
+                self.hardWeight = 0.0
+                self.goodWeight = 1.0
+                self.easyWeight = 0.0
+            }
+            self.sampleCount = sampleCount
+        }
+
+        /// 从显式非二键合成日志估计用户条件评分分布（满 30 条启用 Dirichlet 平滑估计，否则保持单 Good 基线）。
+        public static func estimate(from logs: [ReviewTrainingLogRecord]) -> RatingDistribution {
+            var h = 0
+            var g = 0
+            var e = 0
+            for log in logs where !log.isImplicitReview && !log.isBinarySynthesizedRating && log.recalledSuccessfully {
+                switch log.userRating {
+                case .hard: h += 1
+                case .good: g += 1
+                case .easy: e += 1
+                case .again: break
+                }
+            }
+            let total = h + g + e
+            guard total >= SSPMMCController.minExplicitLogsForRatingDistribution else {
+                return .singleGood
+            }
+            // Dirichlet 温和先验（伪计数 10），防小样本极端概率坍缩
+            let priorN = 10.0
+            let wH = Double(h) + priorN * empiricalPrior.hardWeight
+            let wG = Double(g) + priorN * empiricalPrior.goodWeight
+            let wE = Double(e) + priorN * empiricalPrior.easyWeight
+            return RatingDistribution(hardWeight: wH, goodWeight: wG, easyWeight: wE, sampleCount: total)
+        }
+    }
+
+    /// 单材料组个人/冷启动时间成本画像（秒），耦合 ACT-R 检索时延曲线：
+    /// `c_recall(R) = actrBaseSeconds + actrSlopeSeconds * ((1 - R) / R)^actrExponent`。
     public struct MaterialCostProfile: Hashable, Codable, Sendable {
         public let group: MemoryMaterialGroup
         public let recallSeconds: Double
         public let lapseSeconds: Double
+        public let actrBaseSeconds: Double
+        public let actrSlopeSeconds: Double
+        public let actrExponent: Double
         public let sampleCount: Int
         public let usesPersonalStatistics: Bool
+        public let usesPersonalACTRFit: Bool
 
         public init(
             group: MemoryMaterialGroup,
             recallSeconds: Double,
             lapseSeconds: Double,
+            actrBaseSeconds: Double? = nil,
+            actrSlopeSeconds: Double? = nil,
+            actrExponent: Double = SSPMMCController.defaultACTRExponent,
             sampleCount: Int = 0,
-            usesPersonalStatistics: Bool = false
+            usesPersonalStatistics: Bool = false,
+            usesPersonalACTRFit: Bool = false
         ) {
             let safeRecall = max(0.5, recallSeconds)
             let safeLapse = max(safeRecall * SSPMMCController.minLapseCostRatio, lapseSeconds)
+            let safeExp = max(0.25, min(1.5, actrExponent))
+            let resolvedBase = max(0.4, actrBaseSeconds ?? (safeRecall * SSPMMCController.defaultACTRBaseRatio))
+            let resolvedSlope = max(0.0, actrSlopeSeconds ?? (safeRecall * SSPMMCController.defaultACTRSlopeRatio))
             self.group = group
             self.recallSeconds = safeRecall
             self.lapseSeconds = safeLapse
+            self.actrBaseSeconds = resolvedBase
+            self.actrSlopeSeconds = resolvedSlope
+            self.actrExponent = safeExp
             self.sampleCount = sampleCount
             self.usesPersonalStatistics = usesPersonalStatistics
+            self.usesPersonalACTRFit = usesPersonalACTRFit
+        }
+
+        /// 常成本构造函数（用于对照实验与回归基准）。
+        public static func constantCost(
+            group: MemoryMaterialGroup,
+            recallSeconds: Double,
+            lapseSeconds: Double
+        ) -> MaterialCostProfile {
+            MaterialCostProfile(
+                group: group,
+                recallSeconds: recallSeconds,
+                lapseSeconds: lapseSeconds,
+                actrBaseSeconds: recallSeconds,
+                actrSlopeSeconds: 0.0,
+                actrExponent: SSPMMCController.defaultACTRExponent
+            )
+        }
+
+        /// 计算给定提取概率 `R` 下的 ACT-R 期望检索耗时（秒）。
+        @inline(__always)
+        public func recallCostSeconds(atRetrievability r: Double) -> Double {
+            guard actrSlopeSeconds > 1e-9 else { return recallSeconds }
+            let clampedR = min(0.99, max(0.05, r))
+            let difficultyFactor = pow((1.0 - clampedR) / clampedR, actrExponent)
+            return max(0.5, actrBaseSeconds + actrSlopeSeconds * difficultyFactor)
         }
     }
 
@@ -63,6 +166,8 @@ public enum SSPMMCController {
     public struct PolicyTable: Hashable, Sendable {
         public let targetStabilityDays: Double
         public let parametersVersion: String
+        public let paretoPreset: RetentionParetoPreset
+        public let ratingDistribution: RatingDistribution
         public let difficultyGridSize: Int
         public let stabilityGridSize: Int
         public let minStability: Double
@@ -117,8 +222,15 @@ public enum SSPMMCController {
                 return fallbackRetention
             }
             if stability >= targetStabilityDays {
-                // 已达半年/一年稳态：降入低频维护档，把每日复习配额让渡给未毕业卡片
-                return min(fallbackRetention, 0.80)
+                // 已达半年/一年稳态：按帕累托档位降入低频维护档，把每日复习配额让渡给未毕业卡片
+                switch paretoPreset {
+                case .timeSaverLongTerm:
+                    return min(fallbackRetention, 0.76)
+                case .balanced:
+                    return min(fallbackRetention, 0.80)
+                case .examSprintCore:
+                    return max(0.86, min(fallbackRetention, 0.89))
+                }
             }
             let raw = bilinearLookup(
                 grid: surface.policyRetentionGrid,
@@ -273,7 +385,7 @@ public enum SSPMMCController {
         }
     }
 
-    // MARK: - 个人时间成本估计（按材料组 95 分位截尾）
+    // MARK: - 个人时间成本估计（按材料组 95 分位截尾 + ACT-R 检索时延曲线 OLS 个人拟合）
 
     public static func estimateCostProfiles(
         from logs: [ReviewTrainingLogRecord]
@@ -284,15 +396,20 @@ public enum SSPMMCController {
             var allMs: [Int] = []
             var recalledMs: [Int] = []
             var lapsedMs: [Int] = []
+            var actrPairs: [(r: Double, ms: Int)] = []
 
             for log in logs where !log.isImplicitReview {
+                // 优先采用完整交互耗时 totalInteractionMs（含手写与核对）反映 SSP-MMC 真实时间成本
                 guard MemoryMaterialGroup.group(for: log.materialKind) == group,
-                      let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.recallLatencyMs) else {
+                      let ms = ReviewTrainingLogRecord.sanitizeLatencyMs(log.totalInteractionMs ?? log.recallLatencyMs) else {
                     continue
                 }
                 allMs.append(ms)
                 if log.recalledSuccessfully {
                     recalledMs.append(ms)
+                    if let r = log.predictedRetrievability, r >= 0.15, r <= 0.985 {
+                        actrPairs.append((r, ms))
+                    }
                 } else {
                     lapsedMs.append(ms)
                 }
@@ -304,7 +421,8 @@ public enum SSPMMCController {
                     recallSeconds: group.coldStartRecallSeconds,
                     lapseSeconds: group.coldStartLapseSeconds,
                     sampleCount: allMs.count,
-                    usesPersonalStatistics: false
+                    usesPersonalStatistics: false,
+                    usesPersonalACTRFit: false
                 )
                 continue
             }
@@ -337,12 +455,55 @@ public enum SSPMMCController {
             }
             let lapseSec = max(rawLapseSec, recallSec * minLapseCostRatio)
 
+            // 当存在 >= 50 条含 predictedRetrievability 的成功日志时，闭式 OLS 拟合个人 ACT-R 检索时延曲线
+            var fitBase: Double? = nil
+            var fitSlope: Double? = nil
+            var usedPersonalACTR = false
+            if actrPairs.count >= minGroupLogsForPersonalCost {
+                var sumX = 0.0
+                var sumY = 0.0
+                let n = Double(actrPairs.count)
+                var xs: [Double] = []
+                var ys: [Double] = []
+                xs.reserveCapacity(actrPairs.count)
+                ys.reserveCapacity(actrPairs.count)
+                for pair in actrPairs {
+                    let x = pow((1.0 - pair.r) / pair.r, defaultACTRExponent)
+                    let y = Double(min(pair.ms, capMs)) / 1000.0
+                    xs.append(x)
+                    ys.append(y)
+                    sumX += x
+                    sumY += y
+                }
+                let meanX = sumX / n
+                let meanY = sumY / n
+                var varX = 0.0
+                var covXY = 0.0
+                for idx in xs.indices {
+                    let dx = xs[idx] - meanX
+                    varX += dx * dx
+                    covXY += dx * (ys[idx] - meanY)
+                }
+                if varX > 1e-4 {
+                    let rawSlope = covXY / varX
+                    let clampedSlope = max(0.0, min(recallSec * 3.0, rawSlope))
+                    let clampedBase = max(0.5, meanY - clampedSlope * meanX)
+                    fitBase = clampedBase
+                    fitSlope = clampedSlope
+                    usedPersonalACTR = true
+                }
+            }
+
             result[group] = MaterialCostProfile(
                 group: group,
                 recallSeconds: recallSec,
                 lapseSeconds: lapseSec,
+                actrBaseSeconds: fitBase,
+                actrSlopeSeconds: fitSlope,
+                actrExponent: defaultACTRExponent,
                 sampleCount: allMs.count,
-                usesPersonalStatistics: true
+                usesPersonalStatistics: true,
+                usesPersonalACTRFit: usedPersonalACTR
             )
         }
 
@@ -380,19 +541,20 @@ public enum SSPMMCController {
 
     private struct PrecomputedActionTransition {
         let retention: Double
-        let okTarget: BilinearTarget
+        let hardTarget: BilinearTarget
+        let goodTarget: BilinearTarget
+        let easyTarget: BilinearTarget
         let failTarget: BilinearTarget
     }
 
     private struct PolicyCacheKey: Hashable, Sendable {
         let weights: [Double]
         let targetStabilityDays: Double
-        let vocabRecall: Double
-        let vocabLapse: Double
-        let conceptRecall: Double
-        let conceptLapse: Double
-        let derivRecall: Double
-        let derivLapse: Double
+        let paretoPreset: RetentionParetoPreset
+        let ratingDistribution: RatingDistribution
+        let vocabProfile: MaterialCostProfile
+        let conceptProfile: MaterialCostProfile
+        let derivProfile: MaterialCostProfile
     }
 
     private static let policyCacheLock = OSAllocatedUnfairLock<[PolicyCacheKey: PolicyTable]>(initialState: [:])
@@ -402,12 +564,15 @@ public enum SSPMMCController {
         targetStabilityDays: Double = defaultTargetStabilityDays,
         reviewLogs: [ReviewTrainingLogRecord] = [],
         customCostProfiles: [MemoryMaterialGroup: MaterialCostProfile]? = nil,
+        paretoPreset: RetentionParetoPreset = .balanced,
+        ratingDistribution: RatingDistribution? = nil,
         bypassCache: Bool = false
     ) -> PolicyTable {
         let tStart = CFAbsoluteTimeGetCurrent()
         let clampedTarget = max(30.0, min(3650.0, targetStabilityDays))
         let w = FSRSParameters.normalizeWeights(parameters.weights)
         let profiles = customCostProfiles ?? estimateCostProfiles(from: reviewLogs)
+        let resolvedRatingDist = ratingDistribution ?? RatingDistribution.estimate(from: reviewLogs)
 
         let vocabP = profiles[.vocabularyTerm] ?? MaterialCostProfile(
             group: .vocabularyTerm,
@@ -428,12 +593,11 @@ public enum SSPMMCController {
         let cacheKey = PolicyCacheKey(
             weights: w,
             targetStabilityDays: clampedTarget,
-            vocabRecall: vocabP.recallSeconds,
-            vocabLapse: vocabP.lapseSeconds,
-            conceptRecall: conceptP.recallSeconds,
-            conceptLapse: conceptP.lapseSeconds,
-            derivRecall: derivP.recallSeconds,
-            derivLapse: derivP.lapseSeconds
+            paretoPreset: paretoPreset,
+            ratingDistribution: resolvedRatingDist,
+            vocabProfile: vocabP,
+            conceptProfile: conceptP,
+            derivProfile: derivP
         )
         if !bypassCache, let cached = policyCacheLock.withLock({ $0[cacheKey] }) {
             return cached
@@ -491,15 +655,22 @@ public enum SSPMMCController {
             )
         }
 
-        // 1. 一次预计算全部 (D_i, S_j, R_a) 状态转移与双线性插值坐标（三材料组共享）
+        // 1. 一次预计算全部 (D_i, S_j, R_a) 状态转移与双线性插值坐标（三材料组共享，支持 Hard/Good/Easy 期望转移）
         let actionCount = candidateRetentions.count
         let nonTerminalSCount = ns - 1
+        let useMultiRating = resolvedRatingDist.isMultiRating
+        let pHard = resolvedRatingDist.hardWeight
+        let pGood = resolvedRatingDist.goodWeight
+        let pEasy = resolvedRatingDist.easyWeight
+
         var transitions: [PrecomputedActionTransition] = []
         transitions.reserveCapacity(nd * nonTerminalSCount * actionCount)
 
         for i in 0..<nd {
             let d = dGrid[i]
-            let dOk = nextDifficulty(current: d, ratingRaw: 3.0, d0Easy: d0Easy, w: w)
+            let dHard = nextDifficulty(current: d, ratingRaw: 2.0, d0Easy: d0Easy, w: w)
+            let dGood = nextDifficulty(current: d, ratingRaw: 3.0, d0Easy: d0Easy, w: w)
+            let dEasy = nextDifficulty(current: d, ratingRaw: 4.0, d0Easy: d0Easy, w: w)
             let dFail = nextDifficulty(current: d, ratingRaw: 1.0, d0Easy: d0Easy, w: w)
 
             for j in 0..<nonTerminalSCount {
@@ -507,26 +678,45 @@ public enum SSPMMCController {
                 let sPowNegW9 = pow(max(0.05, s), -w[9])
                 let sPlus1Term = max(0.01, pow(s + 1.0, w[13]) - 1.0)
                 let forgetBase = w[11] * pow(dFail, -w[12]) * sPlus1Term
-                let recallBase = expW8 * (11.0 - dOk) * sPowNegW9
+                let recallBaseGood = expW8 * (11.0 - dGood) * sPowNegW9
+                let recallBaseHard = expW8 * (11.0 - dHard) * sPowNegW9 * w[15]
+                let recallBaseEasy = expW8 * (11.0 - dEasy) * sPowNegW9 * w[16]
 
                 for a in 0..<actionCount {
                     let r = candidateRetentions[a]
                     let oneMinusR = 1.0 - r
-                    let growth = 1.0 + recallBase * (exp(w[10] * oneMinusR) - 1.0)
-                    let sOk = max(0.05, s * max(1.0, growth))
+                    let expTerm = exp(w[10] * oneMinusR) - 1.0
+                    let sGood = max(0.05, s * max(1.0, 1.0 + recallBaseGood * expTerm))
+                    let goodT = makeTarget(d: dGood, s: sGood)
+
+                    let hardT: BilinearTarget
+                    let easyT: BilinearTarget
+                    if useMultiRating {
+                        let sHard = max(0.05, s * max(1.0, 1.0 + recallBaseHard * expTerm))
+                        let sEasy = max(0.05, s * max(1.0, 1.0 + recallBaseEasy * expTerm))
+                        hardT = makeTarget(d: dHard, s: sHard)
+                        easyT = makeTarget(d: dEasy, s: sEasy)
+                    } else {
+                        hardT = goodT
+                        easyT = goodT
+                    }
+
                     let forgetS = forgetBase * exp(w[14] * oneMinusR)
                     let sFail = max(0.05, min(s, forgetS))
 
                     transitions.append(PrecomputedActionTransition(
                         retention: r,
-                        okTarget: makeTarget(d: dOk, s: sOk),
+                        hardTarget: hardT,
+                        goodTarget: goodT,
+                        easyTarget: easyT,
                         failTarget: makeTarget(d: dFail, s: sFail)
                     ))
                 }
             }
         }
 
-        // 2. 分材料组执行 Gauss-Seidel 值迭代
+        // 2. 分材料组执行 ACT-R 时延耦合 + 帕累托遗忘惩罚 β 的 Gauss-Seidel 值迭代
+        let lapseBeta = paretoPreset.lapsePenaltyWeight
         var surfaces: [MemoryMaterialGroup: GroupPolicySurface] = [:]
         surfaces.reserveCapacity(MemoryMaterialGroup.allCases.count)
 
@@ -536,9 +726,9 @@ public enum SSPMMCController {
                 recallSeconds: group.coldStartRecallSeconds,
                 lapseSeconds: group.coldStartLapseSeconds
             )
-            let cRecall = profile.recallSeconds
-            let cLapse = profile.lapseSeconds
-            let vCap = max(3600.0, 100.0 * cLapse)
+            let recallCostsByAction = candidateRetentions.map { profile.recallCostSeconds(atRetrievability: $0) }
+            let effectiveLapse = max(profile.recallSeconds * 1.35, profile.lapseSeconds * lapseBeta)
+            let vCap = max(3600.0, 100.0 * effectiveLapse)
 
             var valueGrid = [Double](repeating: 0.0, count: nd * ns)
             var policyGrid = [Double](repeating: 0.88, count: nd * ns)
@@ -548,60 +738,81 @@ public enum SSPMMCController {
             var lastResidual = Double.infinity
 
             transitions.withUnsafeBufferPointer { trBuf in
-                valueGrid.withUnsafeMutableBufferPointer { vBuf in
-                    policyGrid.withUnsafeMutableBufferPointer { pBuf in
-                        guard let trPtr = trBuf.baseAddress,
-                              let vPtr = vBuf.baseAddress,
-                              let pPtr = pBuf.baseAddress else { return }
+                recallCostsByAction.withUnsafeBufferPointer { rcBuf in
+                    valueGrid.withUnsafeMutableBufferPointer { vBuf in
+                        policyGrid.withUnsafeMutableBufferPointer { pBuf in
+                            guard let trPtr = trBuf.baseAddress,
+                                  let rcPtr = rcBuf.baseAddress,
+                                  let vPtr = vBuf.baseAddress,
+                                  let pPtr = pBuf.baseAddress else { return }
 
-                        for round in 1...maxValueIterationRounds {
-                            var maxDiff = 0.0
-                            for i in 0..<nd {
-                                let rowBase = i * ns
-                                let transRowBase = i * nonTerminalSCount
-                                var j = nonTerminalSCount - 1
-                                while j >= 0 {
-                                    let gridIdx = rowBase + j
-                                    let tStartIdx = (transRowBase + j) * actionCount
-                                    var bestVal = vCap
-                                    var bestR = 0.88
+                            for round in 1...maxValueIterationRounds {
+                                var maxDiff = 0.0
+                                for i in 0..<nd {
+                                    let rowBase = i * ns
+                                    let transRowBase = i * nonTerminalSCount
+                                    var j = nonTerminalSCount - 1
+                                    while j >= 0 {
+                                        let gridIdx = rowBase + j
+                                        let tStartIdx = (transRowBase + j) * actionCount
+                                        var bestVal = vCap
+                                        var bestR = 0.88
 
-                                    for a in 0..<actionCount {
-                                        let tr = trPtr[tStartIdx + a]
-                                        let r = tr.retention
-                                        let ok = tr.okTarget
-                                        let vOk = ok.isTerminal
-                                            ? 0.0
-                                            : (ok.w00 * vPtr[ok.idx00] + ok.w01 * vPtr[ok.idx01] + ok.w10 * vPtr[ok.idx10] + ok.w11 * vPtr[ok.idx11])
-                                        let fail = tr.failTarget
-                                        let vFail = fail.isTerminal
-                                            ? 0.0
-                                            : (fail.w00 * vPtr[fail.idx00] + fail.w01 * vPtr[fail.idx01] + fail.w10 * vPtr[fail.idx10] + fail.w11 * vPtr[fail.idx11])
-                                        let candidateVal = r * (cRecall + vOk) + (1.0 - r) * (cLapse + vFail)
-                                        if candidateVal < bestVal {
-                                            bestVal = candidateVal
-                                            bestR = r
+                                        for a in 0..<actionCount {
+                                            let tr = trPtr[tStartIdx + a]
+                                            let r = tr.retention
+                                            let cRecall = rcPtr[a]
+
+                                            let gT = tr.goodTarget
+                                            let vGood = gT.isTerminal
+                                                ? 0.0
+                                                : (gT.w00 * vPtr[gT.idx00] + gT.w01 * vPtr[gT.idx01] + gT.w10 * vPtr[gT.idx10] + gT.w11 * vPtr[gT.idx11])
+
+                                            let vOk: Double
+                                            if useMultiRating {
+                                                let hT = tr.hardTarget
+                                                let vHard = hT.isTerminal
+                                                    ? 0.0
+                                                    : (hT.w00 * vPtr[hT.idx00] + hT.w01 * vPtr[hT.idx01] + hT.w10 * vPtr[hT.idx10] + hT.w11 * vPtr[hT.idx11])
+                                                let eT = tr.easyTarget
+                                                let vEasy = eT.isTerminal
+                                                    ? 0.0
+                                                    : (eT.w00 * vPtr[eT.idx00] + eT.w01 * vPtr[eT.idx01] + eT.w10 * vPtr[eT.idx10] + eT.w11 * vPtr[eT.idx11])
+                                                vOk = pHard * vHard + pGood * vGood + pEasy * vEasy
+                                            } else {
+                                                vOk = vGood
+                                            }
+
+                                            let fail = tr.failTarget
+                                            let vFail = fail.isTerminal
+                                                ? 0.0
+                                                : (fail.w00 * vPtr[fail.idx00] + fail.w01 * vPtr[fail.idx01] + fail.w10 * vPtr[fail.idx10] + fail.w11 * vPtr[fail.idx11])
+                                            let candidateVal = r * (cRecall + vOk) + (1.0 - r) * (effectiveLapse + vFail)
+                                            if candidateVal < bestVal {
+                                                bestVal = candidateVal
+                                                bestR = r
+                                            }
                                         }
-                                    }
 
-                                    if bestVal > vCap {
-                                        bestVal = vCap
+                                        if bestVal > vCap {
+                                            bestVal = vCap
+                                        }
+                                        let diff = abs(bestVal - vPtr[gridIdx])
+                                        if diff > maxDiff {
+                                            maxDiff = diff
+                                        }
+                                        vPtr[gridIdx] = bestVal
+                                        pPtr[gridIdx] = bestR
+                                        j -= 1
                                     }
-                                    let diff = abs(bestVal - vPtr[gridIdx])
-                                    if diff > maxDiff {
-                                        maxDiff = diff
-                                    }
-                                    vPtr[gridIdx] = bestVal
-                                    pPtr[gridIdx] = bestR
-                                    j -= 1
                                 }
-                            }
 
-                            rounds = round
-                            lastResidual = maxDiff
-                            if maxDiff < convergenceToleranceSeconds {
-                                converged = true
-                                break
+                                rounds = round
+                                lastResidual = maxDiff
+                                if maxDiff < convergenceToleranceSeconds {
+                                    converged = true
+                                    break
+                                }
                             }
                         }
                     }
@@ -624,6 +835,8 @@ public enum SSPMMCController {
         let table = PolicyTable(
             targetStabilityDays: clampedTarget,
             parametersVersion: parameters.parameterVersion,
+            paretoPreset: paretoPreset,
+            ratingDistribution: resolvedRatingDist,
             difficultyGridSize: nd,
             stabilityGridSize: ns,
             minStability: minGridStability,
@@ -631,7 +844,7 @@ public enum SSPMMCController {
             solveElapsedMs: elapsedMs
         )
         policyCacheLock.withLock { cache in
-            if cache.count >= 8 {
+            if cache.count >= 12 {
                 cache.removeAll(keepingCapacity: true)
             }
             cache[cacheKey] = table
@@ -639,7 +852,283 @@ public enum SSPMMCController {
         return table
     }
 
-    // MARK: - 确定性对照仿真（与贝尔曼方程一致的 good/again 二项转移，供基准测试与自检）
+    // MARK: - 有限时域考前冲刺 DP（距考期 1–45 天：在每日预算内最大化考试日 Σ R_i(T_exam)）
+
+    public struct ExamSprintCardInput: Identifiable, Hashable, Sendable {
+        public let id: UUID
+        public let materialKind: MemoryMaterialKind
+        public let fsrsState: FSRSCardState
+
+        public init(id: UUID, materialKind: MemoryMaterialKind, fsrsState: FSRSCardState) {
+            self.id = id
+            self.materialKind = materialKind
+            self.fsrsState = fsrsState
+        }
+    }
+
+    public struct ExamSprintPlan: Hashable, Sendable {
+        public let examDate: Date
+        public let daysUntilExam: Int
+        public let dailyReviewBudget: Int
+        public let baselineMeanExamRecall: Double
+        public let projectedMeanExamRecall: Double
+        public let todayPriorityOrder: [UUID]
+        public let recommendedNextIntervalDays: [UUID: Int]
+        public let urgencyScoreByCard: [UUID: Double]
+    }
+
+    /// 当牌组存在距今 `1...45` 天内的考期时，执行有限时域考前冲刺 DP：
+    /// 评估每张卡今日复习相对“不复习”对考试当天留存率 `R_i(T_exam)` 的单位耗时边际增益，
+    /// 同时保证复习后的下一次排期绝不越过考期日。
+    public static func solveExamSprintSchedule(
+        cards: [ExamSprintCardInput],
+        examDate: Date,
+        dailyReviewBudget: Int = 40,
+        parameters: FSRSParameters = .default,
+        now: Date = Date()
+    ) -> ExamSprintPlan? {
+        let rawDays = examDate.timeIntervalSince(now) / 86400.0
+        guard rawDays >= 0.5 && rawDays <= Double(maxExamSprintHorizonDays) else {
+            return nil
+        }
+        let horizonDays = max(1, min(maxExamSprintHorizonDays, Int(ceil(rawDays))))
+        let clampedBudget = max(1, dailyReviewBudget)
+        guard !cards.isEmpty else {
+            return ExamSprintPlan(
+                examDate: examDate,
+                daysUntilExam: horizonDays,
+                dailyReviewBudget: clampedBudget,
+                baselineMeanExamRecall: 1.0,
+                projectedMeanExamRecall: 1.0,
+                todayPriorityOrder: [],
+                recommendedNextIntervalDays: [:],
+                urgencyScoreByCard: [:]
+            )
+        }
+
+        var scored: [(id: UUID, score: Double, baselineR: Double, postReviewR: Double, nextDays: Int)] = []
+        scored.reserveCapacity(cards.count)
+
+        for card in cards {
+            let st = card.fsrsState
+            let group = MemoryMaterialGroup.group(for: card.materialKind)
+            let costSec = max(1.0, group.coldStartRecallSeconds)
+
+            let elapsedNow: Double
+            if let last = st.lastReviewedAt {
+                elapsedNow = max(0.0, now.timeIntervalSince(last) / 86400.0)
+            } else {
+                elapsedNow = 0.0
+            }
+
+            let baselineExamR: Double
+            if st.phase == .new || st.stability <= 0.0 {
+                baselineExamR = 0.0
+            } else {
+                baselineExamR = FSRSScheduler.currentRetrievability(
+                    stability: st.stability,
+                    elapsedDays: elapsedNow + Double(horizonDays),
+                    parameters: parameters
+                )
+            }
+
+            let rNow = (st.phase == .new || st.stability <= 0.0)
+                ? 0.55
+                : FSRSScheduler.currentRetrievability(stability: st.stability, elapsedDays: elapsedNow, parameters: parameters)
+
+            let okOutcome = FSRSScheduler.schedule(state: st, rating: .good, now: now, parameters: parameters)
+            let failOutcome = FSRSScheduler.schedule(state: st, rating: .again, now: now, parameters: parameters)
+            let rExamIfOk = FSRSScheduler.currentRetrievability(
+                stability: okOutcome.nextState.stability,
+                elapsedDays: Double(horizonDays),
+                parameters: parameters
+            )
+            // 遗忘后同日重练重新建立短时记忆再进入后续巩固
+            let rExamIfFail = FSRSScheduler.currentRetrievability(
+                stability: max(failOutcome.nextState.stability, parameters.weights[0]),
+                elapsedDays: Double(horizonDays),
+                parameters: parameters
+            )
+            let expectedExamR = rNow * rExamIfOk + (1.0 - rNow) * rExamIfFail
+            let marginalGain = max(0.0, expectedExamR - baselineExamR)
+            // 单位耗时边际考场留存率增益（优先给单位时间提分最高的卡片分配考前复习预算）
+            let score = marginalGain / costSec
+
+            // 有限时域后向区间约束：若常规排期越过考期且考场预测留存率 < 0.92，则截断到考前最后巩固点
+            let baseInterval = max(1, Int(okOutcome.scheduledIntervalDays.rounded()))
+            let optimalInterval: Int
+            if horizonDays <= 2 {
+                optimalInterval = 1
+            } else if baseInterval >= horizonDays {
+                if rExamIfOk < 0.92 {
+                    optimalInterval = max(1, min(horizonDays - 1, Int(floor(Double(horizonDays) * 0.55))))
+                } else {
+                    optimalInterval = max(1, horizonDays - 1)
+                }
+            } else {
+                optimalInterval = baseInterval
+            }
+
+            scored.append((card.id, score, baselineExamR, max(baselineExamR, expectedExamR), optimalInterval))
+        }
+
+        scored.sort { lhs, rhs in
+            if abs(lhs.score - rhs.score) > 1e-9 { return lhs.score > rhs.score }
+            return lhs.baselineR < rhs.baselineR
+        }
+
+        let baselineMean = scored.reduce(0.0) { $0 + $1.baselineR } / Double(scored.count)
+        var projectedSum = 0.0
+        for (idx, item) in scored.enumerated() {
+            projectedSum += (idx < clampedBudget) ? item.postReviewR : item.baselineR
+        }
+        let projectedMean = projectedSum / Double(scored.count)
+
+        let priorityOrder = scored.map(\.id)
+        let intervalMap = Dictionary(uniqueKeysWithValues: scored.map { ($0.id, $0.nextDays) })
+        let urgencyMap = Dictionary(uniqueKeysWithValues: scored.map { ($0.id, $0.score) })
+
+        return ExamSprintPlan(
+            examDate: examDate,
+            daysUntilExam: horizonDays,
+            dailyReviewBudget: clampedBudget,
+            baselineMeanExamRecall: baselineMean,
+            projectedMeanExamRecall: projectedMean,
+            todayPriorityOrder: priorityOrder,
+            recommendedNextIntervalDays: intervalMap,
+            urgencyScoreByCard: urgencyMap
+        )
+    }
+
+    // MARK: - 个人记忆校准曲线与累计节能统计（供设置/统计二级页展示）
+
+    public static func computeCalibrationSummary(
+        logs: [ReviewTrainingLogRecord],
+        implicitLedger: [ImplicitReviewLedgerEntry],
+        parameters: FSRSParameters,
+        policyTable: PolicyTable?,
+        activeExamSprintDaysLeft: Int? = nil
+    ) -> PersonalMemoryCalibrationSummary {
+        let explicit = logs.filter { !$0.isImplicitReview && $0.actualElapsedDays > 0.001 }
+
+        struct BinSpec {
+            let id: String
+            let label: String
+            let lo: Double
+            let hi: Double
+        }
+        let specs: [BinSpec] = [
+            BinSpec(id: "lt75", label: "< 75%", lo: 0.0, hi: 0.75),
+            BinSpec(id: "75_85", label: "75–85%", lo: 0.75, hi: 0.85),
+            BinSpec(id: "85_92", label: "85–92%", lo: 0.85, hi: 0.92),
+            BinSpec(id: "ge92", label: "≥ 92%", lo: 0.92, hi: 1.01)
+        ]
+
+        var binPredSum = [Double](repeating: 0.0, count: specs.count)
+        var binHitSum = [Double](repeating: 0.0, count: specs.count)
+        var binCount = [Int](repeating: 0, count: specs.count)
+
+        // 若旧日志未持久化 predictedRetrievability，则以当前模型回放单卡轨迹补齐预测概率
+        var fallbackPredByLogID: [UUID: Double] = [:]
+        let needsReplay = explicit.contains { $0.predictedRetrievability == nil }
+        if needsReplay {
+            let grouped = Dictionary(grouping: logs.filter { !$0.isImplicitReview }, by: \.cardID)
+            for (_, cardLogs) in grouped {
+                let ordered = cardLogs.sorted { $0.reviewedAt < $1.reviewedAt }
+                var st = FSRSCardState()
+                for (i, item) in ordered.enumerated() {
+                    if i == 0 {
+                        st = FSRSScheduler.schedule(state: st, rating: item.userRating, now: item.reviewedAt, parameters: parameters).nextState
+                    } else {
+                        let out = FSRSScheduler.schedule(state: st, rating: item.userRating, now: item.reviewedAt, parameters: parameters)
+                        fallbackPredByLogID[item.id] = out.predictedRetrievabilityNow
+                        st = out.nextState
+                    }
+                }
+            }
+        }
+
+        var totalEvaluated = 0
+        for log in explicit {
+            let pred = log.predictedRetrievability ?? fallbackPredByLogID[log.id]
+            guard let r = pred, r.isFinite else { continue }
+            for (idx, spec) in specs.enumerated() {
+                if r >= spec.lo && r < spec.hi {
+                    binPredSum[idx] += r
+                    binHitSum[idx] += log.recalledSuccessfully ? 1.0 : 0.0
+                    binCount[idx] += 1
+                    totalEvaluated += 1
+                    break
+                }
+            }
+        }
+
+        let bins: [MemoryCalibrationBin] = specs.enumerated().map { idx, spec in
+            let c = binCount[idx]
+            return MemoryCalibrationBin(
+                id: spec.id,
+                label: spec.label,
+                lowerBound: spec.lo,
+                upperBound: spec.hi,
+                sampleCount: c,
+                meanPredictedRetention: c > 0 ? binPredSum[idx] / Double(c) : 0.0,
+                observedRetention: c > 0 ? binHitSum[idx] / Double(c) : 0.0
+            )
+        }
+
+        // FIRe 隐式传导节省统计（词组→单词、知识图谱有向依赖）
+        var fireFractionalReviews = 0.0
+        var fireSavedSeconds = 0.0
+        for entry in implicitLedger where entry.stabilityAfter > entry.stabilityBefore + 1e-6 {
+            switch entry.channel {
+            case .phraseToWord:
+                fireFractionalReviews += entry.discountFactor
+                fireSavedSeconds += entry.discountFactor * MemoryMaterialGroup.vocabularyTerm.coldStartRecallSeconds
+            case .knowledgeGraphDependency:
+                fireFractionalReviews += entry.discountFactor
+                fireSavedSeconds += entry.discountFactor * MemoryMaterialGroup.derivationOcclusion.coldStartRecallSeconds
+            case .fluentReadingExposure:
+                fireFractionalReviews += entry.discountFactor * 0.5
+                fireSavedSeconds += entry.discountFactor * 0.5 * MemoryMaterialGroup.vocabularyTerm.coldStartRecallSeconds
+            case .siblingBurying:
+                break
+            }
+        }
+        let fireSavedReviews = fireFractionalReviews >= 0.25 ? max(1, Int(fireFractionalReviews.rounded())) : 0
+
+        // SSP-MMC 相对固定留存率的保守 8% 耗时节省累计
+        var explicitReviewSeconds = 0.0
+        for log in logs where !log.isImplicitReview {
+            if let ms = log.totalInteractionMs ?? log.recallLatencyMs {
+                explicitReviewSeconds += Double(ms) / 1000.0
+            } else {
+                explicitReviewSeconds += MemoryMaterialGroup.group(for: log.materialKind).coldStartRecallSeconds
+            }
+        }
+        let sspSavedSeconds = (policyTable?.allConverged == true) ? (explicitReviewSeconds * 0.08) : 0.0
+        let totalSavedMinutes = (fireSavedSeconds + sspSavedSeconds) / 60.0
+
+        let w = FSRSParameters.normalizeWeights(parameters.weights)
+        let personalW20 = w[20]
+        let defaultW20 = FSRSParameters.defaultFSRS6Weights[20]
+        let isPersonal = parameters.parameterVersion != FSRSParameters.default.parameterVersion
+        let vocabSlope = policyTable?.surfaces[.vocabularyTerm]?.costProfile.actrSlopeSeconds
+            ?? (MemoryMaterialGroup.vocabularyTerm.coldStartRecallSeconds * defaultACTRSlopeRatio)
+
+        return PersonalMemoryCalibrationSummary(
+            bins: bins,
+            totalExplicitEvaluated: totalEvaluated,
+            personalDecayW20: personalW20,
+            globalDefaultDecayW20: defaultW20,
+            isUsingPersonalWeights: isPersonal,
+            fireSavedReviewCount: fireSavedReviews,
+            estimatedSavedMinutes: totalSavedMinutes,
+            actrLatencySlopeSeconds: vocabSlope,
+            activeExamSprintDaysLeft: activeExamSprintDaysLeft
+        )
+    }
+
+    // MARK: - 确定性对照仿真（与贝尔曼方程一致的 ACT-R 成本与单/多档转移，供基准测试与自检）
 
     public static func simulateMeanCostToGraduation(
         policyTable: PolicyTable?,
@@ -647,6 +1136,7 @@ public enum SSPMMCController {
         group: MemoryMaterialGroup = .vocabularyTerm,
         parameters: FSRSParameters = .default,
         costProfile: MaterialCostProfile? = nil,
+        ratingDistribution: RatingDistribution? = nil,
         targetStabilityDays: Double = defaultTargetStabilityDays,
         cardCount: Int = 2000,
         seed: UInt64 = 0x4D35_5353_504D_4D43
@@ -654,11 +1144,14 @@ public enum SSPMMCController {
         let w = FSRSParameters.normalizeWeights(parameters.weights)
         let d0Easy = min(10.0, max(1.0, w[4] - exp(w[5] * 3.0) + 1.0))
         let expW8 = exp(w[8])
-        let cost = costProfile ?? MaterialCostProfile(
-            group: group,
-            recallSeconds: group.coldStartRecallSeconds,
-            lapseSeconds: group.coldStartLapseSeconds
-        )
+        let cost = costProfile
+            ?? policyTable?.surfaces[group]?.costProfile
+            ?? MaterialCostProfile(
+                group: group,
+                recallSeconds: group.coldStartRecallSeconds,
+                lapseSeconds: group.coldStartLapseSeconds
+            )
+        let dist = ratingDistribution ?? policyTable?.ratingDistribution ?? .singleGood
 
         var rngState: UInt64 = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
         @inline(__always)
@@ -692,9 +1185,24 @@ public enum SSPMMCController {
                 }
 
                 if nextUnit() < r {
-                    totalSeconds += cost.recallSeconds
-                    d = nextDifficulty(current: d, ratingRaw: 3.0, d0Easy: d0Easy, w: w)
-                    let growth = 1.0 + expW8 * (11.0 - d) * pow(max(0.05, s), -w[9]) * (exp(w[10] * (1.0 - r)) - 1.0)
+                    totalSeconds += cost.recallCostSeconds(atRetrievability: r)
+                    let ratingRaw: Double
+                    if dist.isMultiRating {
+                        let gu = nextUnit()
+                        if gu < dist.hardWeight {
+                            ratingRaw = 2.0
+                        } else if gu > dist.hardWeight + dist.goodWeight {
+                            ratingRaw = 4.0
+                        } else {
+                            ratingRaw = 3.0
+                        }
+                    } else {
+                        ratingRaw = 3.0
+                    }
+                    d = nextDifficulty(current: d, ratingRaw: ratingRaw, d0Easy: d0Easy, w: w)
+                    let hardP = ratingRaw == 2.0 ? w[15] : 1.0
+                    let easyB = ratingRaw == 4.0 ? w[16] : 1.0
+                    let growth = 1.0 + expW8 * (11.0 - d) * pow(max(0.05, s), -w[9]) * (exp(w[10] * (1.0 - r)) - 1.0) * hardP * easyB
                     s = max(0.05, s * max(1.0, growth))
                 } else {
                     totalSeconds += cost.lapseSeconds

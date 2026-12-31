@@ -131,6 +131,35 @@ public enum FSRSScheduler {
     public static let minimumFuzzIntervalDays: Int = 4
     /// M5 负荷均衡 Fuzz 窗口比例（`±5%`，至少 `±1` 天）。
     public static let fuzzWindowRatio: Double = 0.05
+    /// P2 双时间尺度短时稳定性边界（分钟）：新卡首次遗忘保底 10 分钟，连续遗忘收缩至 2 分钟，短时困难平滑伸展至 180 分钟后毕业。
+    public static let initialShortTermMinutes: Double = 10.0
+    public static let minShortTermMinutes: Double = 2.0
+    public static let maxIntraDayShortTermMinutes: Double = 180.0
+
+    /// 计算双时间尺度短时提取概率（轻量 Lomax 短时衰减，用于 `.learning`/`.relearning` 阶段连续更新 `S_short`）。
+    @inline(__always)
+    public static func shortTermRetrievability(
+        shortTermStabilityMinutes: Double,
+        elapsedMinutes: Double
+    ) -> Double {
+        guard shortTermStabilityMinutes > 0.0 else { return 0.0 }
+        let safeElapsed = max(0.0, elapsedMinutes)
+        return 1.0 / (1.0 + 0.25 * safeElapsed / shortTermStabilityMinutes)
+    }
+
+    /// 格式化调度结果的友好间隔文本（支持自适应短时分钟/小时与跨日天数）。
+    public static func formatIntervalText(outcome: FSRSScheduleOutcome, now: Date) -> String {
+        if outcome.scheduledIntervalDays <= 0.0 {
+            let mins = max(1, Int((outcome.nextState.dueAt.timeIntervalSince(now) / 60.0).rounded()))
+            if mins < 60 {
+                return "\(mins) 分钟"
+            }
+            let hrs = max(1, Int((Double(mins) / 60.0).rounded()))
+            return "\(hrs) 小时"
+        }
+        let rounded = max(1, Int(outcome.scheduledIntervalDays.rounded()))
+        return "\(rounded) 天"
+    }
 
     /// 计算 FSRS-6 提取概率 `R(t, S) = (1 + factor * t / S)^(-w[20])`，恒满足 `R(S, S) == 0.90`。
     public static func currentRetrievability(
@@ -164,17 +193,21 @@ public enum FSRSScheduler {
         rating: MemoryReviewRating,
         now: Date = Date(),
         parameters: FSRSParameters = .default,
-        handwrittenActiveBonus: Bool = false
+        handwrittenActiveBonus: Bool = false,
+        continuousDifficultyAdjustment: Double = 0.0
     ) -> FSRSScheduleOutcome {
         let w = FSRSParameters.normalizeWeights(parameters.weights)
-        let elapsedDays: Double
+        let elapsedSeconds: Double
         if let lastReviewed = state.lastReviewedAt {
-            elapsedDays = max(0.0, now.timeIntervalSince(lastReviewed) / 86400.0)
+            elapsedSeconds = max(0.0, now.timeIntervalSince(lastReviewed))
         } else {
-            elapsedDays = 0.0
+            elapsedSeconds = 0.0
         }
+        let elapsedDays = elapsedSeconds / 86400.0
+        let elapsedMinutes = elapsedSeconds / 60.0
 
         let g = Double(rating.rawValue)
+        let clampedDiffAdj = min(0.55, max(-0.45, continuousDifficultyAdjustment))
 
         // 1. 首次学习或尚未建立记忆状态的新卡片
         if state.phase == .new || state.stability <= 0.0 {
@@ -183,17 +216,22 @@ public enum FSRSScheduler {
             if handwrittenActiveBonus && rating.isRecallSuccess {
                 s0 *= handwrittenInitialStabilityBonusMultiplier
             }
-            let d0 = clampDifficulty(w[4] - exp(w[5] * (g - 1.0)) + 1.0)
+            let baseD0 = w[4] - exp(w[5] * (g - 1.0)) + 1.0
+            let d0 = clampDifficulty(baseD0 + (rating.isRecallSuccess ? clampedDiffAdj : 0.0))
             let nextDays: Double
             let nextPhase: FSRSCardPhase
             let dueDate: Date
+            let nextShortMinutes: Double?
             if rating == .again {
+                let shortMin = initialShortTermMinutes
                 nextDays = 0
                 nextPhase = .learning
-                dueDate = now.addingTimeInterval(600)
+                nextShortMinutes = shortMin
+                dueDate = now.addingTimeInterval(shortMin * 60.0)
             } else {
                 nextDays = Double(nextIntervalDays(stability: s0, parameters: parameters))
                 nextPhase = .review
+                nextShortMinutes = nil
                 dueDate = now.addingTimeInterval(nextDays * 86400.0)
             }
 
@@ -206,7 +244,8 @@ public enum FSRSScheduler {
                 lapses: rating == .again ? state.lapses + 1 : state.lapses,
                 phase: nextPhase,
                 dueAt: dueDate,
-                lastReviewedAt: now
+                lastReviewedAt: now,
+                shortTermStabilityMinutes: nextShortMinutes
             )
             return FSRSScheduleOutcome(
                 nextState: updated,
@@ -222,7 +261,8 @@ public enum FSRSScheduler {
             parameters: parameters
         )
         let d0Easy = clampDifficulty(w[4] - exp(w[5] * (4.0 - 1.0)) + 1.0)
-        let nextD = nextDifficulty(current: state.difficulty, rating: rating, d0Easy: d0Easy, weights: w)
+        let baseNextD = nextDifficulty(current: state.difficulty, rating: rating, d0Easy: d0Easy, weights: w)
+        let nextD = clampDifficulty(baseNextD + (rating.isRecallSuccess ? clampedDiffAdj : 0.0))
 
         var nextS: Double
         if elapsedDays < 1.0 {
@@ -262,13 +302,44 @@ public enum FSRSScheduler {
         let nextDays: Double
         let nextPhase: FSRSCardPhase
         let dueDate: Date
+        let nextShortMinutes: Double?
+
         if rating == .again {
+            // P2 双时间尺度短时稳定性 S_short 连续调度，彻底消除硬编码 10 分钟
+            let adaptiveShortMin: Double
+            if state.phase == .learning || state.phase == .relearning {
+                let prevShort = state.shortTermStabilityMinutes ?? initialShortTermMinutes
+                let shrinkFactor = max(0.38, min(0.68, 0.60 - 0.025 * (nextD - 5.0)))
+                adaptiveShortMin = max(minShortTermMinutes, min(15.0, prevShort * shrinkFactor))
+            } else {
+                // 成熟卡遗忘转入再学习：难卡急回（约 5–8 分钟），简单大稳态卡舒缓回练（约 12–20 分钟）
+                let rawMin = 14.0 - 0.95 * (nextD - 1.0) + 1.4 * log(1.0 + min(state.stability, 60.0))
+                adaptiveShortMin = max(3.0, min(20.0, rawMin))
+            }
             nextDays = 0
-            nextPhase = .relearning
-            dueDate = now.addingTimeInterval(600)
+            nextPhase = state.phase == .learning ? .learning : .relearning
+            nextShortMinutes = adaptiveShortMin
+            dueDate = now.addingTimeInterval(adaptiveShortMin * 60.0)
+        } else if (state.phase == .learning || state.phase == .relearning) && rating == .hard {
+            // 同日学习/再学习阶段选 .hard：沿 S_short 连续伸展（如 6m → 16m → 48m → 140m → 跨日毕业）
+            let prevShort = state.shortTermStabilityMinutes ?? initialShortTermMinutes
+            let rShort = shortTermRetrievability(shortTermStabilityMinutes: prevShort, elapsedMinutes: elapsedMinutes)
+            let grownShort = max(minShortTermMinutes * 2.0, prevShort * (1.85 + 1.35 * (1.0 - rShort)))
+            if grownShort < maxIntraDayShortTermMinutes {
+                nextDays = 0
+                nextPhase = state.phase
+                nextShortMinutes = grownShort
+                dueDate = now.addingTimeInterval(grownShort * 60.0)
+            } else {
+                nextDays = Double(nextIntervalDays(stability: nextS, parameters: parameters))
+                nextPhase = .review
+                nextShortMinutes = nil
+                dueDate = now.addingTimeInterval(nextDays * 86400.0)
+            }
         } else {
             nextDays = Double(nextIntervalDays(stability: nextS, parameters: parameters))
             nextPhase = .review
+            nextShortMinutes = nil
             dueDate = now.addingTimeInterval(nextDays * 86400.0)
         }
 
@@ -281,7 +352,8 @@ public enum FSRSScheduler {
             lapses: rating == .again ? state.lapses + 1 : state.lapses,
             phase: nextPhase,
             dueAt: dueDate,
-            lastReviewedAt: now
+            lastReviewedAt: now,
+            shortTermStabilityMinutes: nextShortMinutes
         )
         return FSRSScheduleOutcome(
             nextState: updated,
@@ -356,16 +428,18 @@ public enum FSRSScheduler {
         materialKind: MemoryMaterialKind,
         policyTable: SSPMMCController.PolicyTable?,
         dailyDueCounts: [Int: Int]? = nil,
-        handwrittenActiveBonus: Bool = false
+        handwrittenActiveBonus: Bool = false,
+        continuousDifficultyAdjustment: Double = 0.0
     ) -> FSRSScheduleOutcome {
         let baseOutcome = schedule(
             state: state,
             rating: rating,
             now: now,
             parameters: parameters,
-            handwrittenActiveBonus: handwrittenActiveBonus
+            handwrittenActiveBonus: handwrittenActiveBonus,
+            continuousDifficultyAdjustment: continuousDifficultyAdjustment
         )
-        guard rating != .again else {
+        guard rating != .again && baseOutcome.scheduledIntervalDays > 0.0 else {
             return baseOutcome
         }
 

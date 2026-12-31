@@ -265,6 +265,13 @@ public struct FSRSCardState: Hashable, Codable, Sendable {
     public var phase: FSRSCardPhase
     public var dueAt: Date
     public var lastReviewedAt: Date?
+    /// P2 双时间尺度短时稳定性（分钟）：驱动同日 learning/relearning 连续自适应步长，消灭硬编码 10 分钟。
+    public var shortTermStabilityMinutes: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case stability, difficulty, elapsedDays, scheduledDays
+        case reps, lapses, phase, dueAt, lastReviewedAt, shortTermStabilityMinutes
+    }
 
     public init(
         stability: Double = 0,
@@ -275,7 +282,8 @@ public struct FSRSCardState: Hashable, Codable, Sendable {
         lapses: Int = 0,
         phase: FSRSCardPhase = .new,
         dueAt: Date = Date(),
-        lastReviewedAt: Date? = nil
+        lastReviewedAt: Date? = nil,
+        shortTermStabilityMinutes: Double? = nil
     ) {
         self.stability = stability
         self.difficulty = difficulty
@@ -286,6 +294,21 @@ public struct FSRSCardState: Hashable, Codable, Sendable {
         self.phase = phase
         self.dueAt = dueAt
         self.lastReviewedAt = lastReviewedAt
+        self.shortTermStabilityMinutes = shortTermStabilityMinutes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stability = try c.decodeIfPresent(Double.self, forKey: .stability) ?? 0
+        difficulty = try c.decodeIfPresent(Double.self, forKey: .difficulty) ?? 0
+        elapsedDays = try c.decodeIfPresent(Int.self, forKey: .elapsedDays) ?? 0
+        scheduledDays = try c.decodeIfPresent(Int.self, forKey: .scheduledDays) ?? 0
+        reps = try c.decodeIfPresent(Int.self, forKey: .reps) ?? 0
+        lapses = try c.decodeIfPresent(Int.self, forKey: .lapses) ?? 0
+        phase = try c.decodeIfPresent(FSRSCardPhase.self, forKey: .phase) ?? .new
+        dueAt = try c.decodeIfPresent(Date.self, forKey: .dueAt) ?? Date()
+        lastReviewedAt = try c.decodeIfPresent(Date.self, forKey: .lastReviewedAt)
+        shortTermStabilityMinutes = try c.decodeIfPresent(Double.self, forKey: .shortTermStabilityMinutes)
     }
 }
 
@@ -327,6 +350,97 @@ public enum RetentionParetoPreset: String, CaseIterable, Codable, Identifiable, 
         case .balanced: return "86%–88%"
         case .examSprintCore: return "90%–92%"
         }
+    }
+
+    /// 统一帕累托三档与 SSP-MMC 的遗忘惩罚权重 β：
+    /// 省时档适度放宽遗忘惩罚让 SSP-MMC 降低 R* 换取更长间隔；冲刺档提高遗忘惩罚拉升 R*。
+    public var lapsePenaltyWeight: Double {
+        switch self {
+        case .timeSaverLongTerm: return 0.58
+        case .balanced: return 1.00
+        case .examSprintCore: return 1.65
+        }
+    }
+}
+
+/// P1 统一记忆舱筛选范围（生词、公式推导、原页遮挡共享同一工作记忆槽位与疲劳熔断器）。
+public enum UnifiedMemoryFilterScope: String, CaseIterable, Codable, Identifiable, Sendable {
+    case all = "all"
+    case vocabularyOnly = "vocabularyOnly"
+    case knowledgeAndOcclusion = "knowledgeAndOcclusion"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "全部"
+        case .vocabularyOnly: return "仅生词"
+        case .knowledgeAndOcclusion: return "公式与遮挡"
+        }
+    }
+}
+
+/// 个人记忆校准分桶（模型预测留存率 vs 用户真实回忆正确率）。
+public struct MemoryCalibrationBin: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let label: String
+    public let lowerBound: Double
+    public let upperBound: Double
+    public let sampleCount: Int
+    public let meanPredictedRetention: Double
+    public let observedRetention: Double
+
+    public init(
+        id: String,
+        label: String,
+        lowerBound: Double,
+        upperBound: Double,
+        sampleCount: Int,
+        meanPredictedRetention: Double,
+        observedRetention: Double
+    ) {
+        self.id = id
+        self.label = label
+        self.lowerBound = lowerBound
+        self.upperBound = upperBound
+        self.sampleCount = sampleCount
+        self.meanPredictedRetention = meanPredictedRetention
+        self.observedRetention = observedRetention
+    }
+}
+
+/// 个人记忆校准与节能统计面板快照（纯值类型，跨端共享）。
+public struct PersonalMemoryCalibrationSummary: Hashable, Codable, Sendable {
+    public let bins: [MemoryCalibrationBin]
+    public let totalExplicitEvaluated: Int
+    public let personalDecayW20: Double
+    public let globalDefaultDecayW20: Double
+    public let isUsingPersonalWeights: Bool
+    public let fireSavedReviewCount: Int
+    public let estimatedSavedMinutes: Double
+    public let actrLatencySlopeSeconds: Double
+    public let activeExamSprintDaysLeft: Int?
+
+    public init(
+        bins: [MemoryCalibrationBin] = [],
+        totalExplicitEvaluated: Int = 0,
+        personalDecayW20: Double = 0.1542,
+        globalDefaultDecayW20: Double = 0.1542,
+        isUsingPersonalWeights: Bool = false,
+        fireSavedReviewCount: Int = 0,
+        estimatedSavedMinutes: Double = 0.0,
+        actrLatencySlopeSeconds: Double = 0.0,
+        activeExamSprintDaysLeft: Int? = nil
+    ) {
+        self.bins = bins
+        self.totalExplicitEvaluated = totalExplicitEvaluated
+        self.personalDecayW20 = personalDecayW20
+        self.globalDefaultDecayW20 = globalDefaultDecayW20
+        self.isUsingPersonalWeights = isUsingPersonalWeights
+        self.fireSavedReviewCount = fireSavedReviewCount
+        self.estimatedSavedMinutes = estimatedSavedMinutes
+        self.actrLatencySlopeSeconds = actrLatencySlopeSeconds
+        self.activeExamSprintDaysLeft = activeExamSprintDaysLeft
     }
 }
 
@@ -755,8 +869,15 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
     public let algorithmVersion: String
     public let parameterVersion: String
     public let evaluatedDimension: MemoryAbilityDimension
-    /// 单卡净回忆耗时（毫秒，基于前台活跃单调秒表）；自动剔除 > 600,000ms 极端挂机与 < 150ms 误触。
+    /// 单卡纯检索耗时（毫秒，基于前台活跃单调秒表，在首次落笔或点揭晓即锁定，不被手写运动耗时污染）；
+    /// 自动剔除 > 600,000ms 极端挂机与 < 150ms 误触。
     public let recallLatencyMs: Int?
+    /// 单卡完整交互总耗时（毫秒，含手写推导与核对，供 SSP-MMC 真实时间成本估计）。
+    public let totalInteractionMs: Int?
+    /// 复习时刻模型预测提取概率 R ∈ (0, 1)（供 ACT-R 检索时延曲线拟合与个人校准面板分桶）。
+    public let predictedRetrievability: Double?
+    /// 本条日志的 `userRating` 是否由二键 ARTS 规则合成（拟合器据此解耦，避免人工分位规则污染 w[15]/w[16]）。
+    public let isBinarySynthesizedRating: Bool
     /// 是否由隐式巩固账本写入（与显式主动提取严格分离，不参与 FSRS 拟合与独立提取率虚增）。
     public let isImplicitReview: Bool
     public let deckID: String?
@@ -766,7 +887,8 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
         case id, cardID, cardRevision, reviewedAt, trainingMode, recalledSuccessfully
         case hintLevelUsed, userRating, hadHandwrittenAttempt, actualElapsedDays
         case scheduledNextDays, algorithmVersion, parameterVersion, evaluatedDimension
-        case recallLatencyMs, isImplicitReview, deckID, materialKind
+        case recallLatencyMs, totalInteractionMs, predictedRetrievability, isBinarySynthesizedRating
+        case isImplicitReview, deckID, materialKind
     }
 
     public static func sanitizeLatencyMs(_ rawMs: Int?) -> Int? {
@@ -792,6 +914,9 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
         parameterVersion: String = "fsrs6-default-21w",
         evaluatedDimension: MemoryAbilityDimension,
         recallLatencyMs: Int? = nil,
+        totalInteractionMs: Int? = nil,
+        predictedRetrievability: Double? = nil,
+        isBinarySynthesizedRating: Bool = false,
         isImplicitReview: Bool = false,
         deckID: String? = nil,
         materialKind: MemoryMaterialKind? = nil
@@ -811,6 +936,13 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
         self.parameterVersion = parameterVersion
         self.evaluatedDimension = evaluatedDimension
         self.recallLatencyMs = Self.sanitizeLatencyMs(recallLatencyMs)
+        self.totalInteractionMs = Self.sanitizeLatencyMs(totalInteractionMs)
+        if let r = predictedRetrievability, r.isFinite {
+            self.predictedRetrievability = min(0.999, max(0.001, r))
+        } else {
+            self.predictedRetrievability = nil
+        }
+        self.isBinarySynthesizedRating = isBinarySynthesizedRating
         self.isImplicitReview = isImplicitReview
         self.deckID = deckID
         self.materialKind = materialKind
@@ -834,6 +966,14 @@ public struct ReviewTrainingLogRecord: Identifiable, Hashable, Codable, Sendable
         evaluatedDimension = try c.decode(MemoryAbilityDimension.self, forKey: .evaluatedDimension)
         let rawLatency = try c.decodeIfPresent(Int.self, forKey: .recallLatencyMs)
         recallLatencyMs = Self.sanitizeLatencyMs(rawLatency)
+        let rawTotalMs = try c.decodeIfPresent(Int.self, forKey: .totalInteractionMs)
+        totalInteractionMs = Self.sanitizeLatencyMs(rawTotalMs)
+        if let rawR = try c.decodeIfPresent(Double.self, forKey: .predictedRetrievability), rawR.isFinite {
+            predictedRetrievability = min(0.999, max(0.001, rawR))
+        } else {
+            predictedRetrievability = nil
+        }
+        isBinarySynthesizedRating = try c.decodeIfPresent(Bool.self, forKey: .isBinarySynthesizedRating) ?? false
         isImplicitReview = try c.decodeIfPresent(Bool.self, forKey: .isImplicitReview) ?? false
         deckID = try c.decodeIfPresent(String.self, forKey: .deckID)
         materialKind = try c.decodeIfPresent(MemoryMaterialKind.self, forKey: .materialKind)

@@ -7,11 +7,12 @@ import PDFKit
 @MainActor
 @Observable
 public final class PrototypeWorkspaceModel {
-    // 四个独立会话状态机
+    // 四个独立会话状态机 + 自主知识图谱管理器
     public let reading: ReadingSession
     public let writing: WritingSession
     public let lookup: LookupSession
     public let memory: MemorySession
+    public let knowledgeManager = KnowledgeManager()
 
     public let diagnostics: DiagnosticsTracker
     public let databaseStore: UserDatabaseStore
@@ -243,6 +244,10 @@ public final class PrototypeWorkspaceModel {
         lookup.onNavigateToCitation = { [weak self] fp, page in
             self?.navigateToSourceCitation(documentFingerprint: fp, pageIndex: page)
         }
+
+        memory.memoryManager.knowledgeRelationsProvider = { [weak self] in
+            self?.knowledgeManager.relations ?? []
+        }
     }
 
     public func shutdownForTeardown() async {
@@ -265,6 +270,11 @@ public final class PrototypeWorkspaceModel {
         let assets = await databaseStore.listAssets()
         guard !Task.isCancelled else { return }
         reading.libraryAssets = assets
+        let nodes = await databaseStore.loadKnowledgeNodes()
+        guard !Task.isCancelled else { return }
+        let relations = await databaseStore.loadKnowledgeRelations()
+        guard !Task.isCancelled else { return }
+        knowledgeManager.replaceAll(nodes: nodes, relations: relations)
         await memory.bootstrapPersistentRecords(from: databaseStore)
         writing.syncArcControllerUndoFlags()
     }
@@ -502,6 +512,9 @@ public final class PrototypeWorkspaceModel {
             await lookup.translationEngine.loadPersistedDictionary()
             reading.libraryAssets = await databaseStore.listAssets()
             await loadAnnotationsAndCorrections(forDocumentID: reading.currentDocumentFingerprint)
+            let restoredNodes = await databaseStore.loadKnowledgeNodes()
+            let restoredRelations = await databaseStore.loadKnowledgeRelations()
+            knowledgeManager.replaceAll(nodes: restoredNodes, relations: restoredRelations)
             await memory.bootstrapPersistentRecords(from: databaseStore)
             restoreReportNeedingCredentialAlert = report
             backupStatusMessage = "备份恢复成功：资料 \(report.restoredAssetCount) 份，笔迹 \(report.restoredStrokeCount) 条，高亮 \(report.restoredHighlightCount) 条，词典 \(report.restoredDictionaryCount) 条。"
@@ -788,6 +801,132 @@ public extension PrototypeWorkspaceModel {
             allSavedEntries: lookup.translationEngine.savedEntries,
             now: now
         )
+    }
+
+    /// P1 阅读态一键从当前选区创建原页自由遮挡记忆卡（归一化坐标 + 兄弟卡同日分散 + SQLite 持久化）。
+    @discardableResult
+    public func createOcclusionCardFromCurrentSelection(customLabel: String? = nil) -> FreeOcclusionMask? {
+        guard let sel = lookup.activeSelection else { return nil }
+        let pageIdx = sel.pageIndex
+        let fp = reading.currentDocumentFingerprint
+        guard !fp.isEmpty else { return nil }
+
+        // 计算选区在 PDF 页面空间（左下角原点）的合并边界框
+        let unionRect: PDFPageRect
+        if let first = sel.pageBounds.first {
+            var minX = first.x
+            var minY = first.y
+            var maxX = first.x + first.width
+            var maxY = first.y + first.height
+            for r in sel.pageBounds.dropFirst() {
+                minX = min(minX, r.x)
+                minY = min(minY, r.y)
+                maxX = max(maxX, r.x + r.width)
+                maxY = max(maxY, r.y + r.height)
+            }
+            unionRect = PDFPageRect(x: minX, y: minY, width: max(8, maxX - minX), height: max(8, maxY - minY))
+        } else {
+            unionRect = PDFPageRect(x: 72, y: 540, width: 220, height: 32)
+        }
+
+        // 读取该页 MediaBox，将 PDF 左下原点坐标归一化为 [0, 1] 左上原点坐标
+        let mediaBox: CGRect = {
+            if let doc = reading.cachedPDFDocument ?? reading.currentPDFURL.flatMap({ PDFDocument(url: $0) }),
+               let page = doc.page(at: pageIdx) {
+                return page.bounds(for: .mediaBox)
+            }
+            return CGRect(x: 0, y: 0, width: 612, height: 792)
+        }()
+        let pageW = max(1.0, Double(mediaBox.width))
+        let pageH = max(1.0, Double(mediaBox.height))
+        let normX = max(0.0, min(0.95, (Double(unionRect.x) - Double(mediaBox.minX)) / pageW))
+        let pdfTopFromBottom = (Double(unionRect.y) + Double(unionRect.height)) - Double(mediaBox.minY)
+        let normY = max(0.0, min(0.95, 1.0 - (pdfTopFromBottom / pageH)))
+        let normW = max(0.04, min(1.0 - normX, Double(unionRect.width) / pageW))
+        let normH = max(0.025, min(1.0 - normY, Double(unionRect.height) / pageH))
+
+        let cleanText = sel.selectedNormalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleLabel = (customLabel?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "\(reading.currentDocumentTitle) · P\(pageIdx + 1) 遮挡"
+
+        let mask = memory.memoryManager.createOcclusionMask(
+            documentFingerprint: fp,
+            pageIndex: pageIdx,
+            normalizedRect: (x: normX, y: normY, width: normW, height: normH),
+            label: titleLabel,
+            answerNote: cleanText,
+            alsoCreateReviewCard: true
+        )
+        let linkedCard = mask.linkedCardID.flatMap { cid in
+            memory.memoryManager.cards.first(where: { $0.id == cid })
+        }
+        let store = databaseStore
+        Task {
+            await store.upsertOcclusion(mask)
+            if let linkedCard {
+                await store.upsertMemoryCard(linkedCard)
+            }
+        }
+        lookup.dismissActiveTranslation()
+        lookup.showSelectionBanner("已创建原页遮挡卡（可在「间隔复习」手写揭幕）")
+        return mask
+    }
+
+    /// P1 手动创建全知识记忆卡（公式推导 / 定理 / 概念定义）并立即落盘 SQLite。
+    @discardableResult
+    public func createManualKnowledgeCard(
+        title: String,
+        promptText: String,
+        answerText: String,
+        hints: [String] = [],
+        materialKind: MemoryMaterialKind = .formulaDerivation,
+        linkedNodeID: UUID? = nil,
+        deckID: String = "default"
+    ) -> MemoryCardRecord {
+        let targetDim: MemoryAbilityDimension = switch materialKind {
+        case .formulaDerivation, .theorem: .independentDerivation
+        case .definition, .concept: .conceptUnderstanding
+        default: .activeRecall
+        }
+        let snapshot: KnowledgeSourceSnapshot? = reading.currentDocumentFingerprint.isEmpty
+            ? nil
+            : KnowledgeSourceSnapshot(
+                documentFingerprint: reading.currentDocumentFingerprint,
+                documentTitle: reading.currentDocumentTitle,
+                pageIndex: reading.activePageIndex,
+                quotedText: title
+            )
+        let card = memory.memoryManager.createCard(
+            title: title,
+            promptText: promptText,
+            hints: hints,
+            answerText: answerText,
+            materialKind: materialKind,
+            targetDimension: targetDim,
+            sourceSnapshot: snapshot,
+            linkedNodeID: linkedNodeID,
+            deckID: deckID
+        )
+        let store = databaseStore
+        Task {
+            await store.upsertMemoryCard(card)
+        }
+        return card
+    }
+
+    /// 根据文档指纹解析本地 PDF 文件 URL（供原页自由遮挡局部高清渲染使用）。
+    public func resolvePDFURL(forDocumentFingerprint fingerprint: String) -> URL? {
+        guard !fingerprint.isEmpty else { return nil }
+        if fingerprint == reading.currentDocumentFingerprint, let cur = reading.currentPDFURL {
+            return cur
+        }
+        if let asset = reading.libraryAssets.first(where: { $0.assetID == fingerprint }) {
+            let candidate = assetsDirectory.appendingPathComponent(asset.localFileName)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
     }
 
     func exportOpenMemoryFile(format: MemoryOpenExportFormat) -> URL? {

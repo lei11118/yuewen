@@ -24,6 +24,22 @@ public final class MemoryManager {
     public private(set) var lastOptimizationReport: FSRS6Optimizer.OptimizationReport?
     public private(set) var lastParetoReport: ParetoRetentionSimulator.SimulationReport?
     public private(set) var lastARTSDecision: ARTSRatingMapper.MappingDecision?
+    /// P2 FIRe 反向诊断前置提权表（高层定理/推导连续遗忘 >= 2 次时，自动将 R < 0.85 的先修定义卡拉至队首）。
+    public private(set) var diagnosticPriorityBoosts: [UUID: Int] = [:]
+    /// P2 隐式信用节流阀：仅当底层卡当前预测提取概率 R < 0.93 时才注入 FIRe 传导，防止刚学完的词被刷爆稳定性。
+    public static let fireMaxRetrievabilityThrottle: Double = 0.93
+    /// P2 高层连续失误反向诊断先修卡的提取概率门槛。
+    public static let diagnosticPrerequisiteRetrievabilityThreshold: Double = 0.85
+
+    public struct ReviewCommitArtifacts: Sendable {
+        public let log: ReviewTrainingLogRecord
+        public let outcome: FSRSScheduleOutcome
+        public let previousCard: MemoryCardRecord
+        public let previousAffectedOtherCards: [MemoryCardRecord]
+        public let addedImplicitEntryIDs: [UUID]
+        public let previousFatigueTracker: WorkingMemoryLoadController.SessionFatigueTracker
+        public let previousDiagnosticBoosts: [UUID: Int]
+    }
 
     public var fatigueState: MemorySessionFatigueState {
         fatigueTracker.effectiveSnapshot(asOf: Date()).state
@@ -119,19 +135,21 @@ public final class MemoryManager {
         scheduleSSPMMCPolicyTableRefresh()
     }
 
-    /// 在后台 `.utility` 线程求解三材料组 SSP-MMC 策略表并无锁回填至主线程。
+    /// 在后台 `.background` 线程求解三材料组 SSP-MMC 策略表（携带当前帕累托档位 β）并无锁回填至主线程。
     public func scheduleSSPMMCPolicyTableRefresh(extraLogs: [ReviewTrainingLogRecord] = []) {
         policyTableRevision &+= 1
         let revision = policyTableRevision
         let paramsSnapshot = parameters
         let targetDaysSnapshot = sspMMCTargetDays
+        let presetSnapshot = policy(for: "default").preset
         let combinedLogs = reviewLogs + extraLogs
 
         let task = Task.detached(priority: .background) { [weak self] in
             let table = SSPMMCController.solvePolicyTable(
                 parameters: paramsSnapshot,
                 targetStabilityDays: targetDaysSnapshot,
-                reviewLogs: combinedLogs
+                reviewLogs: combinedLogs,
+                paretoPreset: presetSnapshot
             )
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
@@ -155,7 +173,8 @@ public final class MemoryManager {
         let table = SSPMMCController.solvePolicyTable(
             parameters: parameters,
             targetStabilityDays: sspMMCTargetDays,
-            reviewLogs: reviewLogs + extraLogs
+            reviewLogs: reviewLogs + extraLogs,
+            paretoPreset: policy(for: "default").preset
         )
         policyTable = table
         return table
@@ -163,6 +182,79 @@ public final class MemoryManager {
 
     public func acknowledgeFatigueAndContinue() {
         fatigueTracker.acknowledgeFatigueAndContinue()
+    }
+
+    public func setResolvedPolicyTable(_ table: SSPMMCController.PolicyTable) {
+        policyTable = table
+    }
+
+    /// 供 `MemorySession` 共享同一套工作记忆与疲劳熔断追踪器（生词与全知识卡无缝共用疲劳窗口与前摄干扰历史）。
+    @discardableResult
+    public func recordExternalFatigueReview(
+        cardID: UUID,
+        title: String,
+        materialGroup: MemoryMaterialGroup,
+        recalledSuccessfully: Bool,
+        predictedRetrievability: Double,
+        recallLatencyMs: Int?,
+        baselines: [MemoryMaterialGroup: WorkingMemoryLoadController.GroupRTBaseline],
+        now: Date
+    ) -> MemorySessionFatigueState {
+        fatigueTracker.recordExplicitReview(
+            cardID: cardID,
+            title: title,
+            materialGroup: materialGroup,
+            recalledSuccessfully: recalledSuccessfully,
+            predictedRetrievability: predictedRetrievability,
+            recallLatencyMs: recallLatencyMs,
+            baselines: baselines,
+            now: now
+        )
+    }
+
+    public func replaceFatigueTracker(_ snapshot: WorkingMemoryLoadController.SessionFatigueTracker) {
+        fatigueTracker = snapshot
+    }
+
+    public func restoreCardSnapshot(_ snapshot: MemoryCardRecord) {
+        if let idx = cards.firstIndex(where: { $0.id == snapshot.id }) {
+            cards[idx] = snapshot
+        } else {
+            cards.insert(snapshot, at: 0)
+        }
+    }
+
+    public func removeReviewLog(id: UUID) {
+        reviewLogs.removeAll { $0.id == id }
+    }
+
+    public func removeImplicitLedgerEntries(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        implicitLedger.removeAll { ids.contains($0.id) }
+    }
+
+    public func restoreDiagnosticBoosts(_ boosts: [UUID: Int]) {
+        diagnosticPriorityBoosts = boosts
+    }
+
+    public func occlusionMask(forCardID cardID: UUID) -> FreeOcclusionMask? {
+        occlusions.first { $0.linkedCardID == cardID }
+    }
+
+    public func activeExamSprintPlan(forDeck deckID: String = "default", asOf now: Date = Date()) -> SSPMMCController.ExamSprintPlan? {
+        let deckPolicy = policy(for: deckID)
+        guard let examDate = deckPolicy.examDate else { return nil }
+        let scoped = cards.filter { deckID == "default" || $0.deckID == deckID }
+        let inputs = scoped.map {
+            SSPMMCController.ExamSprintCardInput(id: $0.id, materialKind: $0.materialKind, fsrsState: $0.fsrsState)
+        }
+        return SSPMMCController.solveExamSprintSchedule(
+            cards: inputs,
+            examDate: examDate,
+            dailyReviewBudget: max(20, deckPolicy.dailyNewCardLimit * 2),
+            parameters: effectiveParameters(forDeck: deckID, asOf: now),
+            now: now
+        )
     }
 
     public func leechHint(for card: MemoryCardRecord) -> LeechInterventionHint? {
@@ -261,14 +353,30 @@ public final class MemoryManager {
         }
 
         let cardByID = Dictionary(uniqueKeysWithValues: scopedCards.map { ($0.id, $0) })
+        let examPlan = activeExamSprintPlan(forDeck: deckID ?? "default", asOf: now)
+        let examUrgencyRank: [UUID: Int] = {
+            guard let plan = examPlan else { return [:] }
+            var map: [UUID: Int] = [:]
+            let topN = min(plan.todayPriorityOrder.count, plan.dailyReviewBudget)
+            for (rank, cid) in plan.todayPriorityOrder.prefix(topN).enumerated() {
+                if (plan.urgencyScoreByCard[cid] ?? 0.0) > 1e-4 {
+                    map[cid] = max(1, 10 - (rank * 9 / max(1, topN)))
+                }
+            }
+            return map
+        }()
+
         let items: [WorkingMemoryLoadController.QueueItem] = scopedCards.map { card in
             let tokens = extractContentEnglishTokens(from: card.title)
-            var boost = 0
+            var boost = diagnosticPriorityBoosts[card.id] ?? 0
             if tokens.count >= 2 && !dueSoonSingleWords.isEmpty {
                 let covered = Set(tokens).intersection(dueSoonSingleWords).count
                 if covered >= 2 {
-                    boost = covered
+                    boost = max(boost, covered)
                 }
+            }
+            if let examBoost = examUrgencyRank[card.id] {
+                boost += examBoost
             }
             return WorkingMemoryLoadController.QueueItem(
                 id: card.id,
@@ -363,12 +471,13 @@ public final class MemoryManager {
 
     // MARK: - 主动回忆复习记录（FSRS-6 + ARTS 二键 + 隐式复习传导 + 自动个人拟合）
 
-    /// 二键极简模式复习入口（「记住 / 忘了」经 ARTS 响应时延融合自动映射等效 FSRS-6 评级）。
+    /// 二键极简模式复习入口（「记住 / 忘了」经 ARTS 响应时延融合自动映射等效 FSRS-6 评级与连续难度微调）。
     @discardableResult
     public func recordBinaryReview(
         cardID: UUID,
         remembered: Bool,
         recallLatencyMs: Int?,
+        totalInteractionMs: Int? = nil,
         hintLevelUsed: HintDisclosureLevel,
         hadHandwrittenAttempt: Bool,
         trainingMode: String = "binaryActiveRecall",
@@ -390,6 +499,9 @@ public final class MemoryManager {
             hintLevelUsed: hintLevelUsed,
             hadHandwrittenAttempt: hadHandwrittenAttempt,
             recallLatencyMs: decision.sanitizedLatencyMs,
+            totalInteractionMs: totalInteractionMs,
+            isBinarySynthesizedRating: true,
+            continuousDifficultyAdjustment: decision.continuousDifficultyDelta,
             trainingMode: trainingMode,
             now: now
         ) else {
@@ -398,7 +510,7 @@ public final class MemoryManager {
         return (log, decision)
     }
 
-    /// 记录一次真实主动回忆训练结果并执行 FSRS-6 / SSP-MMC 负荷均衡调度、确定性隐式传导（含用户手建图谱 FIRe）、
+    /// 记录一次真实主动回忆训练结果并执行 FSRS-6 / SSP-MMC 负荷均衡调度、确定性隐式传导（含用户手建图谱 FIRe 节流与反向诊断）、
     /// 在线疲劳追踪与门控后台拟合检查。
     @discardableResult
     public func recordReview(
@@ -407,12 +519,50 @@ public final class MemoryManager {
         hintLevelUsed: HintDisclosureLevel,
         hadHandwrittenAttempt: Bool,
         recallLatencyMs: Int? = nil,
+        totalInteractionMs: Int? = nil,
+        isBinarySynthesizedRating: Bool = false,
+        continuousDifficultyAdjustment: Double = 0.0,
         trainingMode: String = "activeRecall",
         knowledgeRelations: [KnowledgeRelationRecord]? = nil,
         now: Date = Date()
     ) -> ReviewTrainingLogRecord? {
+        recordReviewWithArtifacts(
+            cardID: cardID,
+            rating: rating,
+            hintLevelUsed: hintLevelUsed,
+            hadHandwrittenAttempt: hadHandwrittenAttempt,
+            recallLatencyMs: recallLatencyMs,
+            totalInteractionMs: totalInteractionMs,
+            isBinarySynthesizedRating: isBinarySynthesizedRating,
+            continuousDifficultyAdjustment: continuousDifficultyAdjustment,
+            trainingMode: trainingMode,
+            knowledgeRelations: knowledgeRelations,
+            now: now
+        )?.log
+    }
+
+    /// 带完整单步撤销快照的复习提交方法（供统一记忆舱 1 步无损回滚使用）。
+    @discardableResult
+    public func recordReviewWithArtifacts(
+        cardID: UUID,
+        rating: MemoryReviewRating,
+        hintLevelUsed: HintDisclosureLevel,
+        hadHandwrittenAttempt: Bool,
+        recallLatencyMs: Int? = nil,
+        totalInteractionMs: Int? = nil,
+        isBinarySynthesizedRating: Bool = false,
+        continuousDifficultyAdjustment: Double = 0.0,
+        trainingMode: String = "activeRecall",
+        knowledgeRelations: [KnowledgeRelationRecord]? = nil,
+        now: Date = Date()
+    ) -> ReviewCommitArtifacts? {
         guard let idx = cards.firstIndex(where: { $0.id == cardID }) else { return nil }
-        var card = cards[idx]
+        let previousCard = cards[idx]
+        let previousFatigue = fatigueTracker
+        let previousBoosts = diagnosticPriorityBoosts
+        let cardsBeforeMap = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+
+        var card = previousCard
         let effectiveParams = effectiveParameters(forDeck: card.deckID, asOf: now)
         let handwrittenBonus = hadHandwrittenAttempt && hintLevelUsed == .none && rating.isRecallSuccess
 
@@ -424,7 +574,7 @@ public final class MemoryManager {
         let dailyDueCounts = FSRSScheduler.buildDailyDueCounts(dueDates: otherDueDates, now: now)
         let activePolicy = useSSPMMCScheduling ? policyTable : nil
 
-        let outcome = FSRSScheduler.schedule(
+        var outcome = FSRSScheduler.schedule(
             state: card.fsrsState,
             rating: rating,
             now: now,
@@ -432,8 +582,32 @@ public final class MemoryManager {
             materialKind: card.materialKind,
             policyTable: activePolicy,
             dailyDueCounts: dailyDueCounts,
-            handwrittenActiveBonus: handwrittenBonus
+            handwrittenActiveBonus: handwrittenBonus,
+            continuousDifficultyAdjustment: continuousDifficultyAdjustment
         )
+
+        // 若牌组存在 <= 45 天考期，套用有限时域考前冲刺 DP 截断，防止间隔越过考试日
+        if rating.isRecallSuccess,
+           outcome.scheduledIntervalDays > 0.0,
+           let examDate = policy(for: card.deckID).examDate,
+           let examPlan = SSPMMCController.solveExamSprintSchedule(
+               cards: [SSPMMCController.ExamSprintCardInput(id: card.id, materialKind: card.materialKind, fsrsState: card.fsrsState)],
+               examDate: examDate,
+               parameters: effectiveParams,
+               now: now
+           ),
+           let examDays = examPlan.recommendedNextIntervalDays[card.id],
+           Double(examDays) < outcome.scheduledIntervalDays {
+            var cappedState = outcome.nextState
+            cappedState.scheduledDays = examDays
+            cappedState.dueAt = now.addingTimeInterval(Double(examDays) * 86400.0)
+            outcome = FSRSScheduleOutcome(
+                nextState: cappedState,
+                predictedRetrievabilityNow: outcome.predictedRetrievabilityNow,
+                actualElapsedDays: outcome.actualElapsedDays,
+                scheduledIntervalDays: Double(examDays)
+            )
+        }
 
         let rtBaselines = WorkingMemoryLoadController.buildGroupRTBaselines(from: reviewLogs)
 
@@ -441,6 +615,10 @@ public final class MemoryManager {
         card.buriedUntil = nil
         card.updatedAt = now
         cards[idx] = card
+
+        if rating.isRecallSuccess {
+            diagnosticPriorityBoosts.removeValue(forKey: card.id)
+        }
 
         let log = ReviewTrainingLogRecord(
             cardID: card.id,
@@ -457,6 +635,9 @@ public final class MemoryManager {
             parameterVersion: effectiveParams.parameterVersion,
             evaluatedDimension: card.targetDimension,
             recallLatencyMs: recallLatencyMs,
+            totalInteractionMs: totalInteractionMs ?? recallLatencyMs,
+            predictedRetrievability: outcome.actualElapsedDays > 0.001 ? outcome.predictedRetrievabilityNow : nil,
+            isBinarySynthesizedRating: isBinarySynthesizedRating,
             isImplicitReview: false,
             deckID: card.deckID,
             materialKind: card.materialKind
@@ -476,45 +657,115 @@ public final class MemoryManager {
         )
 
         var newlyAddedImplicit: [ImplicitReviewLedgerEntry] = []
+        var affectedOtherIDs = Set<UUID>()
 
-        // 确定性隐式传导 ①：词组/例句卡复习成功 -> 向库中已存在组成单词卡注入 0.25–0.40 折扣稳定性
+        // 确定性隐式传导 ①：词组/例句卡复习成功 -> 向库中已存在组成单词卡注入 0.25–0.40 折扣稳定性（含 R < 0.93 节流）
         if rating.isRecallSuccess {
-            newlyAddedImplicit.append(contentsOf: propagatePhraseReviewToComponentWords(
+            let phraseAdded = propagatePhraseReviewToComponentWords(
                 sourceCard: card,
                 hintLevelUsed: hintLevelUsed,
                 hadHandwrittenAttempt: hadHandwrittenAttempt,
                 now: now
-            ))
+            )
+            newlyAddedImplicit.append(contentsOf: phraseAdded)
+            for e in phraseAdded { affectedOtherIDs.insert(e.targetCardID) }
         }
 
         // 确定性隐式传导 ②：同文档自由遮挡兄弟卡同日自动分散（Sibling Burying）
-        newlyAddedImplicit.append(contentsOf: burySiblingCardsIfNeeded(reviewedCard: card, now: now))
+        let buriedAdded = burySiblingCardsIfNeeded(reviewedCard: card, now: now)
+        newlyAddedImplicit.append(contentsOf: buriedAdded)
+        for e in buriedAdded { affectedOtherIDs.insert(e.targetCardID) }
 
-        // 确定性隐式传导 ④：用户手建有向知识图谱依赖边（authoredByUser && isDirected）保守 FIRe 传导 0.20–0.32
+        // 确定性隐式传导 ④：用户手建有向知识图谱依赖边（authoredByUser && isDirected）
+        // - 高层成功：保守 FIRe 传导 0.20–0.32（含 R < 0.93 节流）
+        // - 高层连续失误（rating == .again && lapses >= 2）：触发反向先修诊断，将 R < 0.85 的先修卡提至队首
         let activeRelations = knowledgeRelations ?? knowledgeRelationsProvider?() ?? []
-        if rating.isRecallSuccess && !activeRelations.isEmpty {
-            newlyAddedImplicit.append(contentsOf: propagateKnowledgeGraphDependency(
-                sourceCard: card,
-                relations: activeRelations,
-                hintLevelUsed: hintLevelUsed,
-                hadHandwrittenAttempt: hadHandwrittenAttempt,
-                now: now
-            ))
+        if !activeRelations.isEmpty {
+            if rating.isRecallSuccess {
+                let graphAdded = propagateKnowledgeGraphDependency(
+                    sourceCard: card,
+                    relations: activeRelations,
+                    hintLevelUsed: hintLevelUsed,
+                    hadHandwrittenAttempt: hadHandwrittenAttempt,
+                    now: now
+                )
+                newlyAddedImplicit.append(contentsOf: graphAdded)
+                for e in graphAdded { affectedOtherIDs.insert(e.targetCardID) }
+            } else if card.fsrsState.lapses >= 2 {
+                let diagnosedIDs = triggerPrerequisiteKnockOnDiagnosis(
+                    lapsedCard: card,
+                    relations: activeRelations,
+                    now: now
+                )
+                affectedOtherIDs.formUnion(diagnosedIDs)
+            }
         }
 
+        let affectedCards = cards.filter { affectedOtherIDs.contains($0.id) }
+        if !affectedCards.isEmpty {
+            onDidUpsertCards?(affectedCards)
+        }
         if !newlyAddedImplicit.isEmpty {
-            let affectedIDs = Set(newlyAddedImplicit.map(\.targetCardID))
-            let affectedCards = cards.filter { affectedIDs.contains($0.id) }
-            if !affectedCards.isEmpty {
-                onDidUpsertCards?(affectedCards)
-            }
             onDidAppendImplicitEntries?(newlyAddedImplicit)
         }
 
         // 达到样本门槛（>= 400 且较上次尝试增长 >= 20%）后后台静默执行门控个人拟合
         scheduleBackgroundPersonalFitIfNeeded()
 
-        return log
+        let previousOthers = affectedOtherIDs.compactMap { cardsBeforeMap[$0] }
+        return ReviewCommitArtifacts(
+            log: log,
+            outcome: outcome,
+            previousCard: previousCard,
+            previousAffectedOtherCards: previousOthers,
+            addedImplicitEntryIDs: newlyAddedImplicit.map(\.id),
+            previousFatigueTracker: previousFatigue,
+            previousDiagnosticBoosts: previousBoosts
+        )
+    }
+
+    /// P2 FIRe 反向诊断（Knock-on Diagnosis）：
+    /// 当关联了 `linkedNodeID` 的高层卡（如定理/公式推导）判定 `.again` 且累计 `lapses >= 2` 时，
+    /// 沿用户手建有向边 `fromNodeID -> toNodeID` 检查底层先修卡；若其当前预测提取概率 `R < 0.85`，
+    /// 自动将其 `diagnosticPriorityBoosts` 拉高并提前至当前会话优先复习。
+    @discardableResult
+    private func triggerPrerequisiteKnockOnDiagnosis(
+        lapsedCard: MemoryCardRecord,
+        relations: [KnowledgeRelationRecord],
+        now: Date
+    ) -> [UUID] {
+        guard let sourceNodeID = lapsedCard.linkedNodeID else { return [] }
+        let prereqNodeIDs = Set(
+            relations
+                .filter { $0.authoredByUser && $0.isDirected && $0.fromNodeID == sourceNodeID && $0.toNodeID != sourceNodeID }
+                .map(\.toNodeID)
+        )
+        guard !prereqNodeIDs.isEmpty else { return [] }
+
+        var boostedIDs: [UUID] = []
+        for i in cards.indices {
+            let candidate = cards[i]
+            guard candidate.id != lapsedCard.id,
+                  let targetNodeID = candidate.linkedNodeID,
+                  prereqNodeIDs.contains(targetNodeID) else {
+                continue
+            }
+            let params = effectiveParameters(forDeck: candidate.deckID, asOf: now)
+            let currentR = candidate.fsrsState.phase == .new
+                ? 0.0
+                : WorkingMemoryLoadController.estimatedRetrievability(for: candidate.fsrsState, parameters: params, now: now)
+            guard currentR < Self.diagnosticPrerequisiteRetrievabilityThreshold else { continue }
+
+            diagnosticPriorityBoosts[candidate.id] = max(diagnosticPriorityBoosts[candidate.id] ?? 0, 20)
+            var updated = candidate
+            updated.buriedUntil = nil
+            if updated.fsrsState.dueAt > now {
+                updated.fsrsState.dueAt = now
+            }
+            cards[i] = updated
+            boostedIDs.append(updated.id)
+        }
+        return boostedIDs
     }
 
     // MARK: - 确定性隐式复习双账本（4 条零误差传导）
@@ -553,6 +804,13 @@ public final class MemoryManager {
 
             let oldS = candidate.fsrsState.stability
             let params = effectiveParameters(forDeck: candidate.deckID, asOf: now)
+            // P2 隐式信用节流阀：刚学完 R >= 0.93 的词卡不重复吃 FIRe 传导
+            let currentR = WorkingMemoryLoadController.estimatedRetrievability(
+                for: candidate.fsrsState,
+                parameters: params,
+                now: now
+            )
+            guard currentR < Self.fireMaxRetrievabilityThrottle else { continue }
             let hypotheticalGood = FSRSScheduler.schedule(
                 state: candidate.fsrsState,
                 rating: .good,
@@ -676,6 +934,13 @@ public final class MemoryManager {
 
             let oldS = candidate.fsrsState.stability
             let params = effectiveParameters(forDeck: candidate.deckID, asOf: now)
+            // P2 隐式信用节流阀：刚复习过 R >= 0.93 的底层卡不重复叠加 FIRe 信用
+            let currentR = WorkingMemoryLoadController.estimatedRetrievability(
+                for: candidate.fsrsState,
+                parameters: params,
+                now: now
+            )
+            guard currentR < Self.fireMaxRetrievabilityThrottle else { continue }
             let hypotheticalGood = FSRSScheduler.schedule(
                 state: candidate.fsrsState,
                 rating: .good,

@@ -123,6 +123,7 @@ public struct ArchivalReaderView: View {
                         onEdit: { lookup.beginEditingCurrentSelection() },
                         onQuery: { lookup.queryCurrentSelection() },
                         onShare: { lookup.shareCurrentSelection() },
+                        onCreateOcclusion: { _ = model.createOcclusionCardFromCurrentSelection() },
                         onSpeak: { lookup.speakSelectionText(sel.selectedNormalizedText) },
                         onDismiss: { lookup.dismissActiveTranslation() }
                     )

@@ -9,19 +9,24 @@ public struct HandwritingRecallScratchpadView: View {
     @Binding public var hasHandwrittenAttempt: Bool
     public let resetToken: UUID
     public let height: CGFloat
+    /// 首次落笔瞬间触发（供复习界面立即冻结纯检索秒表 `retrievalStopwatch`，防止手写运动耗时污染 ARTS 与疲劳基线）。
+    public let onFirstStrokeBegan: (() -> Void)?
 
     @State private var editor = StrokeEditor()
     @State private var strokeCount: Int = 0
     @State private var clearRevision: Int = 0
+    @State private var didNotifyFirstStroke: Bool = false
 
     public init(
         hasHandwrittenAttempt: Binding<Bool>,
         resetToken: UUID,
-        height: CGFloat = 156
+        height: CGFloat = 156,
+        onFirstStrokeBegan: (() -> Void)? = nil
     ) {
         self._hasHandwrittenAttempt = hasHandwrittenAttempt
         self.resetToken = resetToken
         self.height = height
+        self.onFirstStrokeBegan = onFirstStrokeBegan
     }
 
     public var body: some View {
@@ -109,6 +114,12 @@ public struct HandwritingRecallScratchpadView: View {
                 MetalScratchpadRepresentable(
                     editor: editor,
                     revision: clearRevision,
+                    onFirstInteractionBegan: {
+                        if !didNotifyFirstStroke {
+                            didNotifyFirstStroke = true
+                            onFirstStrokeBegan?()
+                        }
+                    },
                     onMutated: {
                         syncStrokeState()
                     }
@@ -120,6 +131,7 @@ public struct HandwritingRecallScratchpadView: View {
         .onChange(of: resetToken) { _, _ in
             editor.clearAll()
             clearRevision &+= 1
+            didNotifyFirstStroke = false
             syncStrokeState()
         }
         .accessibilityElement(children: .contain)
@@ -129,12 +141,17 @@ public struct HandwritingRecallScratchpadView: View {
     private func syncStrokeState() {
         strokeCount = editor.strokes.count
         hasHandwrittenAttempt = strokeCount > 0
+        if strokeCount > 0 && !didNotifyFirstStroke {
+            didNotifyFirstStroke = true
+            onFirstStrokeBegan?()
+        }
     }
 }
 
 private struct MetalScratchpadRepresentable: UIViewRepresentable {
     let editor: StrokeEditor
     let revision: Int
+    let onFirstInteractionBegan: @MainActor () -> Void
     let onMutated: @MainActor () -> Void
 
     func makeUIView(context: Context) -> PencilCanvasView {
@@ -147,12 +164,14 @@ private struct MetalScratchpadRepresentable: UIViewRepresentable {
         canvas.inputPolicy = .pencilOrFinger
         canvas.brushHexColor = "#1B232E"
         canvas.baseStrokeWidth = 2.2
+        canvas.onInteractionBegan = onFirstInteractionBegan
         canvas.onCanvasMutated = onMutated
         return canvas
     }
 
     func updateUIView(_ uiView: PencilCanvasView, context: Context) {
         _ = revision
+        uiView.onInteractionBegan = onFirstInteractionBegan
         uiView.onCanvasMutated = onMutated
         uiView.syncFromEditor(forceInvalidate: false)
     }

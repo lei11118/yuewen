@@ -771,6 +771,11 @@ public actor UserDatabaseStore: DictionaryPersisting {
         sqlite3_step(stmt)
     }
 
+    public func deleteReviewLog(id: UUID) {
+        guard let db = handleBox.pointer else { return }
+        deleteRow(db: db, sql: "DELETE FROM memory_review_logs WHERE log_id = ?;", key: id.uuidString)
+    }
+
     public func loadOcclusions() -> [FreeOcclusionMask] {
         loadJSONTableRows(table: "free_occlusions", orderBy: "created_at DESC", as: FreeOcclusionMask.self)
     }
@@ -1021,6 +1026,11 @@ public actor UserDatabaseStore: DictionaryPersisting {
         sqlite3_step(stmt)
     }
 
+    public func deleteVocabFSRSState(for entryID: UUID) {
+        guard let db = handleBox.pointer else { return }
+        deleteRow(db: db, sql: "DELETE FROM vocab_fsrs_states WHERE entry_id = ?;", key: entryID.uuidString)
+    }
+
     public func saveFSRSParameters(_ parameters: FSRSParameters) {
         guard let data = try? encoder.encode(parameters) else { return }
         saveMemoryKVSetting(key: Self.settingKeyFSRSParameters, payload: data)
@@ -1105,6 +1115,24 @@ public actor UserDatabaseStore: DictionaryPersisting {
             _ = sqlite3_bind_blob(stmt, 4, rawBuf.baseAddress, Int32(data.count), userDBTransient)
         }
         sqlite3_step(stmt)
+    }
+
+    public func deleteImplicitReviewEntries(ids: [UUID]) {
+        guard !ids.isEmpty, let db = handleBox.pointer else { return }
+        if ids.count == 1 {
+            deleteRow(db: db, sql: "DELETE FROM implicit_review_ledger WHERE entry_id = ?;", key: ids[0].uuidString)
+            return
+        }
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil) == SQLITE_OK else {
+            for id in ids {
+                deleteRow(db: db, sql: "DELETE FROM implicit_review_ledger WHERE entry_id = ?;", key: id.uuidString)
+            }
+            return
+        }
+        for id in ids {
+            deleteRow(db: db, sql: "DELETE FROM implicit_review_ledger WHERE entry_id = ?;", key: id.uuidString)
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
     }
 
     private func saveMemoryKVSetting(key: String, payload: Data) {

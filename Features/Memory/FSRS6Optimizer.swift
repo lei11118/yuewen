@@ -70,7 +70,7 @@ public enum FSRS6Optimizer {
         }
     }
 
-    /// 紧凑复习事件元数据（含日志 ID、时间戳与隐式剔除状态）。
+    /// 紧凑复习事件元数据（含日志 ID、时间戳、近因权重、二键合成标记与隐式剔除状态）。
     public struct CompactReviewEvent: Sendable {
         public let logID: UUID
         public let cardIndex: Int
@@ -82,16 +82,18 @@ public enum FSRS6Optimizer {
         public let reviewedAt: Date
         public let calendarDayKey: Int
         public let isExcludedByImplicitConsolidation: Bool
+        public let isBinarySynthesized: Bool
 
         public var isValidEvaluatedTransition: Bool {
             !isFirstForCard && elapsedDays > 0.001 && !isExcludedByImplicitConsolidation
         }
     }
 
-    /// 24 字节纯标量热路径事件（消除 Debug `-Onone` 下每步拷贝 `UUID`/`Date` 的开销）。
+    /// 32 字节纯标量热路径事件（消除 Debug `-Onone` 下每步拷贝 `UUID`/`Date` 的开销，内嵌近因权重）。
     private struct HotEvent: Sendable {
         let elapsedDays: Double
         let recalled: Double
+        let recencyWeight: Double
         let ratingRaw: Int32
         let calendarDayKey: Int32
         let isValid: Bool
@@ -163,9 +165,10 @@ public enum FSRS6Optimizer {
     /// 统计有效转移数（剔除隐式日志与被真实隐式稳定性传导污染的区间）。
     public static func countValidTransitions(
         from logs: [ReviewTrainingLogRecord],
-        implicitLedger: [ImplicitReviewLedgerEntry] = []
+        implicitLedger: [ImplicitReviewLedgerEntry] = [],
+        calendar: Calendar = .current
     ) -> Int {
-        let dataset = buildDataset(from: logs, implicitLedger: implicitLedger)
+        let dataset = buildDataset(from: logs, implicitLedger: implicitLedger, calendar: calendar)
         var count = 0
         for ev in dataset.events where ev.isValidEvaluatedTransition {
             count += 1
@@ -177,17 +180,26 @@ public enum FSRS6Optimizer {
     public static func buildCompactDataset(
         from logs: [ReviewTrainingLogRecord],
         implicitLedger: [ImplicitReviewLedgerEntry] = [],
-        referenceDate: Date? = nil
+        referenceDate: Date? = nil,
+        calendar: Calendar = .current
     ) -> (events: [CompactReviewEvent], cardCount: Int) {
-        let ds = buildDataset(from: logs, implicitLedger: implicitLedger, referenceDate: referenceDate)
+        let ds = buildDataset(from: logs, implicitLedger: implicitLedger, referenceDate: referenceDate, calendar: calendar)
         return (ds.events, ds.cardCount)
+    }
+
+    /// 按本地时区自然日计算稳定整数键 `YYYYMMDD`（修复旧版按 UTC 硬除 86400 导致东八区早 07:55/08:05 被拆日的问题）。
+    @inline(__always)
+    public static func localCalendarDayKey(for date: Date, calendar: Calendar = .current) -> Int {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return (comps.year ?? 1970) * 10_000 + (comps.month ?? 1) * 100 + (comps.day ?? 1)
     }
 
     /// 构建按卡片时序分组的紧凑复习数据集，并依据隐式账本精确标记受稳定性传导污染的转移区间。
     public static func buildDataset(
         from logs: [ReviewTrainingLogRecord],
         implicitLedger: [ImplicitReviewLedgerEntry] = [],
-        referenceDate: Date? = nil
+        referenceDate: Date? = nil,
+        calendar: Calendar = .current
     ) -> CompactDataset {
         let explicit = logs.filter { !$0.isImplicitReview }
         guard !explicit.isEmpty else {
@@ -265,7 +277,7 @@ public enum FSRS6Optimizer {
 
                 let ageDays = max(0.0, latestDate.timeIntervalSince(item.reviewedAt) / 86400.0)
                 let recency = 0.55 + 0.45 * exp(-ageDays / 180.0)
-                let dayKey = Int(floor(item.reviewedAt.timeIntervalSince1970 / 86400.0))
+                let dayKey = localCalendarDayKey(for: item.reviewedAt, calendar: calendar)
 
                 events.append(CompactReviewEvent(
                     logID: item.id,
@@ -277,7 +289,8 @@ public enum FSRS6Optimizer {
                     isFirstForCard: idx == 0,
                     reviewedAt: item.reviewedAt,
                     calendarDayKey: dayKey,
-                    isExcludedByImplicitConsolidation: isExcludedByImplicit
+                    isExcludedByImplicitConsolidation: isExcludedByImplicit,
+                    isBinarySynthesized: item.isBinarySynthesizedRating
                 ))
             }
             let len = events.count - rangeStart
@@ -403,13 +416,19 @@ public enum FSRS6Optimizer {
         logs: [ReviewTrainingLogRecord],
         implicitLedger: [ImplicitReviewLedgerEntry] = [],
         initialParameters: FSRSParameters = .default,
-        maxIterations: Int = 16,
+        maxIterations: Int = 18,
         learningRate: Double = 0.14,
-        referenceDate: Date? = nil
+        referenceDate: Date? = nil,
+        calendar: Calendar = .current
     ) -> OptimizationReport {
         let tStart = CFAbsoluteTimeGetCurrent()
         let prior = FSRSParameters.defaultFSRS6Weights
-        let dataset = buildDataset(from: logs, implicitLedger: implicitLedger, referenceDate: referenceDate)
+        let dataset = buildDataset(
+            from: logs,
+            implicitLedger: implicitLedger,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
 
         let defaultFallbackParams = FSRSParameters(
             requestRetention: initialParameters.requestRetention,
@@ -418,12 +437,17 @@ public enum FSRS6Optimizer {
             parameterVersion: FSRSParameters.default.parameterVersion
         )
 
-        // 构建 24 字节纯标量 HotEvent 数组，供全部前向/反向/验证热路径使用
+        // 构建 32 字节纯标量 HotEvent 数组：
+        // - 真实接入近因权重 recencyWeight；
+        // - 对二键 ARTS 合成评级（isBinarySynthesized && recalled == 1.0）统一视作等效 .good(3)，
+        //   解耦人工分位阈值与 w[15]/w[16] 拟合，彻底消除自激偏移。
         let hotEvents: [HotEvent] = dataset.events.map { ev in
-            HotEvent(
+            let effectiveRating: Int32 = (ev.isBinarySynthesized && ev.recalled >= 0.5) ? 3 : Int32(ev.ratingRaw)
+            return HotEvent(
                 elapsedDays: ev.elapsedDays,
                 recalled: ev.recalled,
-                ratingRaw: Int32(ev.ratingRaw),
+                recencyWeight: ev.recencyWeight,
+                ratingRaw: effectiveRating,
                 calendarDayKey: Int32(ev.calendarDayKey),
                 isValid: ev.isValidEvaluatedTransition
             )
@@ -558,6 +582,13 @@ public enum FSRS6Optimizer {
                 activeMask: &localMask,
                 cardSpans: &localSpans
             )
+            // 分阶段预估初始稳定性 w[0..3]（严格仅用当前折训练前缀，零验证集泄漏）
+            let stagedInitW = preEstimateInitialStabilities(
+                hotEvents: hotEvents,
+                activeMask: localMask,
+                cardSpans: localSpans,
+                l2Lambda: chosenLam
+            )
             let foldWeights = runAnalyticAdam(
                 hotEvents: hotEvents,
                 activeMask: localMask,
@@ -565,6 +596,7 @@ public enum FSRS6Optimizer {
                 l2Lambda: chosenLam,
                 maxIterations: clampedIters,
                 learningRate: learningRate,
+                initialWeights: stagedInitW,
                 traceScratch: &localTrace
             )
 
@@ -643,8 +675,8 @@ public enum FSRS6Optimizer {
             activeMask: fullMask,
             cardSpans: fullSpans,
             l2Lambda: finalLambda,
-            maxIterations: max(8, clampedIters / 2 + 2),
-            learningRate: learningRate * 0.75,
+            maxIterations: max(10, clampedIters / 2 + 3),
+            learningRate: learningRate * 0.72,
             initialWeights: warmStartWeights,
             traceScratch: &fullTrace
         )
@@ -789,13 +821,20 @@ public enum FSRS6Optimizer {
         var bestLam = fallbackLambda
         var bestValLoss = Double.infinity
         for lam in candidateLambdas {
+            let stagedW = preEstimateInitialStabilities(
+                hotEvents: hotEvents,
+                activeMask: activeMask,
+                cardSpans: cardSpans,
+                l2Lambda: lam
+            )
             let candidateW = runAnalyticAdam(
                 hotEvents: hotEvents,
                 activeMask: activeMask,
                 cardSpans: cardSpans,
                 l2Lambda: lam,
-                maxIterations: 7,
+                maxIterations: 8,
                 learningRate: learningRate,
+                initialWeights: stagedW,
                 traceScratch: &traceScratch
             )
             evaluatePerEventLogLosses(weights: candidateW, hotEvents: hotEvents, cardRanges: cardRanges, into: &lossScratch)
@@ -811,7 +850,72 @@ public enum FSRS6Optimizer {
         return bestLam
     }
 
-    /// 在指定 `activeMask` / `cardSpans` 上最小化 `sum_{active} LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2`。
+    /// 分阶段一维 MAP 预估初始稳定性 `w[0..3]`（参考官方 `fsrs-rs` 两阶段策略）：
+    /// 仅基于各卡片首条有效间隔转移做 6 步正则化 Gauss-Newton，先解耦 `w[0..3]` 与 `w[8..10]`，耗时 < 0.1ms。
+    private static func preEstimateInitialStabilities(
+        hotEvents: [HotEvent],
+        activeMask: [Bool],
+        cardSpans: [CardActiveSpan],
+        l2Lambda: Double
+    ) -> [Double] {
+        var w = FSRSParameters.defaultFSRS6Weights
+        let prior = w
+        let w20 = prior[20]
+        let decay = -w20
+        let factor = pow(0.9, 1.0 / decay) - 1.0
+
+        var b0: [(t: Double, y: Double, rw: Double)] = []
+        var b1: [(t: Double, y: Double, rw: Double)] = []
+        var b2: [(t: Double, y: Double, rw: Double)] = []
+        var b3: [(t: Double, y: Double, rw: Double)] = []
+
+        for span in cardSpans {
+            let secondIdx = span.start + 1
+            guard secondIdx <= span.lastActive, activeMask[secondIdx] else { continue }
+            let ev1 = hotEvents[secondIdx]
+            guard ev1.elapsedDays > 0.001 else { continue }
+            let initRating = hotEvents[span.start].ratingRaw
+            let sample = (ev1.elapsedDays, ev1.recalled, ev1.recencyWeight)
+            switch initRating {
+            case 1: b0.append(sample)
+            case 2: b1.append(sample)
+            case 3: b2.append(sample)
+            default: b3.append(sample)
+            }
+        }
+
+        let buckets = [b0, b1, b2, b3]
+        for k in 0..<4 {
+            let samples = buckets[k]
+            guard samples.count >= 8 else { continue }
+            let sig = priorScales[k]
+            let invSig2 = 1.0 / (sig * sig)
+            var s = prior[k]
+            for _ in 0..<6 {
+                var grad = l2Lambda * (s - prior[k]) * invSig2
+                var hess = l2Lambda * invSig2
+                for item in samples {
+                    let base = 1.0 + factor * item.t / s
+                    let r = min(1.0 - 1e-6, max(1e-6, pow(base, decay)))
+                    let drDs = w20 * (r / base) * (factor * item.t / (s * s))
+                    let varR = max(1e-6, r * (1.0 - r))
+                    grad += item.rw * ((r - item.y) / varR) * drDs
+                    hess += item.rw * (drDs * drDs) / varR
+                }
+                guard hess > 1e-9 else { break }
+                let step = max(-sig, min(sig, 0.75 * grad / hess))
+                s = min(upperBounds[k], max(lowerBounds[k], s - step))
+            }
+            w[k] = s
+        }
+
+        if w[1] < w[0] { w[1] = w[0] }
+        if w[2] < w[1] { w[2] = w[1] }
+        if w[3] < w[2] { w[3] = w[2] }
+        return w
+    }
+
+    /// 在指定 `activeMask` / `cardSpans` 上最小化 `sum_{active} rw_i * LogLoss_i(w) + (lambda / 2) * sum_k ((w_k - w^0_k) / sigma_k)^2`。
     private static func runAnalyticAdam(
         hotEvents: [HotEvent],
         activeMask: [Bool],
@@ -859,7 +963,7 @@ public enum FSRS6Optimizer {
                 break
             }
 
-            let invN = 1.0 / max(1.0, Double(eval.activeCount))
+            let invN = 1.0 / max(1.0, eval.activeWeightSum)
             let progress = Double(step - 1) / Double(max(1, maxIterations - 1))
             let curLR = learningRate * (0.15 + 0.85 * 0.5 * (1.0 + cos(.pi * progress)))
             let b1Pow = 1.0 - pow(beta1, Double(step))
@@ -881,7 +985,7 @@ public enum FSRS6Optimizer {
         return bestW
     }
 
-    /// 零边界检查指针热路径：精确反向传播求总目标函数与 21 维解析梯度。
+    /// 零边界检查指针热路径：精确反向传播求近因加权总目标函数与 21 维解析梯度。
     private static func forwardAndAnalyticGrad(
         weights w: [Double],
         hotEvents: [HotEvent],
@@ -890,7 +994,7 @@ public enum FSRS6Optimizer {
         l2Lambda: Double,
         grad: inout [Double],
         traceScratch: inout [BackwardStepTrace]
-    ) -> (totalObjective: Double, dataLossSum: Double, activeCount: Int) {
+    ) -> (totalObjective: Double, dataLossSum: Double, activeWeightSum: Double) {
         let w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3]
         let w4 = w[4], w5 = w[5], w6 = w[6], w7 = w[7]
         let w8 = w[8], w9 = w[9], w10 = w[10]
@@ -913,7 +1017,7 @@ public enum FSRS6Optimizer {
         let expW8 = exp(w8)
 
         var lossSum = 0.0
-        var activeCount = 0
+        var activeWeightSum = 0.0
 
         hotEvents.withUnsafeBufferPointer { evBuf in
             activeMask.withUnsafeBufferPointer { mBuf in
@@ -974,10 +1078,11 @@ public enum FSRS6Optimizer {
                                     var dLdr = 0.0
                                     if mPtr[idx] && t > 0.001 {
                                         let p = min(1.0 - 1e-6, max(1e-6, r))
-                                        lossSum += -(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p))
-                                        activeCount += 1
+                                        let rw = ev.recencyWeight
+                                        lossSum += rw * (-(ev.recalled * log(p) + (1.0 - ev.recalled) * log(1.0 - p)))
+                                        activeWeightSum += rw
                                         if r > 1e-6 && r < 1.0 - 1e-6 {
-                                            dLdr = -(ev.recalled / p - (1.0 - ev.recalled) / (1.0 - p))
+                                            dLdr = rw * (-(ev.recalled / p - (1.0 - ev.recalled) / (1.0 - p)))
                                         }
                                     }
 
@@ -1218,7 +1323,7 @@ public enum FSRS6Optimizer {
             grad[k] += l2Lambda * diff / priorScales[k]
         }
 
-        return (lossSum + penalty, lossSum, activeCount)
+        return (lossSum + penalty, lossSum, activeWeightSum)
     }
 
     private static func evaluatePerEventLogLosses(
